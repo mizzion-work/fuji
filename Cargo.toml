@@ -1,0 +1,18 @@
+[workspace]
+resolver = "3"
+members = ["crates/git-core", "crates/app"]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "Apache-2.0"
+
+[workspace.dependencies]
+git-core = { path = "crates/git-core" }
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
+anyhow = "1"
+
+[profile.dev.package."*"]
+# GPUI is slow in debug; optimise dependencies, keep our own crates fast to build.
+opt-level = 2

@@ -1,0 +1,20 @@
+[package]
+name = "fuji"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "fuji"
+path = "src/main.rs"
+
+[dependencies]
+git-core.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+anyhow.workspace = true
+
+[features]
+# Compile Metal shaders at runtime instead of with `xcrun metal` at build time.
+# Use this if you only have the Command Line Tools and not the Metal toolchain.
+runtime_shaders = ["gpui_platform/runtime_shaders"]

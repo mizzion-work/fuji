@@ -1,0 +1,13 @@
+[package]
+name = "git-core"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror = "2"
+similar = { version = "2", features = ["unicode"] }
+
+[dev-dependencies]
+tempfile = "3"
