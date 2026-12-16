@@ -175,3 +175,65 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
 pub fn split_nul(s: &str) -> impl Iterator<Item = &str> {
     s.split('\0').filter(|f| !f.is_empty())
 }
+
+/// Upper bound on the bytes of path arguments passed on one command line.
+/// macOS allows ~1 MiB of argv + environment; stay well below it.
+pub(crate) const MAX_PATH_ARG_BYTES: usize = 96 * 1024;
+
+/// Splits `paths` into consecutive chunks whose combined length stays under
+/// [`MAX_PATH_ARG_BYTES`], for subcommands without `--pathspec-from-file`
+/// (`clean`, `diff`, `ls-files`). Every chunk holds at least one path; an
+/// empty input gives one empty chunk so callers still run once.
+pub(crate) fn path_chunks<S: AsRef<str>>(paths: &[S]) -> Vec<&[S]> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut bytes = 0;
+    for (i, p) in paths.iter().enumerate() {
+        let n = p.as_ref().len() + 1;
+        if i > start && bytes + n > MAX_PATH_ARG_BYTES {
+            out.push(&paths[start..i]);
+            start = i;
+            bytes = 0;
+        }
+        bytes += n;
+    }
+    out.push(&paths[start..]);
+    out
+}
+
+/// Paths joined NUL-terminated, for `--pathspec-from-file=- --pathspec-file-nul`.
+pub(crate) fn nul_join<S: AsRef<str>>(paths: &[S]) -> Vec<u8> {
+    let mut v = Vec::new();
+    for p in paths {
+        v.extend_from_slice(p.as_ref().as_bytes());
+        v.push(0);
+    }
+    v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn path_chunks_respect_limit() {
+        let empty: [String; 0] = [];
+        assert_eq!(path_chunks(&empty).len(), 1);
+        let small = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(path_chunks(&small), vec![&small[..]]);
+        let big: Vec<String> = (0..10_000)
+            .map(|i| format!("some/long/directory/name/file-{i:05}.txt"))
+            .collect();
+        let chunks = path_chunks(&big);
+        assert!(chunks.len() > 1);
+        assert_eq!(chunks.iter().map(|c| c.len()).sum::<usize>(), big.len());
+        for c in &chunks {
+            assert!(!c.is_empty());
+            assert!(c.iter().map(|p| p.len() + 1).sum::<usize>() <= MAX_PATH_ARG_BYTES);
+        }
+        // A single path longer than the limit still gets its own chunk.
+        let huge = vec!["x".repeat(MAX_PATH_ARG_BYTES + 5), "y".into()];
+        assert_eq!(path_chunks(&huge).len(), 2);
+        assert_eq!(nul_join(&small), b"a\0b\0");
+    }
+}

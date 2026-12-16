@@ -21,6 +21,17 @@ pub struct FileHistoryEntry {
     pub status: ChangeStatus,
 }
 
+/// Options for [`file_history_with`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FileHistoryOptions {
+    /// Maximum number of entries.
+    pub limit: Option<usize>,
+    /// Walk every local branch, remote branch and tag (plus HEAD) instead of
+    /// HEAD only. Like `--all`, except that the stash and other private ref
+    /// namespaces are left out so stash internals never show up as history.
+    pub all_refs: bool,
+}
+
 /// History of one file, newest first, following renames. `limit` caps the
 /// number of entries. For a directory, renames are not followed and `path`
 /// is the first changed file under it.
@@ -29,7 +40,46 @@ pub fn file_history(
     path: &str,
     limit: Option<usize>,
 ) -> Result<Vec<FileHistoryEntry>> {
-    if repo.rev_parse("HEAD")?.is_none() {
+    file_history_with(
+        repo,
+        path,
+        &FileHistoryOptions {
+            limit,
+            all_refs: false,
+        },
+    )
+}
+
+/// [`file_history`] with options; see [`FileHistoryOptions`].
+pub fn file_history_with(
+    repo: &Repo,
+    path: &str,
+    opts: &FileHistoryOptions,
+) -> Result<Vec<FileHistoryEntry>> {
+    let limit = opts.limit;
+    let head_born = repo.rev_parse("HEAD")?.is_some();
+    let mut starts: Vec<&str> = Vec::new();
+    if opts.all_refs {
+        let any_ref = repo
+            .read()
+            .args([
+                "for-each-ref",
+                "--count=1",
+                "--format=x",
+                "refs/heads",
+                "refs/remotes",
+                "refs/tags",
+            ])
+            .run()?
+            .contains('x');
+        if any_ref {
+            starts.extend(["--branches", "--remotes", "--tags"]);
+        }
+    }
+    if head_born {
+        starts.push("HEAD");
+    }
+    if starts.is_empty() {
         return Ok(Vec::new());
     }
     let path = path.trim_end_matches('/');
@@ -53,7 +103,7 @@ pub fn file_history(
     if let Some(n) = limit {
         g = g.arg(format!("--max-count={n}"));
     }
-    let raw = g.arg("HEAD").arg("--").arg(path).run_bytes()?;
+    let raw = g.args(&starts).arg("--").arg(path).run_bytes()?;
     let tokens = nul_fields(&raw);
 
     let mut entries = Vec::new();
@@ -214,6 +264,59 @@ pub fn reflog(repo: &Repo, refname: &str, limit: Option<usize>) -> Result<Vec<Re
 mod tests {
     use super::*;
     use crate::testutil::{TestRepo, test_env};
+
+    #[test]
+    fn history_across_all_refs() {
+        let t = TestRepo::new();
+        t.commit("create", &[("f.txt", "1\n")]);
+        t.git(&["switch", "-q", "-c", "side"]);
+        t.commit("side edit", &[("f.txt", "1\nside\n")]);
+        t.git(&["tag", "v-side"]);
+        t.git(&["switch", "-q", "main"]);
+        t.commit("main edit", &[("f.txt", "main\n1\n")]);
+        // A stash touching the file must not show up.
+        t.write("f.txt", "stashed\n");
+        t.git(&["stash", "push", "-q"]);
+
+        let subjects = |h: Vec<FileHistoryEntry>| -> Vec<String> {
+            h.into_iter().map(|e| e.commit.subject).collect()
+        };
+        let head_only = file_history(&t.repo, "f.txt", None).unwrap();
+        assert_eq!(subjects(head_only), vec!["main edit", "create"]);
+
+        let all = FileHistoryOptions {
+            limit: None,
+            all_refs: true,
+        };
+        let mut got = subjects(file_history_with(&t.repo, "f.txt", &all).unwrap());
+        got.sort();
+        assert_eq!(got, vec!["create", "main edit", "side edit"]);
+        let limited = FileHistoryOptions {
+            limit: Some(2),
+            all_refs: true,
+        };
+        assert_eq!(
+            file_history_with(&t.repo, "f.txt", &limited).unwrap().len(),
+            2
+        );
+        assert_eq!(
+            file_history_with(&t.repo, "f.txt", &FileHistoryOptions::default())
+                .unwrap()
+                .len(),
+            2
+        );
+
+        // On an unborn (orphan) branch only the all-refs walk finds anything.
+        t.git(&["switch", "-q", "--orphan", "fresh"]);
+        assert!(file_history(&t.repo, "f.txt", None).unwrap().is_empty());
+        assert_eq!(file_history_with(&t.repo, "f.txt", &all).unwrap().len(), 3);
+        let empty = TestRepo::new();
+        assert!(
+            file_history_with(&empty.repo, "f.txt", &all)
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn follows_renames() {

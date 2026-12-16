@@ -108,10 +108,77 @@ pub fn delete_untracked(repo: &Repo, paths: &[String]) -> Result<()> {
     if paths.is_empty() {
         return Ok(());
     }
+    // `git clean` has no --pathspec-from-file: split long lists instead.
+    for chunk in crate::cli::path_chunks(paths) {
+        repo.git()
+            .env("GIT_LITERAL_PATHSPECS", "1")
+            .args(["clean", "-f", "-d", "-q", "--"])
+            .args(chunk)
+            .run()?;
+    }
+    Ok(())
+}
+
+/// Throws away both staged and unstaged changes to `paths`: index and
+/// worktree go back to HEAD (`git restore --staged --worktree
+/// --source=HEAD`). Files added in the index (not in HEAD) are removed from
+/// the index and deleted from disk; staged deletions come back. Untracked
+/// files are left alone (see [`delete_untracked`]); paths that are only
+/// untracked are skipped rather than failing. On an unborn HEAD every
+/// tracked file under `paths` is unstaged and deleted.
+pub fn discard_all_changes(repo: &Repo, paths: &[String]) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    if !has_head(repo)? {
+        repo.git()
+            .env("GIT_LITERAL_PATHSPECS", "1")
+            .args(["rm", "-r", "-f", "-q", "--ignore-unmatch"])
+            .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
+            .stdin(nul_list(paths))
+            .run()?;
+        return Ok(());
+    }
+    // `restore` fails on a pathspec that matches nothing in HEAD or the
+    // index, so drop purely untracked paths first. `--with-tree=HEAD` also
+    // lists files whose deletion is staged.
+    let mut known: BTreeSet<String> = BTreeSet::new();
+    for chunk in crate::cli::path_chunks(paths) {
+        let out = repo
+            .read()
+            .env("GIT_LITERAL_PATHSPECS", "1")
+            .args(["ls-files", "-z", "--cached", "--with-tree=HEAD", "--"])
+            .args(chunk)
+            .run_bytes()?;
+        known.extend(
+            out.split(|&b| b == 0)
+                .filter(|f| !f.is_empty())
+                .map(|f| String::from_utf8_lossy(f).into_owned()),
+        );
+    }
+    let matches = |p: &str| {
+        let p = p.trim_end_matches('/');
+        if p.is_empty() || p == "." {
+            return !known.is_empty();
+        }
+        if known.contains(p) {
+            return true;
+        }
+        let dir = format!("{p}/");
+        known
+            .range(dir.clone()..)
+            .next()
+            .is_some_and(|k| k.starts_with(&dir))
+    };
+    let keep: Vec<&String> = paths.iter().filter(|p| matches(p)).collect();
+    if keep.is_empty() {
+        return Ok(());
+    }
     repo.git()
         .env("GIT_LITERAL_PATHSPECS", "1")
-        .args(["clean", "-f", "-d", "-q", "--"])
-        .args(paths)
+        .args(["restore", "-q", "--staged", "--worktree", "--source=HEAD"])
+        .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
+        .stdin(crate::cli::nul_join(&keep))
         .run()?;
     Ok(())
 }
@@ -1173,5 +1240,106 @@ mod tests {
         assert_eq!(quote_path("a/", "plain/ü.txt"), "a/plain/ü.txt");
         assert_eq!(quote_path("a/", "sp ace"), "\"a/sp ace\"");
         assert_eq!(quote_path("b/", "q\"\\\t\x01"), "\"b/q\\\"\\\\\\t\\001\"");
+    }
+
+    #[test]
+    fn discard_all_changes_staged_and_unstaged() {
+        let t = TestRepo::new();
+        t.commit(
+            "base",
+            &[
+                ("m.txt", "1\n"),
+                ("dir/a", "a\n"),
+                ("del.txt", "d\n"),
+                ("sp ace", "s\n"),
+            ],
+        );
+        // Staged + unstaged modification.
+        t.write("m.txt", "2\n");
+        t.git(&["add", "m.txt"]);
+        t.write("m.txt", "3\n");
+        // New file in the index, then edited again.
+        t.write("new.txt", "n\n");
+        t.git(&["add", "new.txt"]);
+        t.write("new.txt", "n2\n");
+        // Staged deletion.
+        t.git(&["rm", "-q", "del.txt"]);
+        // Unstaged change inside a directory, plus an untracked file there.
+        t.write("dir/a", "changed\n");
+        t.write("dir/untracked", "u\n");
+        t.write("only-untracked", "u\n");
+        t.write("sp ace", "changed\n");
+        let paths: Vec<String> = ["m.txt", "new.txt", "del.txt", "dir", "only-untracked"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        discard_all_changes(&t.repo, &paths).unwrap();
+        assert_eq!(t.read("m.txt"), "1\n");
+        assert!(!t.path().join("new.txt").exists());
+        assert_eq!(t.read("del.txt"), "d\n");
+        assert_eq!(t.read("dir/a"), "a\n");
+        // Untracked files stay; other paths untouched.
+        assert_eq!(t.read("dir/untracked"), "u\n");
+        assert_eq!(t.read("only-untracked"), "u\n");
+        assert_eq!(t.read("sp ace"), "changed\n");
+        assert_eq!(t.git(&["diff", "--cached", "--name-only"]), "");
+        assert_eq!(t.git(&["diff", "--name-only"]), "sp ace\n");
+        // Only untracked paths, or nothing: no-op, no error.
+        discard_all_changes(&t.repo, &["only-untracked".into()]).unwrap();
+        discard_all_changes(&t.repo, &[]).unwrap();
+        discard_all_changes(&t.repo, &["sp ace".into()]).unwrap();
+        assert!(
+            status(&t.repo, &StatusOptions::default())
+                .unwrap()
+                .staged()
+                .is_empty()
+        );
+        assert_eq!(t.read("sp ace"), "s\n");
+    }
+
+    #[test]
+    fn discard_all_changes_unborn_and_many_paths() {
+        let t = TestRepo::new();
+        t.write("a", "a\n");
+        t.write("b", "b\n");
+        t.git(&["add", "a", "b"]);
+        t.write("c", "untracked\n");
+        discard_all_changes(&t.repo, &["a".into(), "c".into()]).unwrap();
+        assert!(!t.path().join("a").exists());
+        assert_eq!(t.git(&["ls-files"]), "b\n");
+        assert_eq!(t.read("c"), "untracked\n");
+
+        // Many long paths: goes through stdin / chunked listing.
+        let u = TestRepo::new();
+        let long = "a fairly long directory name/".repeat(6);
+        let files: Vec<String> = (0..600).map(|i| format!("{long}file-{i:05}.txt")).collect();
+        let refs: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), "1\n")).collect();
+        u.commit("many", &refs);
+        for f in &files {
+            u.write(f, "2\n");
+        }
+        u.git(&["add", "-A"]);
+        assert!(crate::cli::path_chunks(&files).len() > 1);
+        discard_all_changes(&u.repo, &files).unwrap();
+        assert_eq!(u.read(&files[599]), "1\n");
+        assert!(
+            status(&u.repo, &StatusOptions::default())
+                .unwrap()
+                .is_clean()
+        );
+
+        // delete_untracked with a list longer than one command line.
+        let junk: Vec<String> = (0..600)
+            .map(|i| format!("junk/{long}file-{i:05}.tmp"))
+            .collect();
+        for j in &junk {
+            u.write(j, "x");
+        }
+        delete_untracked(&u.repo, &junk).unwrap();
+        assert!(
+            status(&u.repo, &StatusOptions::default())
+                .unwrap()
+                .is_clean()
+        );
     }
 }

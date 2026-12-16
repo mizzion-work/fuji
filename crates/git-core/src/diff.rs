@@ -848,15 +848,27 @@ impl<'a> DiffRun<'a> {
         Ok(out)
     }
 
+    /// `git diff` with a patch. Long path lists are split over several
+    /// invocations (`git diff` has no `--pathspec-from-file`); the results
+    /// are then put back in git's path order. Renames whose two sides land in
+    /// different chunks show as a delete plus an add.
     fn run_patch(&self, paths: &[String], opts: &DiffOptions) -> Result<Vec<FileDiff>> {
-        let out = self
-            .git()
-            .args(Self::common_args(opts))
-            .args(&self.revs)
-            .arg("--")
-            .args(paths)
-            .run_bytes()?;
-        parse_unified(&out)
+        let chunks = crate::cli::path_chunks(paths);
+        let mut files = Vec::new();
+        for chunk in &chunks {
+            let out = self
+                .git()
+                .args(Self::common_args(opts))
+                .args(&self.revs)
+                .arg("--")
+                .args(*chunk)
+                .run_bytes()?;
+            files.extend(parse_unified(&out)?);
+        }
+        if chunks.len() > 1 {
+            files.sort_by(|a, b| a.path().as_bytes().cmp(b.path().as_bytes()));
+        }
+        Ok(files)
     }
 
     fn raw(&self, paths: &[String], opts: &DiffOptions) -> Result<Vec<RawRecord>> {
@@ -872,14 +884,18 @@ impl<'a> DiffRun<'a> {
         } else {
             "--no-renames".into()
         });
-        let out = self
-            .git()
-            .args(args)
-            .args(&self.revs)
-            .arg("--")
-            .args(paths)
-            .run_bytes()?;
-        parse_raw(&out)
+        let mut recs = Vec::new();
+        for chunk in crate::cli::path_chunks(paths) {
+            let out = self
+                .git()
+                .args(&args)
+                .args(&self.revs)
+                .arg("--")
+                .args(chunk)
+                .run_bytes()?;
+            recs.extend(parse_raw(&out)?);
+        }
+        Ok(recs)
     }
 
     /// (old size, new size) for each record.
@@ -1078,17 +1094,23 @@ impl Drop for TempIndex {
 
 /// Untracked (not ignored) files under `paths`, as reported by `ls-files`.
 pub(crate) fn untracked_files(repo: &Repo, paths: &[String]) -> Result<Vec<String>> {
-    let out = repo
-        .read()
-        .env("GIT_LITERAL_PATHSPECS", "1")
-        .args(["ls-files", "-z", "--others", "--exclude-standard", "--"])
-        .args(paths)
-        .run_bytes()?;
-    Ok(out
-        .split(|&b| b == 0)
-        .filter(|f| !f.is_empty() && !f.ends_with(b"/"))
-        .map(lossy)
-        .collect())
+    let mut files = Vec::new();
+    for chunk in crate::cli::path_chunks(paths) {
+        let out = repo
+            .read()
+            .env("GIT_LITERAL_PATHSPECS", "1")
+            .args(["ls-files", "-z", "--others", "--exclude-standard", "--"])
+            .args(chunk)
+            .run_bytes()?;
+        files.extend(
+            out.split(|&b| b == 0)
+                .filter(|f| !f.is_empty() && !f.ends_with(b"/"))
+                .map(lossy),
+        );
+    }
+    files.sort();
+    files.dedup();
+    Ok(files)
 }
 
 /// Index → worktree diff, untracked files included as all-added files.
@@ -1166,7 +1188,34 @@ pub fn diff_commit(
     .run(paths, opts)
 }
 
-/// Diff between two revisions (`git diff from to`).
+/// Resolves a revision for [`diff_range`]: a commit (peeled from tags), or
+/// a tree such as the empty tree. Returns the object id to diff against.
+fn resolve_tree_ish(repo: &Repo, rev: &str) -> Result<String> {
+    if let Some(c) = repo.rev_parse(rev)? {
+        return Ok(c.0);
+    }
+    // Not a commit: accept anything that peels to a tree. Git knows the
+    // empty tree even when it is not stored in the object database.
+    let out = repo
+        .read()
+        .args(["rev-parse", "--verify", "--quiet"])
+        .arg(format!("{rev}^{{tree}}"))
+        .output()?;
+    if out.success() {
+        return Ok(out.stdout_str().trim().to_string());
+    }
+    Err(Error::Other(format!("unknown revision {rev}")))
+}
+
+/// Id of the empty tree in this repository's hash format. Pass it as
+/// `from` to [`diff_range`] to diff a commit against the root of history.
+pub fn empty_tree_id(repo: &Repo) -> Result<Oid> {
+    Ok(Oid(empty_tree(repo)?))
+}
+
+/// Diff between two revisions (`git diff from to`). Either side may also be
+/// a tree, e.g. [`empty_tree_id`] as `from` to show a commit's whole content
+/// as added.
 pub fn diff_range(
     repo: &Repo,
     from: &str,
@@ -1174,15 +1223,11 @@ pub fn diff_range(
     paths: &[String],
     opts: &DiffOptions,
 ) -> Result<Vec<FileDiff>> {
-    let f = repo
-        .rev_parse(from)?
-        .ok_or_else(|| Error::Other(format!("unknown revision {from}")))?;
-    let t = repo
-        .rev_parse(to)?
-        .ok_or_else(|| Error::Other(format!("unknown revision {to}")))?;
+    let f = resolve_tree_ish(repo, from)?;
+    let t = resolve_tree_ish(repo, to)?;
     DiffRun {
         repo,
-        revs: vec![f.0, t.0],
+        revs: vec![f, t],
         index_file: None,
         new_side: NewSide::Objects,
     }
@@ -1191,6 +1236,17 @@ pub fn diff_range(
 
 /// Changes recorded in `stash@{index}` (tracked changes, then untracked files if stashed with `-u`).
 pub fn diff_stash(repo: &Repo, index: usize, opts: &DiffOptions) -> Result<Vec<FileDiff>> {
+    diff_stash_paths(repo, index, &[], opts)
+}
+
+/// Like [`diff_stash`], limited to `paths` (files or directories; empty
+/// means everything). Applies to both the tracked and the untracked part.
+pub fn diff_stash_paths(
+    repo: &Repo,
+    index: usize,
+    paths: &[String],
+    opts: &DiffOptions,
+) -> Result<Vec<FileDiff>> {
     let rev = format!("refs/stash@{{{index}}}");
     let stash = repo
         .rev_parse(&rev)?
@@ -1204,7 +1260,7 @@ pub fn diff_stash(repo: &Repo, index: usize, opts: &DiffOptions) -> Result<Vec<F
         index_file: None,
         new_side: NewSide::Objects,
     }
-    .run(&[], opts)?;
+    .run(paths, opts)?;
     if let Some(untracked) = repo.rev_parse(&format!("{}^3", stash.0))? {
         let empty = empty_tree(repo)?;
         out.extend(
@@ -1214,10 +1270,48 @@ pub fn diff_stash(repo: &Repo, index: usize, opts: &DiffOptions) -> Result<Vec<F
                 index_file: None,
                 new_side: NewSide::Objects,
             }
-            .run(&[], opts)?,
+            .run(paths, opts)?,
         );
     }
     Ok(out)
+}
+
+/// Size in bytes of one version of a file, without reading its content;
+/// None when it doesn't exist there (or is not a blob / regular file).
+/// Objects are sized with one `cat-file --batch-check`; the worktree with
+/// file metadata (following symlinks, like [`read_blob`]).
+pub fn blob_size(repo: &Repo, spec: &BlobSpec) -> Result<Option<u64>> {
+    let object = match spec {
+        BlobSpec::Worktree(p) => {
+            return match std::fs::metadata(repo.workdir.join(p)) {
+                Ok(m) if m.is_dir() => Ok(None),
+                Ok(m) => Ok(Some(m.len())),
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound) => Ok(None),
+                Err(e) => Err(e.into()),
+            };
+        }
+        BlobSpec::Head(p) => format!("HEAD:{p}"),
+        BlobSpec::Index(p) => format!(":0:{p}"),
+        BlobSpec::Commit(o, p) => format!("{o}:{p}"),
+    };
+    if object.contains('\n') {
+        return Ok(None);
+    }
+    let out = repo
+        .read()
+        .args(["cat-file", "--batch-check=%(objecttype) %(objectsize)"])
+        .stdin(format!("{object}\n"))
+        .run()?;
+    // "<type> <size>", or "<name> missing" / "<name> ambiguous".
+    let line = out.lines().next().unwrap_or("");
+    match line.split_once(' ') {
+        Some(("blob", size)) => size
+            .trim()
+            .parse()
+            .map(Some)
+            .map_err(|_| Error::Parse(format!("cat-file size: {line}"))),
+        _ => Ok(None),
+    }
 }
 
 /// Reads one version of a file's bytes; None when it doesn't exist there.
@@ -1629,5 +1723,128 @@ mod tests {
         assert!(l.iter().find(|x| x.text == "b").unwrap().no_newline_at_eof);
         let lat = d.iter().find(|f| f.new_path == "latin1").unwrap();
         assert_eq!(lat.hunks[0].lines[0].raw.as_deref(), Some(&b"caf\xe9"[..]));
+    }
+
+    #[test]
+    fn blob_size_without_reading() {
+        let t = TestRepo::new();
+        let empty = TestRepo::new();
+        assert_eq!(
+            blob_size(&empty.repo, &BlobSpec::Head("x".into())).unwrap(),
+            None
+        );
+        let c = t.commit("one", &[("a b.bin", "12345"), ("dir/f", "x")]);
+        t.write("a b.bin", "1234567");
+        t.git(&["add", "a b.bin"]);
+        t.write("a b.bin", "123456789");
+        let size = |spec: BlobSpec| blob_size(&t.repo, &spec).unwrap();
+        assert_eq!(size(BlobSpec::Head("a b.bin".into())), Some(5));
+        assert_eq!(size(BlobSpec::Index("a b.bin".into())), Some(7));
+        assert_eq!(size(BlobSpec::Worktree("a b.bin".into())), Some(9));
+        assert_eq!(
+            size(BlobSpec::Commit(Oid(c.clone()), "a b.bin".into())),
+            Some(5)
+        );
+        assert_eq!(size(BlobSpec::Head("missing".into())), None);
+        assert_eq!(size(BlobSpec::Index("missing".into())), None);
+        assert_eq!(size(BlobSpec::Worktree("missing".into())), None);
+        // Directories are not blobs.
+        assert_eq!(size(BlobSpec::Head("dir".into())), None);
+        assert_eq!(size(BlobSpec::Worktree("dir".into())), None);
+        assert_eq!(size(BlobSpec::Commit(Oid(c), "dir/f".into())), Some(1));
+        // Agrees with read_blob.
+        let blob = read_blob(&t.repo, &BlobSpec::Index("a b.bin".into()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            blob.len() as u64,
+            size(BlobSpec::Index("a b.bin".into())).unwrap()
+        );
+    }
+
+    #[test]
+    fn range_from_empty_tree() {
+        let t = TestRepo::new();
+        let c1 = t.commit("one", &[("a", "1\n"), ("b", "2\n")]);
+        let c2 = t.commit("two", &[("a", "1\n1\n")]);
+        let empty = empty_tree_id(&t.repo).unwrap();
+        let d = diff_range(&t.repo, empty.as_str(), &c2, &[], &opts()).unwrap();
+        let names: Vec<&str> = d.iter().map(|f| f.path()).collect();
+        assert_eq!(names, vec!["a", "b"]);
+        assert!(d.iter().all(|f| f.change == ChangeKind::Added));
+        assert_eq!(d[0].stats(), (2, 0));
+        // The empty tree also works on the right (everything deleted), and
+        // the well-known id works even though it is not stored.
+        let d = diff_range(&t.repo, &c1, empty.as_str(), &["b".into()], &opts()).unwrap();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].change, ChangeKind::Deleted);
+        let d = diff_range(&t.repo, "HEAD^{tree}", "HEAD", &[], &opts()).unwrap();
+        assert!(d.is_empty());
+        assert!(diff_range(&t.repo, "nope", "HEAD", &[], &opts()).is_err());
+    }
+
+    #[test]
+    fn stash_paths_filter() {
+        let t = TestRepo::new();
+        t.commit("one", &[("f", "1\n"), ("d/g", "1\n"), ("h", "1\n")]);
+        t.write("f", "2\n");
+        t.write("d/g", "2\n");
+        t.write("h", "2\n");
+        t.write("u.txt", "u\n");
+        t.write("d/new", "n\n");
+        t.git(&["stash", "push", "-q", "-u"]);
+        let names = |paths: &[&str]| -> Vec<String> {
+            let paths: Vec<String> = paths.iter().map(|s| s.to_string()).collect();
+            diff_stash_paths(&t.repo, 0, &paths, &opts())
+                .unwrap()
+                .into_iter()
+                .map(|f| f.new_path)
+                .collect()
+        };
+        assert_eq!(names(&[]), vec!["d/g", "f", "h", "d/new", "u.txt"]);
+        assert_eq!(names(&["d"]), vec!["d/g", "d/new"]);
+        assert_eq!(names(&["u.txt", "h"]), vec!["h", "u.txt"]);
+        assert!(names(&["nothing"]).is_empty());
+        assert!(diff_stash_paths(&t.repo, 1, &[], &opts()).is_err());
+    }
+
+    #[test]
+    fn huge_path_lists_are_chunked() {
+        let t = TestRepo::new();
+        let mut files = Vec::new();
+        for i in 0..40 {
+            files.push((format!("dir {i:02}/f.txt"), format!("{i}\n")));
+        }
+        let refs: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        t.commit("one", &refs);
+        for (p, _) in &files {
+            t.write(p, "changed\n");
+        }
+        t.write("zz-untracked", "u\n");
+        // Far more path bytes than fit on one command line: real paths mixed
+        // with long paths that match nothing.
+        let mut paths: Vec<String> = Vec::new();
+        for i in 0..6000 {
+            paths.push(format!("no/such/path/with/a/rather/long/name/{i:05}"));
+            if i % 150 == 0 && i / 150 < 40 {
+                paths.push(format!("dir {:02}/f.txt", i / 150));
+            }
+        }
+        paths.push("zz-untracked".into());
+        assert!(crate::cli::path_chunks(&paths).len() > 1);
+        let d = diff_unstaged(&t.repo, &paths, &opts()).unwrap();
+        let got: Vec<&str> = d.iter().map(|f| f.path()).collect();
+        let mut want: Vec<String> = files.iter().map(|(p, _)| p.clone()).collect();
+        want.push("zz-untracked".into());
+        assert_eq!(got, want);
+        // And with the size guard (raw pass + patch pass).
+        let o = DiffOptions {
+            max_bytes: Some(1_000),
+            ..opts()
+        };
+        assert_eq!(diff_unstaged(&t.repo, &paths, &o).unwrap().len(), 41);
     }
 }

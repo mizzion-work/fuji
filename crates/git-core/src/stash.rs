@@ -39,7 +39,12 @@ fn stash_ref(index: usize) -> String {
     format!("stash@{{{index}}}")
 }
 
-fn parse_subject(subject: &str) -> (String, Option<String>) {
+/// Splits a stash reflog subject into (display message, branch).
+///
+/// `On <branch>: <msg>` (a custom message) gives `<msg>`; `WIP on <branch>:
+/// <sha> <subject>` keeps the whole subject. The branch is `None` for a
+/// detached HEAD (`(no branch)`) or an unrecognised subject.
+pub fn parse_subject(subject: &str) -> (String, Option<String>) {
     let branch_of = |b: &str| (b != "(no branch)").then(|| b.to_string());
     if let Some(rest) = subject.strip_prefix("On ")
         && let Some((b, msg)) = rest.split_once(": ")
@@ -52,6 +57,12 @@ fn parse_subject(subject: &str) -> (String, Option<String>) {
         return (subject.to_string(), branch_of(b));
     }
     (subject.to_string(), None)
+}
+
+/// The display message of a raw stash subject (see [`parse_subject`]), e.g.
+/// the `%gs` / `%s` of a stash commit.
+pub fn stash_message(raw: &str) -> String {
+    parse_subject(raw.trim_end_matches(['\n', '\r'])).0
 }
 
 /// Lists stashes, newest first.
@@ -127,9 +138,11 @@ pub fn save(
         g = g.arg("--keep-index");
     }
     if !paths.is_empty() {
+        // On stdin so any number of paths fits.
+        let specs: Vec<String> = paths.iter().map(|p| format!(":(literal){p}")).collect();
         g = g
-            .arg("--")
-            .args(paths.iter().map(|p| format!(":(literal){p}")));
+            .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
+            .stdin(crate::cli::nul_join(&specs));
     }
     run_checked(g, "stash push")?;
     let after = top_oid(repo)?;
@@ -435,5 +448,47 @@ mod tests {
         );
         assert_eq!(parse_subject("On (no branch): x"), ("x".into(), None));
         assert_eq!(parse_subject("weird"), ("weird".into(), None));
+    }
+
+    #[test]
+    fn stash_message_helper() {
+        assert_eq!(stash_message("On main: fix: it\n"), "fix: it");
+        assert_eq!(
+            stash_message("WIP on main: abc123 subj"),
+            "WIP on main: abc123 subj"
+        );
+        assert_eq!(stash_message("whatever"), "whatever");
+        let t = repo();
+        t.write("a.txt", "changed\n");
+        save(&t.repo, Some("my message"), false, false, &[]).unwrap();
+        let subject = t.git(&["log", "-1", "--format=%s", "refs/stash"]);
+        assert_eq!(stash_message(&subject), "my message");
+        assert_eq!(list(&t.repo).unwrap()[0].message, stash_message(&subject));
+    }
+
+    #[test]
+    fn save_many_paths_via_stdin() {
+        let t = repo();
+        let mut files = Vec::new();
+        for i in 0..600 {
+            files.push(format!(
+                "{}/file number {i:04}.txt",
+                "long directory name ".repeat(9)
+            ));
+        }
+        // More path bytes than fit on one command line.
+        let refs: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), "1\n")).collect();
+        t.commit("many", &refs);
+        for f in &files {
+            t.write(f, "2\n");
+        }
+        t.write("a.txt", "dirty\n");
+        let paths: Vec<&str> = files.iter().map(String::as_str).collect();
+        assert!(paths.iter().map(|p| p.len()).sum::<usize>() > crate::cli::MAX_PATH_ARG_BYTES);
+        assert!(save(&t.repo, None, false, false, &paths).unwrap().is_some());
+        assert_eq!(t.read(&files[0]), "1\n");
+        // Not in the list: left alone.
+        assert_eq!(t.read("a.txt"), "dirty\n");
+        assert_eq!(changed_files(&t.repo, 0).unwrap().len(), files.len());
     }
 }

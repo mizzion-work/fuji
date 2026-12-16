@@ -292,6 +292,66 @@ pub fn delete_tag(repo: &Repo, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// Branches whose history contains `rev` (`--contains`): local branches
+/// first (`main`), then remote branches (`origin/main`), each sorted by
+/// name. Remote `HEAD` symrefs are skipped.
+pub fn branches_containing(repo: &Repo, rev: &str) -> Result<Vec<String>> {
+    let oid = repo
+        .rev_parse(rev)?
+        .ok_or_else(|| Error::Other(format!("unknown revision {rev}")))?;
+    let out = repo
+        .read()
+        .args(["for-each-ref", "--format=%(refname)%00%(symref)%00"])
+        .arg(format!("--contains={}", oid.as_str()))
+        .args(["refs/heads", "refs/remotes"])
+        .run_bytes()?;
+    let fields: Vec<String> = out
+        .split(|&b| b == 0)
+        .map(|f| {
+            String::from_utf8_lossy(f)
+                .trim_start_matches('\n')
+                .to_string()
+        })
+        .collect();
+    let mut names = Vec::new();
+    for rec in fields.chunks(2) {
+        let [refname, symref] = rec else { break };
+        if !symref.is_empty() {
+            continue;
+        }
+        if let Some(n) = refname
+            .strip_prefix("refs/heads/")
+            .or_else(|| refname.strip_prefix("refs/remotes/"))
+        {
+            names.push(n.to_string());
+        }
+    }
+    Ok(names)
+}
+
+/// Replaces `paths` in the index and the worktree with their version at
+/// `rev` (`git checkout <rev> -- <paths>`); the change is left staged.
+/// Directories restore every file under them. Fails, changing nothing, when
+/// a path does not exist at `rev`. Paths are passed on stdin, so any number
+/// of them works.
+pub fn checkout_file_version(repo: &Repo, rev: &str, paths: &[String]) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let oid = repo
+        .rev_parse(rev)?
+        .ok_or_else(|| Error::Other(format!("unknown revision {rev}")))?;
+    run_checked(
+        repo.git()
+            .env("GIT_LITERAL_PATHSPECS", "1")
+            .args(["checkout", "--quiet", oid.as_str()])
+            .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
+            .stdin(crate::cli::nul_join(paths)),
+        "checkout file version",
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,5 +607,62 @@ mod tests {
         delete_tag(&t.repo, "v1").unwrap();
         assert!(t.git(&["tag", "-l"]).lines().all(|l| l != "v1"));
         assert!(delete_tag(&t.repo, "v1").is_err());
+    }
+
+    #[test]
+    fn branches_containing_local_and_remote() {
+        let t = TestRepo::new();
+        let c1 = t.commit("one", &[("a", "1\n")]);
+        t.add_bare_origin();
+        t.git(&["push", "-q", "origin", "main"]);
+        t.git(&["remote", "set-head", "origin", "main"]);
+        let c2 = t.commit("two", &[("a", "2\n")]);
+        create(&t.repo, "feature", None, false).unwrap();
+        create(&t.repo, "old", Some(&c1), false).unwrap();
+        assert_eq!(
+            branches_containing(&t.repo, &c1).unwrap(),
+            vec!["feature", "main", "old", "origin/main"]
+        );
+        assert_eq!(
+            branches_containing(&t.repo, &c2).unwrap(),
+            vec!["feature", "main"]
+        );
+        // A commit on no branch.
+        checkout_detached(&t.repo, &c2).unwrap();
+        let c3 = t.commit("three", &[("a", "3\n")]);
+        assert!(branches_containing(&t.repo, &c3).unwrap().is_empty());
+        assert!(branches_containing(&t.repo, "nope").is_err());
+    }
+
+    #[test]
+    fn checkout_file_version_restores_and_stages() {
+        let t = TestRepo::new();
+        let c1 = t.commit("one", &[("a b.txt", "1\n"), ("d/x", "x1\n"), ("*", "s1\n")]);
+        t.commit(
+            "two",
+            &[
+                ("a b.txt", "2\n"),
+                ("d/x", "x2\n"),
+                ("*", "s2\n"),
+                ("new", "n\n"),
+            ],
+        );
+        t.write("d/x", "dirty\n");
+        checkout_file_version(&t.repo, &c1, &["a b.txt".into(), "d".into(), "*".into()]).unwrap();
+        assert_eq!(t.read("a b.txt"), "1\n");
+        assert_eq!(t.read("d/x"), "x1\n");
+        // The literal "*" path only, not a glob.
+        assert_eq!(t.read("*"), "s1\n");
+        assert_eq!(t.read("new"), "n\n");
+        assert_eq!(
+            t.git(&["diff", "--cached", "--name-only"]),
+            "*\na b.txt\nd/x\n"
+        );
+        assert_eq!(t.git(&["diff", "--name-only"]), "");
+        // Missing at that revision: error, nothing changed.
+        assert!(checkout_file_version(&t.repo, &c1, &["new".into()]).is_err());
+        assert_eq!(t.read("new"), "n\n");
+        assert!(checkout_file_version(&t.repo, "nope", &["new".into()]).is_err());
+        checkout_file_version(&t.repo, &c1, &[]).unwrap();
     }
 }

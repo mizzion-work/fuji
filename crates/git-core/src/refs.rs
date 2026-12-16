@@ -71,6 +71,16 @@ pub struct LocalBranch {
     pub subject: String,
 }
 
+impl LocalBranch {
+    /// True when the branch and its upstream point at the same commit, e.g.
+    /// to draw them as one combined pill. `ahead_behind` already says it:
+    /// 0 ahead and 0 behind can only mean the same tip. False when there is
+    /// no upstream or it is gone.
+    pub fn at_upstream(&self) -> bool {
+        self.ahead_behind == Some(AheadBehind::default())
+    }
+}
+
 /// A branch under `refs/remotes/<remote>/`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteBranch {
@@ -183,6 +193,15 @@ impl RefsSnapshot {
     /// The local branch HEAD is on, if born.
     pub fn head_branch(&self) -> Option<&LocalBranch> {
         self.branches.iter().find(|b| b.is_head)
+    }
+
+    /// The remote branch `branch` tracks, when its upstream is a
+    /// remote-tracking ref present in this snapshot (`None` for a local
+    /// upstream, a gone upstream or no upstream). Compare its `oid` with the
+    /// branch's, or use [`LocalBranch::at_upstream`].
+    pub fn upstream_of(&self, branch: &LocalBranch) -> Option<&RemoteBranch> {
+        let up = branch.upstream.as_ref()?;
+        self.remote_branches().find(|r| r.full_name == up.full_name)
     }
 
     /// Every remote branch across remotes.
@@ -688,6 +707,22 @@ mod tests {
             vec!["origin/main"]
         );
         assert_eq!(origin.branches[0].oid.0, first);
+
+        // Pill combining: ahead_behind 0/0 <=> same commit as the upstream.
+        assert!(!main.at_upstream());
+        assert_eq!(
+            s.upstream_of(main).unwrap().full_name,
+            "refs/remotes/origin/main"
+        );
+        assert!(!doomed.at_upstream());
+        assert!(s.upstream_of(doomed).is_none());
+        assert!(s.upstream_of(lagging).is_none(), "local upstream");
+        assert!(!feature.at_upstream());
+        t.git(&["push", "-q", "origin", "main"]);
+        let s = list_refs(&t.repo).unwrap();
+        let main = s.head_branch().unwrap();
+        assert!(main.at_upstream());
+        assert_eq!(s.upstream_of(main).unwrap().oid, main.oid);
     }
 
     #[test]
