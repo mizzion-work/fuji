@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/git-core", "crates/app"]
+members = ["crates/git-core", "crates/forge", "crates/app"]
 
 [workspace.package]
 edition = "2024"
@@ -9,6 +9,7 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 git-core = { path = "crates/git-core" }
+forge = { path = "crates/forge" }
 gpui-kit = "=1.0.0"
 gpui_platform = "=0.3.0"
 anyhow = "1"
