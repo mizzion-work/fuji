@@ -38,12 +38,21 @@ impl Output {
 
 impl<'a> Git<'a> {
     pub fn new(dir: &'a Path) -> Self {
-        Self { dir, args: Vec::new(), envs: Vec::new(), stdin: None, read_only: false }
+        Self {
+            dir,
+            args: Vec::new(),
+            envs: Vec::new(),
+            stdin: None,
+            read_only: false,
+        }
     }
 
     /// A read command: sets `GIT_OPTIONAL_LOCKS=0`.
     pub fn read(dir: &'a Path) -> Self {
-        Self { read_only: true, ..Self::new(dir) }
+        Self {
+            read_only: true,
+            ..Self::new(dir)
+        }
     }
 
     pub fn arg(mut self, a: impl AsRef<OsStr>) -> Self {
@@ -56,7 +65,8 @@ impl<'a> Git<'a> {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        self.args.extend(args.into_iter().map(|a| a.as_ref().to_owned()));
+        self.args
+            .extend(args.into_iter().map(|a| a.as_ref().to_owned()));
         self
     }
 
@@ -87,14 +97,22 @@ impl<'a> Git<'a> {
         for (k, v) in &self.envs {
             cmd.env(k, v);
         }
-        cmd.stdin(if self.stdin.is_some() { Stdio::piped() } else { Stdio::null() });
+        cmd.stdin(if self.stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
         cmd
     }
 
     fn describe(&self) -> String {
-        self.args.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" ")
+        self.args
+            .iter()
+            .map(|a| a.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     /// Runs and returns the raw output whatever the exit code.

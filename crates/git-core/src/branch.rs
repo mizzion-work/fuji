@@ -1,7 +1,10 @@
 //! Branch, checkout, reset, cherry-pick / revert and tag writes.
 
 use crate::error::{Error, Result};
-use crate::ops::{OpOutcome, checked_out_branches, finish, is_ancestor, no_editor, run_checked, split_remote_branch};
+use crate::ops::{
+    OpOutcome, checked_out_branches, finish, is_ancestor, no_editor, run_checked,
+    split_remote_branch,
+};
 use crate::repo::Repo;
 use crate::types::Oid;
 
@@ -22,7 +25,10 @@ pub fn validate_branch_name(repo: &Repo, name: &str) -> Result<()> {
     if name.is_empty() || name.starts_with('-') || name == "HEAD" || name.contains("@{") {
         return Err(invalid());
     }
-    let out = repo.read().args(["check-ref-format", "--branch", name]).output()?;
+    let out = repo
+        .read()
+        .args(["check-ref-format", "--branch", name])
+        .output()?;
     if !out.success() || out.stdout_str().trim() != name {
         return Err(invalid());
     }
@@ -34,7 +40,11 @@ fn validate_tag_name(repo: &Repo, name: &str) -> Result<()> {
     if name.is_empty() || name.starts_with('-') {
         return Err(invalid());
     }
-    let out = repo.read().args(["check-ref-format"]).arg(format!("refs/tags/{name}")).output()?;
+    let out = repo
+        .read()
+        .args(["check-ref-format"])
+        .arg(format!("refs/tags/{name}"))
+        .output()?;
     if !out.success() {
         return Err(invalid());
     }
@@ -42,7 +52,12 @@ fn validate_tag_name(repo: &Repo, name: &str) -> Result<()> {
 }
 
 fn branch_exists(repo: &Repo, name: &str) -> Result<bool> {
-    Ok(repo.read().args(["show-ref", "--verify", "--quiet"]).arg(format!("refs/heads/{name}")).output()?.success())
+    Ok(repo
+        .read()
+        .args(["show-ref", "--verify", "--quiet"])
+        .arg(format!("refs/heads/{name}"))
+        .output()?
+        .success())
 }
 
 /// Creates branch `name` at `start` (HEAD when `None`), optionally checking
@@ -52,7 +67,11 @@ pub fn create(repo: &Repo, name: &str, start: Option<&str>, checkout: bool) -> R
     if branch_exists(repo, name)? {
         return Err(Error::Other(format!("branch {name} already exists")));
     }
-    let g = if checkout { repo.git().args(["switch", "--quiet", "-c", name]) } else { repo.git().args(["branch", name]) };
+    let g = if checkout {
+        repo.git().args(["switch", "--quiet", "-c", name])
+    } else {
+        repo.git().args(["branch", name])
+    };
     let g = match start {
         Some(s) => g.arg(s),
         None => g,
@@ -66,7 +85,11 @@ pub fn delete(repo: &Repo, name: &str, force: bool) -> Result<()> {
     if !branch_exists(repo, name)? {
         return Err(Error::Other(format!("no branch named {name}")));
     }
-    run_checked(repo.git().args(["branch", if force { "-D" } else { "-d" }, name]), "branch delete")?;
+    run_checked(
+        repo.git()
+            .args(["branch", if force { "-D" } else { "-d" }, name]),
+        "branch delete",
+    )?;
     Ok(())
 }
 
@@ -85,14 +108,23 @@ pub fn checkout_branch(repo: &Repo, name: &str) -> Result<()> {
     if !branch_exists(repo, name)? {
         return Err(Error::Other(format!("no branch named {name}")));
     }
-    run_checked(repo.git().args(["switch", "--quiet", "--no-guess", name]), "switch")?;
+    run_checked(
+        repo.git().args(["switch", "--quiet", "--no-guess", name]),
+        "switch",
+    )?;
     Ok(())
 }
 
 /// Detaches HEAD at `rev`.
 pub fn checkout_detached(repo: &Repo, rev: &str) -> Result<()> {
-    let oid = repo.rev_parse(rev)?.ok_or_else(|| Error::Other(format!("unknown revision {rev}")))?;
-    run_checked(repo.git().args(["switch", "--quiet", "--detach", oid.as_str()]), "switch --detach")?;
+    let oid = repo
+        .rev_parse(rev)?
+        .ok_or_else(|| Error::Other(format!("unknown revision {rev}")))?;
+    run_checked(
+        repo.git()
+            .args(["switch", "--quiet", "--detach", oid.as_str()]),
+        "switch --detach",
+    )?;
     Ok(())
 }
 
@@ -104,26 +136,41 @@ pub fn checkout_remote_branch(repo: &Repo, remote_branch: &str) -> Result<String
         .ok_or_else(|| Error::Other(format!("{remote_branch} is not a remote branch")))?;
     let full = format!("refs/remotes/{remote}/{branch}");
     if repo.rev_parse(&full)?.is_none() {
-        return Err(Error::Other(format!("remote branch {remote}/{branch} not found")));
+        return Err(Error::Other(format!(
+            "remote branch {remote}/{branch} not found"
+        )));
     }
     if branch_exists(repo, &branch)? {
         checkout_branch(repo, &branch)?;
     } else {
         validate_branch_name(repo, &branch)?;
-        run_checked(repo.git().args(["switch", "--quiet", "--track", "-c", &branch, &full]), "switch --track")?;
+        run_checked(
+            repo.git()
+                .args(["switch", "--quiet", "--track", "-c", &branch, &full]),
+            "switch --track",
+        )?;
     }
     Ok(branch)
 }
 
 /// Sets the upstream of local `branch` to `upstream` (e.g. `origin/main`).
 pub fn set_upstream(repo: &Repo, branch: &str, upstream: &str) -> Result<()> {
-    run_checked(repo.git().arg("branch").arg(format!("--set-upstream-to={upstream}")).arg(branch), "set upstream")?;
+    run_checked(
+        repo.git()
+            .arg("branch")
+            .arg(format!("--set-upstream-to={upstream}"))
+            .arg(branch),
+        "set upstream",
+    )?;
     Ok(())
 }
 
 /// Removes the upstream of local `branch`.
 pub fn unset_upstream(repo: &Repo, branch: &str) -> Result<()> {
-    run_checked(repo.git().args(["branch", "--unset-upstream", branch]), "unset upstream")?;
+    run_checked(
+        repo.git().args(["branch", "--unset-upstream", branch]),
+        "unset upstream",
+    )?;
     Ok(())
 }
 
@@ -132,19 +179,30 @@ pub fn unset_upstream(repo: &Repo, branch: &str) -> Result<()> {
 /// against its old value. Returns the new tip.
 pub fn fast_forward_branch(repo: &Repo, branch: &str, to: &str) -> Result<Oid> {
     let full = format!("refs/heads/{branch}");
-    let old = repo.rev_parse(&full)?.ok_or_else(|| Error::Other(format!("no branch named {branch}")))?;
-    let new = repo.rev_parse(to)?.ok_or_else(|| Error::Other(format!("unknown revision {to}")))?;
+    let old = repo
+        .rev_parse(&full)?
+        .ok_or_else(|| Error::Other(format!("no branch named {branch}")))?;
+    let new = repo
+        .rev_parse(to)?
+        .ok_or_else(|| Error::Other(format!("unknown revision {to}")))?;
     if checked_out_branches(repo)?.iter().any(|b| b == branch) {
-        return Err(Error::Other(format!("{branch} is checked out; merge with --ff-only instead")));
+        return Err(Error::Other(format!(
+            "{branch} is checked out; merge with --ff-only instead"
+        )));
     }
     if old == new {
         return Ok(new);
     }
     if !is_ancestor(repo, old.as_str(), new.as_str())? {
-        return Err(Error::Other(format!("{branch} cannot be fast-forwarded to {to}")));
+        return Err(Error::Other(format!(
+            "{branch} cannot be fast-forwarded to {to}"
+        )));
     }
     run_checked(
-        repo.git().args(["update-ref", "-m"]).arg(format!("fast-forward to {to}")).args([&full, new.as_str(), old.as_str()]),
+        repo.git()
+            .args(["update-ref", "-m"])
+            .arg(format!("fast-forward to {to}"))
+            .args([&full, new.as_str(), old.as_str()]),
         "update-ref",
     )?;
     Ok(new)
@@ -152,19 +210,27 @@ pub fn fast_forward_branch(repo: &Repo, branch: &str, to: &str) -> Result<Oid> {
 
 /// Resets the current branch (or detached HEAD) to `rev`.
 pub fn reset(repo: &Repo, rev: &str, mode: ResetMode) -> Result<()> {
-    let oid = repo.rev_parse(rev)?.ok_or_else(|| Error::Other(format!("unknown revision {rev}")))?;
+    let oid = repo
+        .rev_parse(rev)?
+        .ok_or_else(|| Error::Other(format!("unknown revision {rev}")))?;
     let flag = match mode {
         ResetMode::Soft => "--soft",
         ResetMode::Mixed => "--mixed",
         ResetMode::Hard => "--hard",
     };
-    run_checked(repo.git().args(["reset", "--quiet", flag, oid.as_str()]), "reset")?;
+    run_checked(
+        repo.git().args(["reset", "--quiet", flag, oid.as_str()]),
+        "reset",
+    )?;
     Ok(())
 }
 
 fn any_merge(repo: &Repo, oids: &[Oid]) -> Result<bool> {
     for o in oids {
-        let p = repo.read().args(["rev-list", "--parents", "-n", "1", o.as_str()]).run()?;
+        let p = repo
+            .read()
+            .args(["rev-list", "--parents", "-n", "1", o.as_str()])
+            .run()?;
         if p.split_whitespace().count() > 2 {
             return Ok(true);
         }
@@ -198,9 +264,22 @@ fn sequence(repo: &Repo, cmd: &str, oids: &[Oid]) -> Result<OpOutcome> {
 /// Creates tag `name` at `rev`; annotated when `message` is given.
 pub fn create_tag(repo: &Repo, name: &str, rev: &str, message: Option<&str>) -> Result<()> {
     validate_tag_name(repo, name)?;
-    let oid = repo.rev_parse(rev)?.ok_or_else(|| Error::Other(format!("unknown revision {rev}")))?;
+    let oid = repo
+        .rev_parse(rev)?
+        .ok_or_else(|| Error::Other(format!("unknown revision {rev}")))?;
     let g = match message {
-        Some(m) => repo.git().args(["tag", "-a", "--cleanup=whitespace", "-F", "-", name, oid.as_str()]).stdin(format!("{}\n", m.trim_end())),
+        Some(m) => repo
+            .git()
+            .args([
+                "tag",
+                "-a",
+                "--cleanup=whitespace",
+                "-F",
+                "-",
+                name,
+                oid.as_str(),
+            ])
+            .stdin(format!("{}\n", m.trim_end())),
         None => repo.git().args(["tag", name, oid.as_str()]),
     };
     run_checked(no_editor(g), "tag")?;
@@ -260,8 +339,14 @@ mod tests {
     fn invalid_names_rejected() {
         let t = TestRepo::new();
         t.commit("one", &[("a", "1\n")]);
-        for bad in ["", "-x", "a b", "a..b", "a~1", "x^", "a:b", "HEAD", "@{-1}", "end.lock", "/x", "x/", "a\\b", "x?"] {
-            assert!(validate_branch_name(&t.repo, bad).is_err(), "{bad:?} should be invalid");
+        for bad in [
+            "", "-x", "a b", "a..b", "a~1", "x^", "a:b", "HEAD", "@{-1}", "end.lock", "/x", "x/",
+            "a\\b", "x?",
+        ] {
+            assert!(
+                validate_branch_name(&t.repo, bad).is_err(),
+                "{bad:?} should be invalid"
+            );
             assert!(create(&t.repo, bad, None, false).is_err());
         }
         for good in ["a", "feature/x-1", "v1.2", "ünï"] {
@@ -274,7 +359,10 @@ mod tests {
         let t = TestRepo::new();
         create(&t.repo, "fresh", None, true).unwrap();
         assert_eq!(head_branch(&t).as_deref(), Some("fresh"));
-        assert!(create(&t.repo, "x", None, false).is_err(), "no commit to point at");
+        assert!(
+            create(&t.repo, "x", None, false).is_err(),
+            "no commit to point at"
+        );
     }
 
     #[test]
@@ -296,18 +384,35 @@ mod tests {
         let name = checkout_remote_branch(&t.repo, "origin/feature/remote").unwrap();
         assert_eq!(name, "feature/remote");
         assert_eq!(head_branch(&t).as_deref(), Some("feature/remote"));
-        assert_eq!(t.git(&["rev-parse", "--abbrev-ref", "@{upstream}"]).trim(), "origin/feature/remote");
+        assert_eq!(
+            t.git(&["rev-parse", "--abbrev-ref", "@{upstream}"]).trim(),
+            "origin/feature/remote"
+        );
         checkout_branch(&t.repo, "main").unwrap();
         // Existing local branch: just switch.
-        assert_eq!(checkout_remote_branch(&t.repo, "refs/remotes/origin/feature/remote").unwrap(), "feature/remote");
+        assert_eq!(
+            checkout_remote_branch(&t.repo, "refs/remotes/origin/feature/remote").unwrap(),
+            "feature/remote"
+        );
         assert_eq!(head_branch(&t).as_deref(), Some("feature/remote"));
         assert!(checkout_remote_branch(&t.repo, "origin/missing").is_err());
         assert!(checkout_remote_branch(&t.repo, "nowhere/x").is_err());
 
         unset_upstream(&t.repo, "feature/remote").unwrap();
-        assert!(t.repo.config_get("branch.feature/remote.merge").unwrap().is_none());
+        assert!(
+            t.repo
+                .config_get("branch.feature/remote.merge")
+                .unwrap()
+                .is_none()
+        );
         set_upstream(&t.repo, "feature/remote", "origin/main").unwrap();
-        assert_eq!(t.repo.config_get("branch.feature/remote.merge").unwrap().as_deref(), Some("refs/heads/main"));
+        assert_eq!(
+            t.repo
+                .config_get("branch.feature/remote.merge")
+                .unwrap()
+                .as_deref(),
+            Some("refs/heads/main")
+        );
         assert!(set_upstream(&t.repo, "feature/remote", "origin/missing").is_err());
     }
 
@@ -363,7 +468,10 @@ mod tests {
         let head = t.git(&["rev-parse", "HEAD"]).trim().to_string();
         assert_eq!(revert(&t.repo, &[Oid(head)]).unwrap(), OpOutcome::Completed);
         assert!(!t.path().join("f2").exists());
-        assert!(t.git(&["log", "-1", "--format=%s"]).starts_with("Revert \"f2\""));
+        assert!(
+            t.git(&["log", "-1", "--format=%s"])
+                .starts_with("Revert \"f2\"")
+        );
         assert_eq!(cherry_pick(&t.repo, &[]).unwrap(), OpOutcome::Completed);
     }
 
@@ -378,7 +486,10 @@ mod tests {
         t.git(&["merge", "-q", "--no-ff", "--no-edit", "feature"]);
         let merge_oid = t.git(&["rev-parse", "HEAD"]).trim().to_string();
         t.git(&["switch", "-q", "-c", "other", "HEAD~1"]);
-        assert_eq!(cherry_pick(&t.repo, &[Oid(merge_oid)]).unwrap(), OpOutcome::Completed);
+        assert_eq!(
+            cherry_pick(&t.repo, &[Oid(merge_oid)]).unwrap(),
+            OpOutcome::Completed
+        );
         assert!(t.path().join("f").exists());
 
         // Picking a commit whose change is already present stops (empty pick).
@@ -400,10 +511,16 @@ mod tests {
         // Reverting two conflicts because three changed the same line.
         let out = revert(&t.repo, &[Oid(c2), Oid(c4)]).unwrap();
         assert_eq!(out, OpOutcome::Conflicts(vec!["a".into()]));
-        assert!(matches!(crate::ops::operation_state(&t.repo).unwrap(), Some(crate::ops::OpState::Revert { head: Some(_) })));
+        assert!(matches!(
+            crate::ops::operation_state(&t.repo).unwrap(),
+            Some(crate::ops::OpState::Revert { head: Some(_) })
+        ));
         crate::conflict::resolve_with(&t.repo, "a", b"1\n").unwrap();
         // Continue commits the first revert and runs the second one cleanly.
-        assert_eq!(crate::ops::continue_op(&t.repo).unwrap(), OpOutcome::Completed);
+        assert_eq!(
+            crate::ops::continue_op(&t.repo).unwrap(),
+            OpOutcome::Completed
+        );
         assert_eq!(crate::ops::operation_state(&t.repo).unwrap(), None);
         assert_eq!(t.read("a"), "1\n");
         assert!(!t.path().join("b").exists());
@@ -419,7 +536,11 @@ mod tests {
         assert_eq!(t.git(&["cat-file", "-t", "v1"]).trim(), "commit");
         create_tag(&t.repo, "v2", "HEAD", Some("Release 2\n\nnotes")).unwrap();
         assert_eq!(t.git(&["cat-file", "-t", "v2"]).trim(), "tag");
-        assert_eq!(t.git(&["tag", "-l", "--format=%(contents)", "v2"]).trim_end(), "Release 2\n\nnotes");
+        assert_eq!(
+            t.git(&["tag", "-l", "--format=%(contents)", "v2"])
+                .trim_end(),
+            "Release 2\n\nnotes"
+        );
         assert!(create_tag(&t.repo, "v1", "HEAD", None).is_err(), "exists");
         assert!(create_tag(&t.repo, "bad tag", "HEAD", None).is_err());
         assert!(create_tag(&t.repo, "v3", "nope", None).is_err());

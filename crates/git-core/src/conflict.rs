@@ -76,7 +76,10 @@ pub struct ConflictFile {
 impl ConflictFile {
     /// Number of conflict regions.
     pub fn conflict_count(&self) -> usize {
-        self.regions.iter().filter(|r| matches!(r, Region::Conflict { .. })).count()
+        self.regions
+            .iter()
+            .filter(|r| matches!(r, Region::Conflict { .. }))
+            .count()
     }
 
     /// See [`render`].
@@ -131,7 +134,9 @@ pub(crate) fn conflicted_paths(repo: &Repo) -> Result<Vec<String>> {
 
 /// (path, stage 1..=3, blob oid) for each unmerged index entry.
 fn unmerged(repo: &Repo, path: Option<&str>) -> Result<Vec<(String, usize, String)>> {
-    let mut g = repo.read().args(["--literal-pathspecs", "ls-files", "-u", "-z", "--full-name"]);
+    let mut g = repo
+        .read()
+        .args(["--literal-pathspecs", "ls-files", "-u", "-z", "--full-name"]);
     if let Some(p) = path {
         g = g.arg("--").arg(p);
     }
@@ -139,7 +144,9 @@ fn unmerged(repo: &Repo, path: Option<&str>) -> Result<Vec<(String, usize, Strin
     let mut out = Vec::new();
     for rec in raw.split(|b| *b == 0).filter(|r| !r.is_empty()) {
         let rec = String::from_utf8_lossy(rec);
-        let (meta, p) = rec.split_once('\t').ok_or_else(|| Error::Parse(format!("ls-files -u: {rec}")))?;
+        let (meta, p) = rec
+            .split_once('\t')
+            .ok_or_else(|| Error::Parse(format!("ls-files -u: {rec}")))?;
         let mut parts = meta.split_whitespace();
         let (_mode, oid, stage) = (parts.next(), parts.next(), parts.next());
         let stage: usize = stage
@@ -278,7 +285,13 @@ pub fn render(regions: &[Region], choices: &[Choice]) -> String {
     for r in regions {
         match r {
             Region::Common(s) => push_block(&mut out, s),
-            Region::Conflict { ours, base, theirs, ours_label, theirs_label } => {
+            Region::Conflict {
+                ours,
+                base,
+                theirs,
+                ours_label,
+                theirs_label,
+            } => {
                 match choices.get(i) {
                     Some(Choice::Ours) => push_block(&mut out, ours),
                     Some(Choice::Theirs) => push_block(&mut out, theirs),
@@ -289,7 +302,13 @@ pub fn render(regions: &[Region], choices: &[Choice]) -> String {
                     }
                     Some(Choice::Custom(s)) => push_block(&mut out, s),
                     None => {
-                        let label = |m: &str, l: &str| if l.is_empty() { m.to_string() } else { format!("{m} {l}") };
+                        let label = |m: &str, l: &str| {
+                            if l.is_empty() {
+                                m.to_string()
+                            } else {
+                                format!("{m} {l}")
+                            }
+                        };
                         push_block(&mut out, &format!("{}{eol}", label("<<<<<<<", ours_label)));
                         push_block(&mut out, ours);
                         if let Some(b) = base {
@@ -298,7 +317,10 @@ pub fn render(regions: &[Region], choices: &[Choice]) -> String {
                         }
                         push_block(&mut out, &format!("======={eol}"));
                         push_block(&mut out, theirs);
-                        push_block(&mut out, &format!("{}{eol}", label(">>>>>>>", theirs_label)));
+                        push_block(
+                            &mut out,
+                            &format!("{}{eol}", label(">>>>>>>", theirs_label)),
+                        );
                     }
                 }
                 i += 1;
@@ -319,12 +341,25 @@ pub fn resolve_with(repo: &Repo, path: &str, content: &[u8]) -> Result<()> {
 }
 
 fn add(repo: &Repo, path: &str) -> Result<()> {
-    repo.git().args(["--literal-pathspecs", "add", "-f", "--"]).arg(path).run()?;
+    repo.git()
+        .args(["--literal-pathspecs", "add", "-f", "--"])
+        .arg(path)
+        .run()?;
     Ok(())
 }
 
 fn remove(repo: &Repo, path: &str) -> Result<()> {
-    repo.git().args(["--literal-pathspecs", "rm", "-q", "-f", "--ignore-unmatch", "--"]).arg(path).run()?;
+    repo.git()
+        .args([
+            "--literal-pathspecs",
+            "rm",
+            "-q",
+            "-f",
+            "--ignore-unmatch",
+            "--",
+        ])
+        .arg(path)
+        .run()?;
     Ok(())
 }
 
@@ -334,7 +369,10 @@ fn take_side(repo: &Repo, path: &str, stage: usize, flag: &str) -> Result<()> {
         return Err(Error::Other(format!("{path} is not conflicted")));
     }
     if entries.iter().any(|(_, s, _)| *s == stage) {
-        repo.git().args(["--literal-pathspecs", "checkout", flag, "--"]).arg(path).run()?;
+        repo.git()
+            .args(["--literal-pathspecs", "checkout", flag, "--"])
+            .arg(path)
+            .run()?;
         add(repo, path)
     } else {
         // The chosen side deleted the file.
@@ -387,7 +425,13 @@ mod tests {
     fn lists_and_reads_versions() {
         let t = conflict_repo("merge", "dir with space/ü 'q'.txt");
         let c = conflicts(&t.repo).unwrap();
-        assert_eq!(c, vec![ConflictEntry { path: "dir with space/ü 'q'.txt".into(), kind: ConflictKind::BothModified }]);
+        assert_eq!(
+            c,
+            vec![ConflictEntry {
+                path: "dir with space/ü 'q'.txt".into(),
+                kind: ConflictKind::BothModified
+            }]
+        );
         let v = versions(&t.repo, "dir with space/ü 'q'.txt").unwrap();
         assert_eq!(v.base.as_deref(), Some(&b"one\ntwo\nthree\n"[..]));
         assert_eq!(v.ours.as_deref(), Some(&b"one\nOURS\nthree\n"[..]));
@@ -409,9 +453,17 @@ mod tests {
                 Region::Common("three\n".into()),
             ]
         );
-        resolve_with(&t.repo, "dir with space/ü 'q'.txt", f.render(&[Choice::Both]).as_bytes()).unwrap();
+        resolve_with(
+            &t.repo,
+            "dir with space/ü 'q'.txt",
+            f.render(&[Choice::Both]).as_bytes(),
+        )
+        .unwrap();
         assert!(conflicts(&t.repo).unwrap().is_empty());
-        assert_eq!(t.git(&["show", ":dir with space/ü 'q'.txt"]), "one\nOURS\nTHEIRS\nthree\n");
+        assert_eq!(
+            t.git(&["show", ":dir with space/ü 'q'.txt"]),
+            "one\nOURS\nTHEIRS\nthree\n"
+        );
     }
 
     #[test]
@@ -419,7 +471,12 @@ mod tests {
         for style in ["diff3", "zdiff3"] {
             let t = conflict_repo(style, "f.txt");
             let f = parse_markers(&t.read("f.txt"));
-            let Region::Conflict { base, ours, theirs, .. } = &f.regions[1] else { panic!("{style}: {:?}", f.regions) };
+            let Region::Conflict {
+                base, ours, theirs, ..
+            } = &f.regions[1]
+            else {
+                panic!("{style}: {:?}", f.regions)
+            };
             assert_eq!(base.as_deref(), Some("two\n"), "{style}");
             assert_eq!(ours, "OURS\n");
             assert_eq!(theirs, "THEIRS\n");
@@ -442,8 +499,14 @@ mod tests {
                 theirs_label: "topic".into()
             }
         );
-        assert_eq!(f.render(&[Choice::Ours, Choice::Theirs]), "a\r\nours\r\nb\r\ny\r\n");
-        assert_eq!(f.render(&[Choice::Base, Choice::Custom("z\r\n".into())]), "a\r\nbase\r\nb\r\nz\r\n");
+        assert_eq!(
+            f.render(&[Choice::Ours, Choice::Theirs]),
+            "a\r\nours\r\nb\r\ny\r\n"
+        );
+        assert_eq!(
+            f.render(&[Choice::Base, Choice::Custom("z\r\n".into())]),
+            "a\r\nbase\r\nb\r\nz\r\n"
+        );
         // Unchosen conflicts are written back with markers and re-parse identically.
         let partial = f.render(&[Choice::Both]);
         assert!(partial.starts_with("a\r\nours\r\ntheirs\r\nb\r\n<<<<<<< HEAD\r\n"));
@@ -457,7 +520,10 @@ mod tests {
     #[test]
     fn parse_edge_cases() {
         // No conflicts at all.
-        assert_eq!(parse_markers("x\ny").regions, vec![Region::Common("x\ny".into())]);
+        assert_eq!(
+            parse_markers("x\ny").regions,
+            vec![Region::Common("x\ny".into())]
+        );
         assert_eq!(parse_markers("").regions, vec![]);
         // Unterminated conflict is kept as text.
         let t = "a\n<<<<<<< HEAD\nb\n=======\n";
@@ -500,7 +566,10 @@ mod tests {
         t.write("f.txt", "hand edited\n");
         mark_resolved(&t.repo, "f.txt").unwrap();
         assert_eq!(t.git(&["show", ":f.txt"]), "hand edited\n");
-        assert_eq!(crate::ops::continue_op(&t.repo).unwrap(), OpOutcome::Completed);
+        assert_eq!(
+            crate::ops::continue_op(&t.repo).unwrap(),
+            OpOutcome::Completed
+        );
     }
 
     #[test]
@@ -512,8 +581,14 @@ mod tests {
         t.git(&["switch", "-q", "main"]);
         t.git(&["rm", "-q", "d.txt"]);
         t.git(&["commit", "-q", "-m", "delete"]);
-        assert!(matches!(merge(&t.repo, "feature", &MergeOptions::default()).unwrap(), OpOutcome::Conflicts(_)));
-        assert_eq!(conflicts(&t.repo).unwrap()[0].kind, ConflictKind::DeletedByUs);
+        assert!(matches!(
+            merge(&t.repo, "feature", &MergeOptions::default()).unwrap(),
+            OpOutcome::Conflicts(_)
+        ));
+        assert_eq!(
+            conflicts(&t.repo).unwrap()[0].kind,
+            ConflictKind::DeletedByUs
+        );
         let v = versions(&t.repo, "d.txt").unwrap();
         assert!(v.ours.is_none());
         assert_eq!(v.theirs.as_deref(), Some(&b"changed\n"[..]));
@@ -522,8 +597,15 @@ mod tests {
         take_ours(&t.repo, "d.txt").unwrap();
         assert!(conflicts(&t.repo).unwrap().is_empty());
         assert!(!t.path().join("d.txt").exists());
-        assert_eq!(crate::ops::continue_op(&t.repo).unwrap(), OpOutcome::Completed);
-        assert!(t.git(&["ls-tree", "--name-only", "HEAD"]).lines().all(|l| l != "d.txt"));
+        assert_eq!(
+            crate::ops::continue_op(&t.repo).unwrap(),
+            OpOutcome::Completed
+        );
+        assert!(
+            t.git(&["ls-tree", "--name-only", "HEAD"])
+                .lines()
+                .all(|l| l != "d.txt")
+        );
 
         // Same conflict, taking theirs keeps the modified file.
         t.git(&["reset", "-q", "--hard", "HEAD~1"]);
@@ -535,8 +617,14 @@ mod tests {
         // Deleted by them: mark_resolved on a removed file stages the deletion.
         t.git(&["merge", "--abort"]);
         t.git(&["switch", "-q", "feature"]);
-        assert!(matches!(merge(&t.repo, "main", &MergeOptions::default()).unwrap(), OpOutcome::Conflicts(_)));
-        assert_eq!(conflicts(&t.repo).unwrap()[0].kind, ConflictKind::DeletedByThem);
+        assert!(matches!(
+            merge(&t.repo, "main", &MergeOptions::default()).unwrap(),
+            OpOutcome::Conflicts(_)
+        ));
+        assert_eq!(
+            conflicts(&t.repo).unwrap()[0].kind,
+            ConflictKind::DeletedByThem
+        );
         take_theirs(&t.repo, "d.txt").unwrap();
         assert!(conflicts(&t.repo).unwrap().is_empty());
         assert!(!t.path().join("d.txt").exists());
@@ -561,7 +649,10 @@ mod tests {
         assert_eq!(v.ours.as_deref(), Some(&[0u8, 9, 9][..]));
         assert_eq!(v.theirs.as_deref(), Some(&[0u8, 1, 2, 3][..]));
         take_theirs(&t.repo, "bin.dat").unwrap();
-        assert_eq!(std::fs::read(t.path().join("bin.dat")).unwrap(), vec![0u8, 1, 2, 3]);
+        assert_eq!(
+            std::fs::read(t.path().join("bin.dat")).unwrap(),
+            vec![0u8, 1, 2, 3]
+        );
         resolve_with(&t.repo, "new.txt", b"both\n").unwrap();
         assert!(conflicts(&t.repo).unwrap().is_empty());
     }

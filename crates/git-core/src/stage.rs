@@ -46,9 +46,23 @@ pub fn unstage_paths(repo: &Repo, paths: &[String]) -> Result<()> {
     }
     let g = repo.git().env("GIT_LITERAL_PATHSPECS", "1");
     let g = if has_head(repo)? {
-        g.args(["reset", "-q", "--pathspec-from-file=-", "--pathspec-file-nul", "HEAD"])
+        g.args([
+            "reset",
+            "-q",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+            "HEAD",
+        ])
     } else {
-        g.args(["rm", "--cached", "-r", "-q", "--ignore-unmatch", "--pathspec-from-file=-", "--pathspec-file-nul"])
+        g.args([
+            "rm",
+            "--cached",
+            "-r",
+            "-q",
+            "--ignore-unmatch",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ])
     };
     g.stdin(nul_list(paths)).run()?;
     Ok(())
@@ -77,7 +91,13 @@ pub fn discard_paths(repo: &Repo, paths: &[String]) -> Result<()> {
     }
     repo.git()
         .env("GIT_LITERAL_PATHSPECS", "1")
-        .args(["restore", "-q", "--worktree", "--pathspec-from-file=-", "--pathspec-file-nul"])
+        .args([
+            "restore",
+            "-q",
+            "--worktree",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ])
         .stdin(nul_list(paths))
         .run()?;
     Ok(())
@@ -88,7 +108,11 @@ pub fn delete_untracked(repo: &Repo, paths: &[String]) -> Result<()> {
     if paths.is_empty() {
         return Ok(());
     }
-    repo.git().env("GIT_LITERAL_PATHSPECS", "1").args(["clean", "-f", "-d", "-q", "--"]).args(paths).run()?;
+    repo.git()
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .args(["clean", "-f", "-d", "-q", "--"])
+        .args(paths)
+        .run()?;
     Ok(())
 }
 
@@ -114,7 +138,10 @@ impl LineSelection {
     }
     /// Selects the given (hunk, line) pairs.
     pub fn from_lines(lines: impl IntoIterator<Item = (usize, usize)>) -> Self {
-        Self { lines: lines.into_iter().collect(), hunks: BTreeSet::new() }
+        Self {
+            lines: lines.into_iter().collect(),
+            hunks: BTreeSet::new(),
+        }
     }
     /// Adds one line.
     pub fn add_line(&mut self, hunk: usize, line: usize) {
@@ -181,12 +208,28 @@ fn fix_no_newline(lines: Vec<PLine<'_>>) -> Vec<PLine<'_>> {
             LineKind::Context => match (lo, ln) {
                 (true, true) => out.push(l),
                 (true, false) => {
-                    out.push(PLine { kind: LineKind::Removed, bytes: l.bytes, nonl: true });
-                    out.push(PLine { kind: LineKind::Added, bytes: l.bytes, nonl: false });
+                    out.push(PLine {
+                        kind: LineKind::Removed,
+                        bytes: l.bytes,
+                        nonl: true,
+                    });
+                    out.push(PLine {
+                        kind: LineKind::Added,
+                        bytes: l.bytes,
+                        nonl: false,
+                    });
                 }
                 (false, true) => {
-                    out.push(PLine { kind: LineKind::Removed, bytes: l.bytes, nonl: false });
-                    out.push(PLine { kind: LineKind::Added, bytes: l.bytes, nonl: true });
+                    out.push(PLine {
+                        kind: LineKind::Removed,
+                        bytes: l.bytes,
+                        nonl: false,
+                    });
+                    out.push(PLine {
+                        kind: LineKind::Added,
+                        bytes: l.bytes,
+                        nonl: true,
+                    });
                 }
                 (false, false) => {
                     l.nonl = false;
@@ -201,7 +244,10 @@ fn fix_no_newline(lines: Vec<PLine<'_>>) -> Vec<PLine<'_>> {
 /// C-quotes a patch path when git would need it.
 fn quote_path(prefix: &str, path: &str) -> String {
     let full = format!("{prefix}{path}");
-    if !full.bytes().any(|b| b == b'"' || b == b'\\' || b == b' ' || b < 0x20 || b == 0x7f) {
+    if !full
+        .bytes()
+        .any(|b| b == b'"' || b == b'\\' || b == b' ' || b < 0x20 || b == 0x7f)
+    {
         return full;
     }
     let mut s = String::from("\"");
@@ -212,7 +258,9 @@ fn quote_path(prefix: &str, path: &str) -> String {
             '\n' => s.push_str("\\n"),
             '\t' => s.push_str("\\t"),
             '\r' => s.push_str("\\r"),
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => s.push_str(&format!("\\{:03o}", c as u32)),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => {
+                s.push_str(&format!("\\{:03o}", c as u32))
+            }
             c => s.push(c),
         }
     }
@@ -222,13 +270,22 @@ fn quote_path(prefix: &str, path: &str) -> String {
 
 fn check_patchable(file: &FileDiff) -> Result<()> {
     if file.binary {
-        return Err(Error::Other(format!("{}: binary files can't be staged by line", file.path())));
+        return Err(Error::Other(format!(
+            "{}: binary files can't be staged by line",
+            file.path()
+        )));
     }
     if file.too_large {
-        return Err(Error::Other(format!("{}: file too large to stage by line", file.path())));
+        return Err(Error::Other(format!(
+            "{}: file too large to stage by line",
+            file.path()
+        )));
     }
     if file.is_submodule {
-        return Err(Error::Other(format!("{}: submodules can't be staged by line", file.path())));
+        return Err(Error::Other(format!(
+            "{}: submodules can't be staged by line",
+            file.path()
+        )));
     }
     Ok(())
 }
@@ -242,7 +299,12 @@ fn check_patchable(file: &FileDiff) -> Result<()> {
 /// context, the changed line is emitted first, so staging `-old`/`+new` of
 /// one row replaces that line in place and an added line lands where the user
 /// saw it.
-fn convert_hunk<'a>(hi: usize, h: &'a Hunk, sel: &LineSelection, dir: Direction) -> (Vec<PLine<'a>>, bool) {
+fn convert_hunk<'a>(
+    hi: usize,
+    h: &'a Hunk,
+    sel: &LineSelection,
+    dir: Direction,
+) -> (Vec<PLine<'a>>, bool) {
     let conv = |li: usize| -> Option<PLine<'a>> {
         let l = &h.lines[li];
         let kind = match (l.kind, sel.contains(hi, li), dir) {
@@ -253,7 +315,11 @@ fn convert_hunk<'a>(hi: usize, h: &'a Hunk, sel: &LineSelection, dir: Direction)
             (LineKind::Removed, false, Direction::Forward) => LineKind::Context,
             (LineKind::Removed, false, Direction::Reverse) => return None,
         };
-        Some(PLine { kind, bytes: l.bytes(), nonl: l.no_newline_at_eof })
+        Some(PLine {
+            kind,
+            bytes: l.bytes(),
+            nonl: l.no_newline_at_eof,
+        })
     };
     let lines = &h.lines;
     let mut out = Vec::with_capacity(lines.len());
@@ -296,7 +362,10 @@ fn convert_hunk<'a>(hi: usize, h: &'a Hunk, sel: &LineSelection, dir: Direction)
 /// Builds the patch for `sel`. None when the selection changes nothing.
 fn build_patch(file: &FileDiff, sel: &LineSelection, dir: Direction) -> Option<Vec<u8>> {
     let full = file.hunks.iter().enumerate().all(|(hi, h)| {
-        h.lines.iter().enumerate().all(|(li, l)| l.kind == LineKind::Context || sel.contains(hi, li))
+        h.lines
+            .iter()
+            .enumerate()
+            .all(|(li, l)| l.kind == LineKind::Context || sel.contains(hi, li))
     });
     let mut body = Vec::new();
     let mut delta: i64 = 0;
@@ -311,20 +380,35 @@ fn build_patch(file: &FileDiff, sel: &LineSelection, dir: Direction) -> Option<V
         let (old_start, new_start) = match dir {
             Direction::Forward => {
                 let old_start = h.old_start as i64;
-                let before = if old_count == 0 { old_start } else { old_start - 1 };
+                let before = if old_count == 0 {
+                    old_start
+                } else {
+                    old_start - 1
+                };
                 let nb = before + delta;
                 (old_start, if new_count == 0 { nb } else { nb + 1 })
             }
             Direction::Reverse => {
                 let new_start = h.new_start as i64;
-                let before = if new_count == 0 { new_start } else { new_start - 1 };
+                let before = if new_count == 0 {
+                    new_start
+                } else {
+                    new_start - 1
+                };
                 let ob = before - delta;
                 (if old_count == 0 { ob } else { ob + 1 }, new_start)
             }
         };
         delta += new_count - old_count;
         body.extend_from_slice(
-            format!("@@ -{},{} +{},{} @@\n", old_start.max(0), old_count, new_start.max(0), new_count).as_bytes(),
+            format!(
+                "@@ -{},{} +{},{} @@\n",
+                old_start.max(0),
+                old_count,
+                new_start.max(0),
+                new_count
+            )
+            .as_bytes(),
         );
         for l in &lines {
             body.push(match l.kind {
@@ -350,18 +434,37 @@ fn build_patch(file: &FileDiff, sel: &LineSelection, dir: Direction) -> Option<V
     let deleted = file.change == ChangeKind::Deleted;
     let new_header = added && (dir == Direction::Forward || full);
     let del_header = deleted && (dir == Direction::Reverse || full);
-    let p = if dir == Direction::Forward { &file.old_path } else { &file.new_path };
+    let p = if dir == Direction::Forward {
+        &file.old_path
+    } else {
+        &file.new_path
+    };
     let (a, b) = (p.as_str(), p.as_str());
-    let mut head = format!("diff --git {} {}\n", quote_path("a/", a), quote_path("b/", b));
+    let mut head = format!(
+        "diff --git {} {}\n",
+        quote_path("a/", a),
+        quote_path("b/", b)
+    );
     if new_header {
         head += &format!("new file mode {:o}\n", file.new_mode.unwrap_or(0o100644));
     } else if del_header {
-        head += &format!("deleted file mode {:o}\n", file.old_mode.unwrap_or(0o100644));
+        head += &format!(
+            "deleted file mode {:o}\n",
+            file.old_mode.unwrap_or(0o100644)
+        );
     }
     head += &format!(
         "--- {}\n+++ {}\n",
-        if new_header { "/dev/null".to_string() } else { quote_path("a/", a) },
-        if del_header { "/dev/null".to_string() } else { quote_path("b/", b) }
+        if new_header {
+            "/dev/null".to_string()
+        } else {
+            quote_path("a/", a)
+        },
+        if del_header {
+            "/dev/null".to_string()
+        } else {
+            quote_path("b/", b)
+        }
     );
     let mut patch = head.into_bytes();
     patch.extend_from_slice(&body);
@@ -370,7 +473,10 @@ fn build_patch(file: &FileDiff, sel: &LineSelection, dir: Direction) -> Option<V
 
 fn apply(repo: &Repo, file: &FileDiff, patch: Vec<u8>, args: &[&str]) -> Result<()> {
     let zero_context = !matches!(file.change, ChangeKind::Added | ChangeKind::Deleted)
-        && file.hunks.iter().any(|h| h.lines.iter().all(|l| l.kind != LineKind::Context));
+        && file
+            .hunks
+            .iter()
+            .any(|h| h.lines.iter().all(|l| l.kind != LineKind::Context));
     let mut g = repo.git().args(["apply", "--whitespace=nowarn"]).args(args);
     if zero_context {
         g = g.arg("--unidiff-zero");
@@ -380,7 +486,11 @@ fn apply(repo: &Repo, file: &FileDiff, patch: Vec<u8>, args: &[&str]) -> Result<
 }
 
 fn in_index(repo: &Repo, path: &str) -> Result<bool> {
-    let out = repo.read().env("GIT_LITERAL_PATHSPECS", "1").args(["ls-files", "-z", "--", path]).run_bytes()?;
+    let out = repo
+        .read()
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        .args(["ls-files", "-z", "--", path])
+        .run_bytes()?;
     Ok(!out.is_empty())
 }
 
@@ -388,7 +498,9 @@ fn in_index(repo: &Repo, path: &str) -> Result<bool> {
 /// Untracked files are first marked intent-to-add.
 pub fn stage_lines(repo: &Repo, file: &FileDiff, selection: &LineSelection) -> Result<()> {
     check_patchable(file)?;
-    let Some(patch) = build_patch(file, selection, Direction::Forward) else { return Ok(()) };
+    let Some(patch) = build_patch(file, selection, Direction::Forward) else {
+        return Ok(());
+    };
     let mut marked = false;
     if file.change == ChangeKind::Added && !in_index(repo, &file.new_path)? {
         repo.git()
@@ -411,14 +523,18 @@ pub fn stage_lines(repo: &Repo, file: &FileDiff, selection: &LineSelection) -> R
 /// Unstages the selected lines of a staged (HEAD → index) diff.
 pub fn unstage_lines(repo: &Repo, file: &FileDiff, selection: &LineSelection) -> Result<()> {
     check_patchable(file)?;
-    let Some(patch) = build_patch(file, selection, Direction::Reverse) else { return Ok(()) };
+    let Some(patch) = build_patch(file, selection, Direction::Reverse) else {
+        return Ok(());
+    };
     apply(repo, file, patch, &["--cached", "--reverse"])
 }
 
 /// Discards the selected lines of an unstaged (index → worktree) diff from the worktree.
 pub fn discard_lines(repo: &Repo, file: &FileDiff, selection: &LineSelection) -> Result<()> {
     check_patchable(file)?;
-    let Some(patch) = build_patch(file, selection, Direction::Reverse) else { return Ok(()) };
+    let Some(patch) = build_patch(file, selection, Direction::Reverse) else {
+        return Ok(());
+    };
     apply(repo, file, patch, &["--reverse"])
 }
 
@@ -527,7 +643,12 @@ mod tests {
         t.commit("init", &[("f.txt", TEN)]);
         t.write("f.txt", &TEN.replace("l4\nl5\n", "A\nB\n"));
         let f = udiff(&t, "f.txt");
-        stage_lines(&t.repo, &f, &pick(&f, &[(LineKind::Removed, "l4"), (LineKind::Added, "A")])).unwrap();
+        stage_lines(
+            &t.repo,
+            &f,
+            &pick(&f, &[(LineKind::Removed, "l4"), (LineKind::Added, "A")]),
+        )
+        .unwrap();
         assert_eq!(index_content(&t, "f.txt"), TEN.replace("l4\n", "A\n"));
         assert_eq!(changes(&cached(&t)), vec!["-l4", "+A"]);
         // Remaining unstaged change is exactly l5 -> B.
@@ -566,9 +687,18 @@ mod tests {
         // Partial selections in both hunks of a fresh diff: header offsets must line up.
         t.git(&["reset", "-q"]);
         let f = udiff(&t, "f");
-        stage_lines(&t.repo, &f, &pick(&f, &[(LineKind::Added, "X2"), (LineKind::Added, "Y")])).unwrap();
+        stage_lines(
+            &t.repo,
+            &f,
+            &pick(&f, &[(LineKind::Added, "X2"), (LineKind::Added, "Y")]),
+        )
+        .unwrap();
         assert_eq!(changes(&cached(&t)), vec!["+X2", "+Y"]);
-        assert_eq!(index_content(&t, "f"), base.replace("l3\n", "l3\nX2\n").replace("l25\n", "Y\nl25\n"));
+        assert_eq!(
+            index_content(&t, "f"),
+            base.replace("l3\n", "l3\nX2\n")
+                .replace("l25\n", "Y\nl25\n")
+        );
 
         // Unstage the first hunk's line from the staged diff (reverse offsets).
         let s = sdiff(&t, "f");
@@ -691,13 +821,24 @@ mod tests {
     fn first_and_last_line_of_file() {
         let t = TestRepo::new();
         t.commit("init", &[("f", TEN)]);
-        t.write("f", &format!("first\n{}last\n", TEN.replace("l1\n", "L1\n")));
+        t.write(
+            "f",
+            &format!("first\n{}last\n", TEN.replace("l1\n", "L1\n")),
+        );
         let f = udiff(&t, "f");
-        stage_lines(&t.repo, &f, &pick(&f, &[(LineKind::Added, "first"), (LineKind::Added, "last")])).unwrap();
+        stage_lines(
+            &t.repo,
+            &f,
+            &pick(&f, &[(LineKind::Added, "first"), (LineKind::Added, "last")]),
+        )
+        .unwrap();
         assert_eq!(index_content(&t, "f"), format!("first\n{TEN}last\n"));
         let f = udiff(&t, "f");
         stage_lines(&t.repo, &f, &pick(&f, &[(LineKind::Removed, "l1")])).unwrap();
-        assert_eq!(index_content(&t, "f"), format!("first\n{}last\n", &TEN[3..]));
+        assert_eq!(
+            index_content(&t, "f"),
+            format!("first\n{}last\n", &TEN[3..])
+        );
     }
 
     #[test]
@@ -772,7 +913,12 @@ mod tests {
         t.commit("init", &[("wïn dows.txt", "a\r\nb\r\nc\r\n")]);
         t.write("wïn dows.txt", "a\r\nB\r\nc\r\nd\r\n");
         let f = udiff(&t, "wïn dows.txt");
-        stage_lines(&t.repo, &f, &pick(&f, &[(LineKind::Removed, "b\r"), (LineKind::Added, "B\r")])).unwrap();
+        stage_lines(
+            &t.repo,
+            &f,
+            &pick(&f, &[(LineKind::Removed, "b\r"), (LineKind::Added, "B\r")]),
+        )
+        .unwrap();
         assert_eq!(index_content(&t, "wïn dows.txt"), "a\r\nB\r\nc\r\n");
     }
 
@@ -781,7 +927,15 @@ mod tests {
         let t = TestRepo::new();
         t.commit("init", &[("f", TEN)]);
         t.write("f", &TEN.replace("l5\n", "X\n").replace("l8\n", "Y\n"));
-        let mut d = diff_unstaged(&t.repo, &[], &DiffOptions { context: 0, ..Default::default() }).unwrap();
+        let mut d = diff_unstaged(
+            &t.repo,
+            &[],
+            &DiffOptions {
+                context: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let f = d.remove(0);
         assert_eq!(f.hunks.len(), 2);
         stage_lines(&t.repo, &f, &LineSelection::whole_hunk(1)).unwrap();
@@ -796,12 +950,18 @@ mod tests {
         t.write("b.txt", &TEN.replace("l2\n", "TWO\n"));
         t.git(&["add", "b.txt"]);
         // Rename detection needs both paths, so diff without a path filter.
-        let s = diff_staged(&t.repo, &[], &DiffOptions::default()).unwrap().remove(0);
+        let s = diff_staged(&t.repo, &[], &DiffOptions::default())
+            .unwrap()
+            .remove(0);
         assert!(matches!(s.change, ChangeKind::Renamed { .. }), "{s:#?}");
         unstage_lines(&t.repo, &s, &LineSelection::whole_hunk(0)).unwrap();
         assert_eq!(index_content(&t, "b.txt"), TEN);
         let st = status(&t.repo, &StatusOptions::default()).unwrap();
-        assert!(st.entries.iter().any(|e| e.path == "b.txt" && e.orig_path.as_deref() == Some("a.txt")));
+        assert!(
+            st.entries
+                .iter()
+                .any(|e| e.path == "b.txt" && e.orig_path.as_deref() == Some("a.txt"))
+        );
     }
 
     #[test]
@@ -844,18 +1004,37 @@ mod tests {
         let st = status(&t.repo, &StatusOptions::default()).unwrap();
         assert_eq!(st.staged().len(), 2);
         unstage_paths(&t.repo, &["other".into()]).unwrap();
-        assert_eq!(status(&t.repo, &StatusOptions::default()).unwrap().staged().len(), 1);
+        assert_eq!(
+            status(&t.repo, &StatusOptions::default())
+                .unwrap()
+                .staged()
+                .len(),
+            1
+        );
         unstage_all(&t.repo).unwrap();
-        assert!(status(&t.repo, &StatusOptions::default()).unwrap().staged().is_empty());
+        assert!(
+            status(&t.repo, &StatusOptions::default())
+                .unwrap()
+                .staged()
+                .is_empty()
+        );
 
         discard_paths(&t.repo, &["sp ace.txt".into(), "other".into()]).unwrap();
         assert_eq!(t.read("sp ace.txt"), "1\n");
         assert_eq!(t.read("other"), "o\n");
-        assert!(status(&t.repo, &StatusOptions::default()).unwrap().is_clean());
+        assert!(
+            status(&t.repo, &StatusOptions::default())
+                .unwrap()
+                .is_clean()
+        );
 
         t.write("junk dir/a", "a\n");
         t.write("junk2", "b\n");
-        delete_untracked(&t.repo, &["junk dir".into(), "junk2".into(), "other".into()]).unwrap();
+        delete_untracked(
+            &t.repo,
+            &["junk dir".into(), "junk2".into(), "other".into()],
+        )
+        .unwrap();
         assert!(!t.path().join("junk dir").exists());
         assert!(!t.path().join("junk2").exists());
         assert!(t.path().join("other").exists());
@@ -890,7 +1069,9 @@ mod tests {
     fn randomized_partial_operations_apply() {
         let mut seed: u64 = 0x5eed;
         let mut rnd = move |n: u64| {
-            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (seed >> 33) % n
         };
         let t = TestRepo::new();
@@ -937,9 +1118,13 @@ mod tests {
                     }
                 }
             }
-            stage_lines(&t.repo, &f, &sel).unwrap_or_else(|e| panic!("stage {old_s:?} -> {new_s:?}: {e}"));
+            stage_lines(&t.repo, &f, &sel)
+                .unwrap_or_else(|e| panic!("stage {old_s:?} -> {new_s:?}: {e}"));
             // Unstage a random part of what is staged, then stage everything left by hunks.
-            if let Some(s) = diff_staged(&t.repo, &[], &DiffOptions::default()).unwrap().pop() {
+            if let Some(s) = diff_staged(&t.repo, &[], &DiffOptions::default())
+                .unwrap()
+                .pop()
+            {
                 let mut us = LineSelection::new();
                 for (hi, h) in s.hunks.iter().enumerate() {
                     for li in 0..h.lines.len() {
@@ -948,11 +1133,15 @@ mod tests {
                         }
                     }
                 }
-                unstage_lines(&t.repo, &s, &us).unwrap_or_else(|e| panic!("unstage {old_s:?} -> {new_s:?}: {e}"));
+                unstage_lines(&t.repo, &s, &us)
+                    .unwrap_or_else(|e| panic!("unstage {old_s:?} -> {new_s:?}: {e}"));
             }
             // Discard a random part of the remaining unstaged change on a copy of the
             // worktree state, then restore it.
-            if let Some(u) = diff_unstaged(&t.repo, &[], &DiffOptions::default()).unwrap().pop() {
+            if let Some(u) = diff_unstaged(&t.repo, &[], &DiffOptions::default())
+                .unwrap()
+                .pop()
+            {
                 let mut ds = LineSelection::new();
                 for (hi, h) in u.hunks.iter().enumerate() {
                     for li in 0..h.lines.len() {
@@ -961,11 +1150,18 @@ mod tests {
                         }
                     }
                 }
-                discard_lines(&t.repo, &u, &ds).unwrap_or_else(|e| panic!("discard {old_s:?} -> {new_s:?}: {e}"));
+                discard_lines(&t.repo, &u, &ds)
+                    .unwrap_or_else(|e| panic!("discard {old_s:?} -> {new_s:?}: {e}"));
                 t.write("f", &new_s);
             }
-            if let Some(u) = diff_unstaged(&t.repo, &[], &DiffOptions::default()).unwrap().pop() {
-                let all = LineSelection { hunks: (0..u.hunks.len()).collect(), ..Default::default() };
+            if let Some(u) = diff_unstaged(&t.repo, &[], &DiffOptions::default())
+                .unwrap()
+                .pop()
+            {
+                let all = LineSelection {
+                    hunks: (0..u.hunks.len()).collect(),
+                    ..Default::default()
+                };
                 stage_lines(&t.repo, &u, &all).unwrap();
             }
             assert_eq!(index_content(&t, "f"), new_s, "round {round}");

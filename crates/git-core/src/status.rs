@@ -48,7 +48,12 @@ impl FileState {
             b'!' => FileState::Ignored,
             // Unmerged sides are reported through `ConflictKind`.
             b'U' => FileState::Modified,
-            other => return Err(Error::Parse(format!("unknown status code {:?}", other as char))),
+            other => {
+                return Err(Error::Parse(format!(
+                    "unknown status code {:?}",
+                    other as char
+                )));
+            }
         })
     }
 }
@@ -82,7 +87,12 @@ impl ConflictKind {
             b"UA" => ConflictKind::AddedByThem,
             b"DU" => ConflictKind::DeletedByUs,
             b"UD" => ConflictKind::DeletedByThem,
-            _ => return Err(Error::Parse(format!("unknown conflict code {}", String::from_utf8_lossy(xy)))),
+            _ => {
+                return Err(Error::Parse(format!(
+                    "unknown conflict code {}",
+                    String::from_utf8_lossy(xy)
+                )));
+            }
         })
     }
 }
@@ -125,11 +135,15 @@ impl StatusEntry {
     /// True when the index differs from HEAD (not counting conflicts).
     pub fn is_staged(&self) -> bool {
         self.conflict.is_none()
-            && !matches!(self.index, FileState::Unmodified | FileState::Untracked | FileState::Ignored)
+            && !matches!(
+                self.index,
+                FileState::Unmodified | FileState::Untracked | FileState::Ignored
+            )
     }
     /// True when the worktree differs from the index, untracked files included.
     pub fn is_unstaged(&self) -> bool {
-        self.conflict.is_none() && !matches!(self.worktree, FileState::Unmodified | FileState::Ignored)
+        self.conflict.is_none()
+            && !matches!(self.worktree, FileState::Unmodified | FileState::Ignored)
     }
 }
 
@@ -170,27 +184,43 @@ impl Status {
     }
     /// Unmerged entries.
     pub fn conflicted(&self) -> Vec<&StatusEntry> {
-        self.entries.iter().filter(|e| e.conflict.is_some()).collect()
+        self.entries
+            .iter()
+            .filter(|e| e.conflict.is_some())
+            .collect()
     }
     /// Untracked entries.
     pub fn untracked(&self) -> Vec<&StatusEntry> {
-        self.entries.iter().filter(|e| e.worktree == FileState::Untracked).collect()
+        self.entries
+            .iter()
+            .filter(|e| e.worktree == FileState::Untracked)
+            .collect()
     }
     /// Ignored entries (only present with `include_ignored`).
     pub fn ignored(&self) -> Vec<&StatusEntry> {
-        self.entries.iter().filter(|e| e.worktree == FileState::Ignored).collect()
+        self.entries
+            .iter()
+            .filter(|e| e.worktree == FileState::Ignored)
+            .collect()
     }
     /// True when nothing is staged, modified, untracked or conflicted.
     pub fn is_clean(&self) -> bool {
-        self.entries.iter().all(|e| e.worktree == FileState::Ignored)
+        self.entries
+            .iter()
+            .all(|e| e.worktree == FileState::Ignored)
     }
 }
 
 /// Reads the working tree status.
 pub fn status(repo: &Repo, opts: &StatusOptions) -> Result<Status> {
-    let mut g = repo
-        .read()
-        .args(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=all", "--renames"]);
+    let mut g = repo.read().args([
+        "status",
+        "--porcelain=v2",
+        "-z",
+        "--branch",
+        "--untracked-files=all",
+        "--renames",
+    ]);
     if opts.include_ignored {
         g = g.arg("--ignored=matching");
     } else {
@@ -208,7 +238,10 @@ fn lossy(b: &[u8]) -> String {
 fn fields(s: &[u8], n: usize) -> Result<Vec<&[u8]>> {
     let v: Vec<&[u8]> = s.splitn(n, |&b| b == b' ').collect();
     if v.len() != n {
-        return Err(Error::Parse(format!("malformed status record: {}", lossy(s))));
+        return Err(Error::Parse(format!(
+            "malformed status record: {}",
+            lossy(s)
+        )));
     }
     Ok(v)
 }
@@ -217,7 +250,11 @@ fn parse_sub(f: &[u8]) -> Option<SubmoduleState> {
     if f.first() != Some(&b'S') || f.len() < 4 {
         return None;
     }
-    Some(SubmoduleState { commit_changed: f[1] == b'C', modified: f[2] == b'M', untracked: f[3] == b'U' })
+    Some(SubmoduleState {
+        commit_changed: f[1] == b'C',
+        modified: f[2] == b'M',
+        untracked: f[3] == b'U',
+    })
 }
 
 /// Parses raw `--porcelain=v2 -z --branch` output.
@@ -252,8 +289,12 @@ pub fn parse_status(out: &[u8]) -> Result<Status> {
                 if xy.len() != 2 {
                     return Err(Error::Parse(format!("bad XY in {}", lossy(rec))));
                 }
-                let score = std::str::from_utf8(&f[8][1.min(f[8].len())..]).ok().and_then(|s| s.parse().ok());
-                let orig = recs.next().ok_or_else(|| Error::Parse("missing rename origin".into()))?;
+                let score = std::str::from_utf8(&f[8][1.min(f[8].len())..])
+                    .ok()
+                    .and_then(|s| s.parse().ok());
+                let orig = recs
+                    .next()
+                    .ok_or_else(|| Error::Parse("missing rename origin".into()))?;
                 st.entries.push(StatusEntry {
                     path: lossy(f[9]),
                     orig_path: Some(lossy(orig)),
@@ -277,8 +318,14 @@ pub fn parse_status(out: &[u8]) -> Result<Status> {
                 });
             }
             b'?' | b'!' => {
-                let path = rec.get(2..).ok_or_else(|| Error::Parse("short record".into()))?;
-                let state = if rec[0] == b'?' { FileState::Untracked } else { FileState::Ignored };
+                let path = rec
+                    .get(2..)
+                    .ok_or_else(|| Error::Parse("short record".into()))?;
+                let state = if rec[0] == b'?' {
+                    FileState::Untracked
+                } else {
+                    FileState::Ignored
+                };
                 st.entries.push(StatusEntry {
                     path: lossy(path),
                     orig_path: None,
@@ -289,7 +336,12 @@ pub fn parse_status(out: &[u8]) -> Result<Status> {
                     score: None,
                 });
             }
-            _ => return Err(Error::Parse(format!("unknown status record: {}", lossy(rec)))),
+            _ => {
+                return Err(Error::Parse(format!(
+                    "unknown status record: {}",
+                    lossy(rec)
+                )));
+            }
         }
     }
     Ok(st)
@@ -297,10 +349,18 @@ pub fn parse_status(out: &[u8]) -> Result<Status> {
 
 fn parse_header(rec: &[u8], b: &mut BranchStatus) {
     let s = lossy(rec);
-    let Some(rest) = s.strip_prefix("# ") else { return };
+    let Some(rest) = s.strip_prefix("# ") else {
+        return;
+    };
     let (key, val) = rest.split_once(' ').unwrap_or((rest, ""));
     match key {
-        "branch.oid" => b.oid = if val == "(initial)" { None } else { Some(Oid::from(val)) },
+        "branch.oid" => {
+            b.oid = if val == "(initial)" {
+                None
+            } else {
+                Some(Oid::from(val))
+            }
+        }
         "branch.head" => {
             if val == "(detached)" {
                 b.detached = true;
@@ -333,7 +393,10 @@ mod tests {
     }
 
     fn find<'a>(s: &'a Status, p: &str) -> &'a StatusEntry {
-        s.entries.iter().find(|e| e.path == p).unwrap_or_else(|| panic!("no entry {p}: {:?}", s.entries))
+        s.entries
+            .iter()
+            .find(|e| e.path == p)
+            .unwrap_or_else(|| panic!("no entry {p}: {:?}", s.entries))
     }
 
     #[test]
@@ -351,7 +414,10 @@ mod tests {
         let s = st(&t);
         assert!(!s.is_clean());
         let a = find(&s, "a.txt");
-        assert_eq!((a.index, a.worktree), (FileState::Added, FileState::Unmodified));
+        assert_eq!(
+            (a.index, a.worktree),
+            (FileState::Added, FileState::Unmodified)
+        );
         let b = find(&s, "b.txt");
         assert_eq!(b.worktree, FileState::Untracked);
         assert_eq!(s.staged().len(), 1);
@@ -361,7 +427,10 @@ mod tests {
     #[test]
     fn modified_deleted_untracked_with_odd_names() {
         let t = TestRepo::new();
-        t.commit("init", &[("a.txt", "1\n"), ("del.txt", "x\n"), ("sp ace.txt", "s\n")]);
+        t.commit(
+            "init",
+            &[("a.txt", "1\n"), ("del.txt", "x\n"), ("sp ace.txt", "s\n")],
+        );
         t.write("a.txt", "2\n");
         std::fs::remove_file(t.path().join("del.txt")).unwrap();
         t.write("sp ace.txt", "changed\n");
@@ -372,8 +441,14 @@ mod tests {
         assert_eq!(find(&s, "a.txt").worktree, FileState::Modified);
         assert_eq!(find(&s, "del.txt").worktree, FileState::Deleted);
         let sp = find(&s, "sp ace.txt");
-        assert_eq!((sp.index, sp.worktree), (FileState::Modified, FileState::Unmodified));
-        assert_eq!(find(&s, "dir/ünï cødé \"q\".txt").worktree, FileState::Untracked);
+        assert_eq!(
+            (sp.index, sp.worktree),
+            (FileState::Modified, FileState::Unmodified)
+        );
+        assert_eq!(
+            find(&s, "dir/ünï cødé \"q\".txt").worktree,
+            FileState::Untracked
+        );
         assert_eq!(s.untracked().len(), 1);
         assert_eq!(s.staged().len(), 1);
         assert_eq!(s.unstaged().len(), 3);
@@ -399,7 +474,13 @@ mod tests {
         t.commit("init", &[(".gitignore", "*.log\n")]);
         t.write("x.log", "l\n");
         assert!(st(&t).is_clean());
-        let s = status(&t.repo, &StatusOptions { include_ignored: true }).unwrap();
+        let s = status(
+            &t.repo,
+            &StatusOptions {
+                include_ignored: true,
+            },
+        )
+        .unwrap();
         assert_eq!(find(&s, "x.log").worktree, FileState::Ignored);
         assert_eq!(s.ignored().len(), 1);
         assert!(s.is_clean());
@@ -428,19 +509,38 @@ mod tests {
         let t = TestRepo::new();
         t.commit("base", &[("both.txt", "base\n"), ("deleted.txt", "d\n")]);
         t.git(&["checkout", "-q", "-b", "other"]);
-        t.commit("theirs", &[("both.txt", "theirs\n"), ("added.txt", "theirs\n"), ("deleted.txt", "changed\n")]);
+        t.commit(
+            "theirs",
+            &[
+                ("both.txt", "theirs\n"),
+                ("added.txt", "theirs\n"),
+                ("deleted.txt", "changed\n"),
+            ],
+        );
         t.git(&["checkout", "-q", "main"]);
         t.write("added.txt", "ours\n");
         t.write("both.txt", "ours\n");
         std::fs::remove_file(t.path().join("deleted.txt")).unwrap();
         t.git(&["add", "-A"]);
         t.git(&["commit", "-q", "-m", "ours"]);
-        let out = crate::cli::Git::new(t.path()).args(["merge", "other"]).output().unwrap();
+        let out = crate::cli::Git::new(t.path())
+            .args(["merge", "other"])
+            .output()
+            .unwrap();
         assert!(!out.success());
         let s = st(&t);
-        assert_eq!(find(&s, "both.txt").conflict, Some(ConflictKind::BothModified));
-        assert_eq!(find(&s, "added.txt").conflict, Some(ConflictKind::BothAdded));
-        assert_eq!(find(&s, "deleted.txt").conflict, Some(ConflictKind::DeletedByUs));
+        assert_eq!(
+            find(&s, "both.txt").conflict,
+            Some(ConflictKind::BothModified)
+        );
+        assert_eq!(
+            find(&s, "added.txt").conflict,
+            Some(ConflictKind::BothAdded)
+        );
+        assert_eq!(
+            find(&s, "deleted.txt").conflict,
+            Some(ConflictKind::DeletedByUs)
+        );
         assert_eq!(s.conflicted().len(), 3);
         assert!(s.staged().is_empty());
         assert!(!s.is_clean());

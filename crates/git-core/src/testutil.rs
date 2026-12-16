@@ -22,13 +22,22 @@ pub fn test_env(g: Git<'_>) -> Git<'_> {
         .env("GIT_CONFIG_NOSYSTEM", "1")
 }
 
+impl Default for TestRepo {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl TestRepo {
     /// `git init -b main` in a fresh temp dir, with identity configured locally.
     pub fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("repo");
         std::fs::create_dir_all(&path).unwrap();
-        test_env(Git::new(&path)).args(["init", "-q", "-b", "main"]).run().unwrap();
+        test_env(Git::new(&path))
+            .args(["init", "-q", "-b", "main"])
+            .run()
+            .unwrap();
         for (k, v) in [
             ("user.name", "Tester"),
             ("user.email", "tester@example.com"),
@@ -79,7 +88,11 @@ impl TestRepo {
     /// A bare repo next to this one, added as remote `origin`.
     pub fn add_bare_origin(&self) -> PathBuf {
         let bare = self.dir.path().join("origin.git");
-        test_env(Git::new(self.dir.path())).args(["init", "-q", "--bare", "-b", "main"]).arg(&bare).run().unwrap();
+        test_env(Git::new(self.dir.path()))
+            .args(["init", "-q", "--bare", "-b", "main"])
+            .arg(&bare)
+            .run()
+            .unwrap();
         self.git(&["remote", "add", "origin", bare.to_str().unwrap()]);
         bare
     }

@@ -29,7 +29,12 @@ pub struct DiffOptions {
 
 impl Default for DiffOptions {
     fn default() -> Self {
-        Self { context: 3, ignore_whitespace: false, detect_renames: true, max_bytes: None }
+        Self {
+            context: 3,
+            ignore_whitespace: false,
+            detect_renames: true,
+            max_bytes: None,
+        }
     }
 }
 
@@ -105,7 +110,11 @@ impl FileDiff {
 
     /// The path to show for this file (the new path, or the old one for deletions).
     pub fn path(&self) -> &str {
-        if self.change == ChangeKind::Deleted { &self.old_path } else { &self.new_path }
+        if self.change == ChangeKind::Deleted {
+            &self.old_path
+        } else {
+            &self.new_path
+        }
     }
 
     /// Number of added and removed lines.
@@ -219,7 +228,9 @@ pub fn parse_unified(input: &[u8]) -> Result<Vec<FileDiff>> {
             let (fd, next) = parse_file(&lines, i, true)?;
             files.push(fd);
             i = next;
-        } else if line.starts_with(b"--- ") && lines.get(i + 1).is_some_and(|l| l.starts_with(b"+++ ")) {
+        } else if line.starts_with(b"--- ")
+            && lines.get(i + 1).is_some_and(|l| l.starts_with(b"+++ "))
+        {
             let (fd, next) = parse_file(&lines, i, false)?;
             files.push(fd);
             i = next;
@@ -317,9 +328,15 @@ fn parse_path_field(s: &[u8]) -> Option<String> {
 /// Best-effort paths from `diff --git a/X b/Y` (X, Y still prefixed).
 fn parse_git_header(rest: &[u8]) -> (Option<String>, Option<String>) {
     if rest.first() == Some(&b'"') {
-        let Some((a, used)) = unquote(rest) else { return (None, None) };
+        let Some((a, used)) = unquote(rest) else {
+            return (None, None);
+        };
         let tail = rest.get(used + 1..).unwrap_or(&[]);
-        let b = if tail.first() == Some(&b'"') { unquote(tail).map(|(v, _)| v) } else { Some(tail.to_vec()) };
+        let b = if tail.first() == Some(&b'"') {
+            unquote(tail).map(|(v, _)| v)
+        } else {
+            Some(tail.to_vec())
+        };
         return (Some(lossy(&a)), b.map(|v| lossy(&v)));
     }
     if let Some(p) = find(rest, b" \"") {
@@ -355,7 +372,8 @@ fn parse_file(lines: &[&[u8]], start: usize, git_header: bool) -> Result<(FileDi
         hdr_b = b.map(|p| strip_prefix_ab(p, "b/"));
         i += 1;
     }
-    let (mut from_old, mut from_new): (Option<Option<String>>, Option<Option<String>>) = (None, None);
+    let (mut from_old, mut from_new): (Option<Option<String>>, Option<Option<String>>) =
+        (None, None);
     let (mut rename_from, mut rename_to) = (None, None);
     let (mut is_rename, mut is_copy, mut is_new, mut is_deleted) = (false, false, false, false);
     let mut similarity = 0u8;
@@ -458,14 +476,22 @@ fn parse_file(lines: &[&[u8]], start: usize, git_header: bool) -> Result<(FileDi
     } else if is_deleted {
         ChangeKind::Deleted
     } else if let (Some(a), Some(b)) = (fd.old_mode, fd.new_mode) {
-        if a & 0o170000 != b & 0o170000 { ChangeKind::TypeChanged } else { ChangeKind::Modified }
+        if a & 0o170000 != b & 0o170000 {
+            ChangeKind::TypeChanged
+        } else {
+            ChangeKind::Modified
+        }
     } else {
         ChangeKind::Modified
     };
     fd.is_submodule = fd.old_mode == Some(0o160000)
         || fd.new_mode == Some(0o160000)
         || (!fd.hunks.is_empty()
-            && fd.hunks.iter().flat_map(|h| &h.lines).all(|l| l.text.starts_with("Subproject commit ")));
+            && fd
+                .hunks
+                .iter()
+                .flat_map(|h| &h.lines)
+                .all(|l| l.text.starts_with("Subproject commit ")));
     fd.is_image = is_image_path(fd.path());
     Ok((fd, i))
 }
@@ -483,8 +509,16 @@ fn parse_hunk(lines: &[&[u8]], start: usize) -> Result<(Hunk, usize)> {
     let rest = header.strip_prefix("@@ ").ok_or_else(bad)?;
     let end = rest.find(" @@").ok_or_else(bad)?;
     let mut ranges = rest[..end].split(' ');
-    let old = ranges.next().and_then(|r| r.strip_prefix('-')).and_then(parse_range).ok_or_else(bad)?;
-    let new = ranges.next().and_then(|r| r.strip_prefix('+')).and_then(parse_range).ok_or_else(bad)?;
+    let old = ranges
+        .next()
+        .and_then(|r| r.strip_prefix('-'))
+        .and_then(parse_range)
+        .ok_or_else(bad)?;
+    let new = ranges
+        .next()
+        .and_then(|r| r.strip_prefix('+'))
+        .and_then(parse_range)
+        .ok_or_else(bad)?;
     let section_header = rest[end + 3..].trim().to_string();
     let mut hunk = Hunk {
         old_start: old.0,
@@ -570,10 +604,26 @@ fn parse_hunk(lines: &[&[u8]], start: usize) -> Result<(Hunk, usize)> {
 
 /// True for common image file extensions.
 pub fn is_image_path(path: &str) -> bool {
-    let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     matches!(
         ext.as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "ico" | "icns" | "tif" | "tiff" | "svg" | "heic" | "avif"
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "gif"
+            | "bmp"
+            | "webp"
+            | "ico"
+            | "icns"
+            | "tif"
+            | "tiff"
+            | "svg"
+            | "heic"
+            | "avif"
     )
 }
 
@@ -666,11 +716,17 @@ pub fn side_by_side(hunk: &Hunk) -> Vec<SideBySideRow> {
     while i < lines.len() {
         match lines[i].kind {
             LineKind::Context => {
-                rows.push(SideBySideRow { left: Some(lines[i].clone()), right: Some(lines[i].clone()) });
+                rows.push(SideBySideRow {
+                    left: Some(lines[i].clone()),
+                    right: Some(lines[i].clone()),
+                });
                 i += 1;
             }
             LineKind::Added => {
-                rows.push(SideBySideRow { left: None, right: Some(lines[i].clone()) });
+                rows.push(SideBySideRow {
+                    left: None,
+                    right: Some(lines[i].clone()),
+                });
                 i += 1;
             }
             LineKind::Removed => {
@@ -743,7 +799,11 @@ impl<'a> DiffRun<'a> {
         if opts.ignore_whitespace {
             v.push("--ignore-all-space".into());
         }
-        v.push(if opts.detect_renames { "-M".into() } else { "--no-renames".into() });
+        v.push(if opts.detect_renames {
+            "-M".into()
+        } else {
+            "--no-renames".into()
+        });
         v
     }
 
@@ -768,23 +828,57 @@ impl<'a> DiffRun<'a> {
         if large.is_empty() {
             return self.run_patch(paths, opts);
         }
-        let mut out = if keep_paths.is_empty() { Vec::new() } else { self.run_patch(&keep_paths, opts)? };
+        let mut out = if keep_paths.is_empty() {
+            Vec::new()
+        } else {
+            self.run_patch(&keep_paths, opts)?
+        };
         out.extend(large);
-        let order: HashMap<&str, usize> =
-            raw.iter().enumerate().map(|(i, r)| (r.new_path.as_str(), i)).collect();
-        out.sort_by_key(|f| order.get(f.new_path.as_str()).copied().unwrap_or(usize::MAX));
+        let order: HashMap<&str, usize> = raw
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.new_path.as_str(), i))
+            .collect();
+        out.sort_by_key(|f| {
+            order
+                .get(f.new_path.as_str())
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
         Ok(out)
     }
 
     fn run_patch(&self, paths: &[String], opts: &DiffOptions) -> Result<Vec<FileDiff>> {
-        let out = self.git().args(Self::common_args(opts)).args(&self.revs).arg("--").args(paths).run_bytes()?;
+        let out = self
+            .git()
+            .args(Self::common_args(opts))
+            .args(&self.revs)
+            .arg("--")
+            .args(paths)
+            .run_bytes()?;
         parse_unified(&out)
     }
 
     fn raw(&self, paths: &[String], opts: &DiffOptions) -> Result<Vec<RawRecord>> {
-        let mut args = vec!["diff".to_string(), "--raw".into(), "-z".into(), "--no-abbrev".into(), "--no-relative".into()];
-        args.push(if opts.detect_renames { "-M".into() } else { "--no-renames".into() });
-        let out = self.git().args(args).args(&self.revs).arg("--").args(paths).run_bytes()?;
+        let mut args = vec![
+            "diff".to_string(),
+            "--raw".into(),
+            "-z".into(),
+            "--no-abbrev".into(),
+            "--no-relative".into(),
+        ];
+        args.push(if opts.detect_renames {
+            "-M".into()
+        } else {
+            "--no-renames".into()
+        });
+        let out = self
+            .git()
+            .args(args)
+            .args(&self.revs)
+            .arg("--")
+            .args(paths)
+            .run_bytes()?;
         parse_raw(&out)
     }
 
@@ -821,7 +915,9 @@ impl<'a> DiffRun<'a> {
             match oid {
                 Some(o) => known.get(o).copied().unwrap_or(0),
                 None if is_new && mode != 0 && self.new_side == NewSide::Worktree => {
-                    std::fs::symlink_metadata(self.repo.workdir.join(path)).map(|m| m.len()).unwrap_or(0)
+                    std::fs::symlink_metadata(self.repo.workdir.join(path))
+                        .map(|m| m.len())
+                        .unwrap_or(0)
                 }
                 None => 0,
             }
@@ -855,13 +951,21 @@ impl RawRecord {
         let change = match self.status {
             b'A' => ChangeKind::Added,
             b'D' => ChangeKind::Deleted,
-            b'R' => ChangeKind::Renamed { similarity: self.score },
-            b'C' => ChangeKind::Copied { similarity: self.score },
+            b'R' => ChangeKind::Renamed {
+                similarity: self.score,
+            },
+            b'C' => ChangeKind::Copied {
+                similarity: self.score,
+            },
             b'T' => ChangeKind::TypeChanged,
             _ => ChangeKind::Modified,
         };
         let mode = |m: u32| (m != 0).then_some(m);
-        let path = if change == ChangeKind::Deleted { &self.old_path } else { &self.new_path };
+        let path = if change == ChangeKind::Deleted {
+            &self.old_path
+        } else {
+            &self.new_path
+        };
         FileDiff {
             old_path: self.old_path.clone(),
             new_path: self.new_path.clone(),
@@ -884,7 +988,9 @@ fn parse_raw(out: &[u8]) -> Result<Vec<RawRecord>> {
     let mut recs = Vec::new();
     while let Some(meta) = fields.next() {
         let meta = lossy(meta);
-        let meta = meta.strip_prefix(':').ok_or_else(|| Error::Parse(format!("bad raw record: {meta}")))?;
+        let meta = meta
+            .strip_prefix(':')
+            .ok_or_else(|| Error::Parse(format!("bad raw record: {meta}")))?;
         let parts: Vec<&str> = meta.split(' ').collect();
         if parts.len() < 5 {
             return Err(Error::Parse(format!("bad raw record: {meta}")));
@@ -892,9 +998,17 @@ fn parse_raw(out: &[u8]) -> Result<Vec<RawRecord>> {
         let oid = |s: &str| (!s.bytes().all(|c| c == b'0')).then(|| s.to_string());
         let status = parts[4].as_bytes().first().copied().unwrap_or(b'M');
         let score = parts[4][1..].parse().unwrap_or(0);
-        let p1 = lossy(fields.next().ok_or_else(|| Error::Parse("raw record without path".into()))?);
+        let p1 = lossy(
+            fields
+                .next()
+                .ok_or_else(|| Error::Parse("raw record without path".into()))?,
+        );
         let p2 = if matches!(status, b'R' | b'C') {
-            lossy(fields.next().ok_or_else(|| Error::Parse("rename without target".into()))?)
+            lossy(
+                fields
+                    .next()
+                    .ok_or_else(|| Error::Parse("rename without target".into()))?,
+            )
         } else {
             p1.clone()
         };
@@ -914,7 +1028,13 @@ fn parse_raw(out: &[u8]) -> Result<Vec<RawRecord>> {
 
 /// Id of the empty tree in this repository's hash format.
 pub(crate) fn empty_tree(repo: &Repo) -> Result<String> {
-    Ok(repo.read().args(["hash-object", "-t", "tree", "--stdin"]).stdin(Vec::new()).run()?.trim().to_string())
+    Ok(repo
+        .read()
+        .args(["hash-object", "-t", "tree", "--stdin"])
+        .stdin(Vec::new())
+        .run()?
+        .trim()
+        .to_string())
 }
 
 /// A throwaway copy of the index, removed on drop.
@@ -937,7 +1057,10 @@ impl TempIndex {
             // trusted) by comparing them with the index file's mtime, so the
             // copy must keep the original mtime or recent edits get missed.
             let mtime = std::fs::metadata(&src)?.modified()?;
-            std::fs::OpenOptions::new().write(true).open(&tmp.0)?.set_modified(mtime)?;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&tmp.0)?
+                .set_modified(mtime)?;
             return Ok(tmp);
         }
         Ok(Self(p))
@@ -971,7 +1094,12 @@ pub(crate) fn untracked_files(repo: &Repo, paths: &[String]) -> Result<Vec<Strin
 /// Index → worktree diff, untracked files included as all-added files.
 pub fn diff_unstaged(repo: &Repo, paths: &[String], opts: &DiffOptions) -> Result<Vec<FileDiff>> {
     let untracked = untracked_files(repo, paths)?;
-    let mut run = DiffRun { repo, revs: Vec::new(), index_file: None, new_side: NewSide::Worktree };
+    let mut run = DiffRun {
+        repo,
+        revs: Vec::new(),
+        index_file: None,
+        new_side: NewSide::Worktree,
+    };
     if untracked.is_empty() {
         return run.run(paths, opts);
     }
@@ -986,7 +1114,14 @@ pub fn diff_unstaged(repo: &Repo, paths: &[String], opts: &DiffOptions) -> Resul
     repo.git()
         .env("GIT_INDEX_FILE", &tmp.0)
         .env("GIT_LITERAL_PATHSPECS", "1")
-        .args(["-c", "core.splitIndex=false", "add", "--intent-to-add", "--pathspec-from-file=-", "--pathspec-file-nul"])
+        .args([
+            "-c",
+            "core.splitIndex=false",
+            "add",
+            "--intent-to-add",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ])
         .stdin(list)
         .run()?;
     run.index_file = Some(tmp.0.clone());
@@ -999,40 +1134,87 @@ pub fn diff_staged(repo: &Repo, paths: &[String], opts: &DiffOptions) -> Result<
         Some(o) => o.0,
         None => empty_tree(repo)?,
     };
-    DiffRun { repo, revs: vec!["--cached".into(), base], index_file: None, new_side: NewSide::Objects }.run(paths, opts)
+    DiffRun {
+        repo,
+        revs: vec!["--cached".into(), base],
+        index_file: None,
+        new_side: NewSide::Objects,
+    }
+    .run(paths, opts)
 }
 
 /// A commit against its first parent (root commits against the empty tree).
-pub fn diff_commit(repo: &Repo, rev: &str, paths: &[String], opts: &DiffOptions) -> Result<Vec<FileDiff>> {
-    let commit = repo.rev_parse(rev)?.ok_or_else(|| Error::Other(format!("unknown commit {rev}")))?;
+pub fn diff_commit(
+    repo: &Repo,
+    rev: &str,
+    paths: &[String],
+    opts: &DiffOptions,
+) -> Result<Vec<FileDiff>> {
+    let commit = repo
+        .rev_parse(rev)?
+        .ok_or_else(|| Error::Other(format!("unknown commit {rev}")))?;
     let parent = match repo.rev_parse(&format!("{}^1", commit.0))? {
         Some(p) => p.0,
         None => empty_tree(repo)?,
     };
-    DiffRun { repo, revs: vec![parent, commit.0], index_file: None, new_side: NewSide::Objects }.run(paths, opts)
+    DiffRun {
+        repo,
+        revs: vec![parent, commit.0],
+        index_file: None,
+        new_side: NewSide::Objects,
+    }
+    .run(paths, opts)
 }
 
 /// Diff between two revisions (`git diff from to`).
-pub fn diff_range(repo: &Repo, from: &str, to: &str, paths: &[String], opts: &DiffOptions) -> Result<Vec<FileDiff>> {
-    let f = repo.rev_parse(from)?.ok_or_else(|| Error::Other(format!("unknown revision {from}")))?;
-    let t = repo.rev_parse(to)?.ok_or_else(|| Error::Other(format!("unknown revision {to}")))?;
-    DiffRun { repo, revs: vec![f.0, t.0], index_file: None, new_side: NewSide::Objects }.run(paths, opts)
+pub fn diff_range(
+    repo: &Repo,
+    from: &str,
+    to: &str,
+    paths: &[String],
+    opts: &DiffOptions,
+) -> Result<Vec<FileDiff>> {
+    let f = repo
+        .rev_parse(from)?
+        .ok_or_else(|| Error::Other(format!("unknown revision {from}")))?;
+    let t = repo
+        .rev_parse(to)?
+        .ok_or_else(|| Error::Other(format!("unknown revision {to}")))?;
+    DiffRun {
+        repo,
+        revs: vec![f.0, t.0],
+        index_file: None,
+        new_side: NewSide::Objects,
+    }
+    .run(paths, opts)
 }
 
 /// Changes recorded in `stash@{index}` (tracked changes, then untracked files if stashed with `-u`).
 pub fn diff_stash(repo: &Repo, index: usize, opts: &DiffOptions) -> Result<Vec<FileDiff>> {
     let rev = format!("refs/stash@{{{index}}}");
-    let stash = repo.rev_parse(&rev)?.ok_or_else(|| Error::Other(format!("no stash entry {index}")))?;
+    let stash = repo
+        .rev_parse(&rev)?
+        .ok_or_else(|| Error::Other(format!("no stash entry {index}")))?;
     let base = repo
         .rev_parse(&format!("{}^1", stash.0))?
         .ok_or_else(|| Error::Other(format!("stash entry {index} has no base")))?;
-    let mut out = DiffRun { repo, revs: vec![base.0, stash.0.clone()], index_file: None, new_side: NewSide::Objects }
-        .run(&[], opts)?;
+    let mut out = DiffRun {
+        repo,
+        revs: vec![base.0, stash.0.clone()],
+        index_file: None,
+        new_side: NewSide::Objects,
+    }
+    .run(&[], opts)?;
     if let Some(untracked) = repo.rev_parse(&format!("{}^3", stash.0))? {
         let empty = empty_tree(repo)?;
         out.extend(
-            DiffRun { repo, revs: vec![empty, untracked.0], index_file: None, new_side: NewSide::Objects }
-                .run(&[], opts)?,
+            DiffRun {
+                repo,
+                revs: vec![empty, untracked.0],
+                index_file: None,
+                new_side: NewSide::Objects,
+            }
+            .run(&[], opts)?,
         );
     }
     Ok(out)
@@ -1045,7 +1227,9 @@ pub fn read_blob(repo: &Repo, spec: &BlobSpec) -> Result<Option<Vec<u8>>> {
             let full = repo.workdir.join(p);
             return match std::fs::read(&full) {
                 Ok(b) => Ok(Some(b)),
-                Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound) || full.is_dir() => Ok(None),
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound) || full.is_dir() => {
+                    Ok(None)
+                }
                 Err(e) => Err(e.into()),
             };
         }
@@ -1057,7 +1241,11 @@ pub fn read_blob(repo: &Repo, spec: &BlobSpec) -> Result<Option<Vec<u8>>> {
     if !check.success() || check.stdout_str().trim() != "blob" {
         return Ok(None);
     }
-    Ok(Some(repo.read().args(["cat-file", "blob", &object]).run_bytes()?))
+    Ok(Some(
+        repo.read()
+            .args(["cat-file", "blob", &object])
+            .run_bytes()?,
+    ))
 }
 
 #[cfg(test)]
@@ -1082,7 +1270,10 @@ mod tests {
         assert_eq!(f.old_oid.as_deref(), Some("111"));
         let h = &f.hunks[0];
         assert_eq!(h.section_header, "fn main");
-        assert_eq!((h.old_start, h.old_lines, h.new_start, h.new_lines), (1, 3, 1, 3));
+        assert_eq!(
+            (h.old_start, h.old_lines, h.new_start, h.new_lines),
+            (1, 3, 1, 3)
+        );
         assert_eq!(h.lines[1].old_no, Some(2));
         assert_eq!(h.lines[1].new_no, None);
         assert_eq!(h.lines[2].new_no, Some(2));
@@ -1150,7 +1341,13 @@ mod tests {
         assert!(rows[2].right.is_none());
         assert!(rows[4].left.is_none());
         let (o, n) = word_changes(&"x".repeat(5), "y");
-        assert_eq!((o, n), (vec![Range { start: 0, end: 5 }], vec![Range { start: 0, end: 1 }]));
+        assert_eq!(
+            (o, n),
+            (
+                vec![Range { start: 0, end: 5 }],
+                vec![Range { start: 0, end: 1 }]
+            )
+        );
         let long = "a ".repeat(800);
         let p = format!("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-{long}\n+{long}b\n");
         let f = &parse_unified(p.as_bytes()).unwrap()[0];
@@ -1169,7 +1366,10 @@ mod tests {
         assert_eq!(names, vec!["a.txt", "dir/new file ü.txt", "empty"]);
         assert_eq!(texts(&d[0].hunks[0])[1], (LineKind::Removed, "two"));
         assert_eq!(d[1].change, ChangeKind::Added);
-        assert_eq!(texts(&d[1].hunks[0]), vec![(LineKind::Added, "x"), (LineKind::Added, "y")]);
+        assert_eq!(
+            texts(&d[1].hunks[0]),
+            vec![(LineKind::Added, "x"), (LineKind::Added, "y")]
+        );
         assert_eq!(d[2].change, ChangeKind::Added);
         assert!(d[2].hunks.is_empty());
         // Real index untouched.
@@ -1191,9 +1391,20 @@ mod tests {
         t.git(&["mv", "a.txt", "b c.txt"]);
         let d = diff_staged(&t.repo, &[], &opts()).unwrap();
         assert_eq!(d[0].change, ChangeKind::Renamed { similarity: 100 });
-        assert_eq!((d[0].old_path.as_str(), d[0].new_path.as_str()), ("a.txt", "b c.txt"));
+        assert_eq!(
+            (d[0].old_path.as_str(), d[0].new_path.as_str()),
+            ("a.txt", "b c.txt")
+        );
         assert!(d[0].hunks.is_empty());
-        let d = diff_staged(&t.repo, &[], &DiffOptions { detect_renames: false, ..opts() }).unwrap();
+        let d = diff_staged(
+            &t.repo,
+            &[],
+            &DiffOptions {
+                detect_renames: false,
+                ..opts()
+            },
+        )
+        .unwrap();
         assert_eq!(d.len(), 2);
     }
 
@@ -1213,7 +1424,9 @@ mod tests {
         t.git(&["add", "-A"]);
         let d = diff_staged(&t.repo, &[], &opts()).unwrap();
         let f = d.iter().find(|f| f.new_path == "new.txt").unwrap();
-        assert!(matches!(f.change, ChangeKind::Renamed { similarity } if similarity > 50 && similarity < 100));
+        assert!(
+            matches!(f.change, ChangeKind::Renamed { similarity } if similarity > 50 && similarity < 100)
+        );
         assert_eq!(f.old_path, "old.txt");
         assert_eq!(f.stats(), (1, 1));
         let png = d.iter().find(|f| f.new_path == "pic.png").unwrap();
@@ -1234,7 +1447,16 @@ mod tests {
         assert_eq!(d[0].change, ChangeKind::Added);
         let d = diff_commit(&t.repo, &c2, &[], &opts()).unwrap();
         assert_eq!(d[0].hunks[0].lines.len(), 8);
-        let d = diff_commit(&t.repo, &c2, &[], &DiffOptions { context: u32::MAX, ..opts() }).unwrap();
+        let d = diff_commit(
+            &t.repo,
+            &c2,
+            &[],
+            &DiffOptions {
+                context: u32::MAX,
+                ..opts()
+            },
+        )
+        .unwrap();
         assert_eq!(d[0].hunks.len(), 1);
         assert_eq!(d[0].hunks[0].lines.len(), 31);
         let d = diff_range(&t.repo, &c1, &c2, &["f".into()], &opts()).unwrap();
@@ -1248,8 +1470,19 @@ mod tests {
         let t = TestRepo::new();
         t.commit("one", &[("f", "a b\n")]);
         t.write("f", "a   b\n");
-        assert_eq!(diff_unstaged(&t.repo, &[], &opts()).unwrap()[0].hunks.len(), 1);
-        let d = diff_unstaged(&t.repo, &[], &DiffOptions { ignore_whitespace: true, ..opts() }).unwrap();
+        assert_eq!(
+            diff_unstaged(&t.repo, &[], &opts()).unwrap()[0].hunks.len(),
+            1
+        );
+        let d = diff_unstaged(
+            &t.repo,
+            &[],
+            &DiffOptions {
+                ignore_whitespace: true,
+                ..opts()
+            },
+        )
+        .unwrap();
         assert!(d.iter().all(|f| f.hunks.is_empty()));
     }
 
@@ -1274,7 +1507,10 @@ mod tests {
         t.write("big", &"y\n".repeat(1000));
         t.write("small", "t\n");
         t.write("newbig", &"z\n".repeat(1000));
-        let o = DiffOptions { max_bytes: Some(100), ..opts() };
+        let o = DiffOptions {
+            max_bytes: Some(100),
+            ..opts()
+        };
         let d = diff_unstaged(&t.repo, &[], &o).unwrap();
         let names: Vec<&str> = d.iter().map(|f| f.new_path.as_str()).collect();
         assert_eq!(names, vec!["big", "newbig", "small"]);
@@ -1292,12 +1528,25 @@ mod tests {
         t.commit("one", &[("f", "1\n")]);
         let sub = t.dir.path().join("subsrc");
         std::fs::create_dir_all(&sub).unwrap();
-        let sg = |args: &[&str]| crate::testutil::test_env(Git::new(&sub)).args(args).run().unwrap();
+        let sg = |args: &[&str]| {
+            crate::testutil::test_env(Git::new(&sub))
+                .args(args)
+                .run()
+                .unwrap()
+        };
         sg(&["init", "-q", "-b", "main"]);
         std::fs::write(sub.join("s"), "s\n").unwrap();
         sg(&["add", "s"]);
         sg(&["commit", "-q", "-m", "s"]);
-        t.git(&["-c", "protocol.file.allow=always", "submodule", "add", "-q", sub.to_str().unwrap(), "sm"]);
+        t.git(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            sub.to_str().unwrap(),
+            "sm",
+        ]);
         let d = diff_staged(&t.repo, &[], &opts()).unwrap();
         let sm = d.iter().find(|f| f.new_path == "sm").unwrap();
         assert!(sm.is_submodule);
@@ -1311,28 +1560,68 @@ mod tests {
         t.write("img.png", "v2");
         t.git(&["add", "img.png"]);
         t.write("img.png", "v3");
-        assert_eq!(read_blob(&t.repo, &BlobSpec::Head("img.png".into())).unwrap().unwrap(), b"v1");
-        assert_eq!(read_blob(&t.repo, &BlobSpec::Index("img.png".into())).unwrap().unwrap(), b"v2");
-        assert_eq!(read_blob(&t.repo, &BlobSpec::Worktree("img.png".into())).unwrap().unwrap(), b"v3");
-        assert_eq!(read_blob(&t.repo, &BlobSpec::Commit(Oid(c), "img.png".into())).unwrap().unwrap(), b"v1");
-        assert_eq!(read_blob(&t.repo, &BlobSpec::Index("1:odd".into())).unwrap().unwrap(), b"o");
-        assert_eq!(read_blob(&t.repo, &BlobSpec::Head("missing".into())).unwrap(), None);
-        assert_eq!(read_blob(&t.repo, &BlobSpec::Worktree("missing".into())).unwrap(), None);
+        assert_eq!(
+            read_blob(&t.repo, &BlobSpec::Head("img.png".into()))
+                .unwrap()
+                .unwrap(),
+            b"v1"
+        );
+        assert_eq!(
+            read_blob(&t.repo, &BlobSpec::Index("img.png".into()))
+                .unwrap()
+                .unwrap(),
+            b"v2"
+        );
+        assert_eq!(
+            read_blob(&t.repo, &BlobSpec::Worktree("img.png".into()))
+                .unwrap()
+                .unwrap(),
+            b"v3"
+        );
+        assert_eq!(
+            read_blob(&t.repo, &BlobSpec::Commit(Oid(c), "img.png".into()))
+                .unwrap()
+                .unwrap(),
+            b"v1"
+        );
+        assert_eq!(
+            read_blob(&t.repo, &BlobSpec::Index("1:odd".into()))
+                .unwrap()
+                .unwrap(),
+            b"o"
+        );
+        assert_eq!(
+            read_blob(&t.repo, &BlobSpec::Head("missing".into())).unwrap(),
+            None
+        );
+        assert_eq!(
+            read_blob(&t.repo, &BlobSpec::Worktree("missing".into())).unwrap(),
+            None
+        );
         let e = TestRepo::new();
-        assert_eq!(read_blob(&e.repo, &BlobSpec::Head("x".into())).unwrap(), None);
+        assert_eq!(
+            read_blob(&e.repo, &BlobSpec::Head("x".into())).unwrap(),
+            None
+        );
     }
 
     #[test]
     fn real_git_edge_cases_round_trip() {
         let t = TestRepo::new();
-        t.commit("one", &[("nonl", "a\nb"), ("quote\"d", "q\n"), ("tab\there", "t\n")]);
+        t.commit(
+            "one",
+            &[("nonl", "a\nb"), ("quote\"d", "q\n"), ("tab\there", "t\n")],
+        );
         t.write("nonl", "a\nc");
         t.write("quote\"d", "Q\n");
         t.write("tab\there", "T\n");
         std::fs::write(t.path().join("latin1"), b"caf\xe9\n").unwrap();
         let d = diff_unstaged(&t.repo, &[], &opts()).unwrap();
         let names: Vec<&str> = d.iter().map(|f| f.new_path.as_str()).collect();
-        assert!(names.contains(&"quote\"d") && names.contains(&"tab\there"), "{names:?}");
+        assert!(
+            names.contains(&"quote\"d") && names.contains(&"tab\there"),
+            "{names:?}"
+        );
         let n = d.iter().find(|f| f.new_path == "nonl").unwrap();
         let l = &n.hunks[0].lines;
         assert_eq!(l.last().unwrap().text, "c");

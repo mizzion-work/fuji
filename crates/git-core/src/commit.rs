@@ -59,7 +59,8 @@ pub fn commit(repo: &Repo, opts: &CommitOptions) -> Result<Oid> {
     if opts.stage_all {
         run_checked(repo.git().args(["add", "-A"]), "add -A")?;
     }
-    let mut g = no_editor(repo.git()).args(["commit", "--quiet", "--cleanup=whitespace", "-F", "-"]);
+    let mut g =
+        no_editor(repo.git()).args(["commit", "--quiet", "--cleanup=whitespace", "-F", "-"]);
     if opts.amend {
         g = g.arg("--amend");
     }
@@ -77,7 +78,8 @@ pub fn commit(repo: &Repo, opts: &CommitOptions) -> Result<Oid> {
 }
 
 fn head_oid(repo: &Repo) -> Result<Oid> {
-    repo.rev_parse("HEAD")?.ok_or_else(|| Error::Other("HEAD does not point to a commit".into()))
+    repo.rev_parse("HEAD")?
+        .ok_or_else(|| Error::Other("HEAD does not point to a commit".into()))
 }
 
 fn comment_char(repo: &Repo) -> Result<String> {
@@ -118,7 +120,11 @@ fn strip_comments(text: &str, comment: &str) -> String {
 /// or `SQUASH_MSG` after `merge --squash`. Comment lines are stripped.
 pub fn prefill_message(repo: &Repo) -> Result<Option<String>> {
     let comment = comment_char(repo)?;
-    let candidates: &[&str] = if operation_state(repo)?.is_some() { &["MERGE_MSG", "SQUASH_MSG"] } else { &["SQUASH_MSG"] };
+    let candidates: &[&str] = if operation_state(repo)?.is_some() {
+        &["MERGE_MSG", "SQUASH_MSG"]
+    } else {
+        &["SQUASH_MSG"]
+    };
     for name in candidates {
         if let Ok(raw) = std::fs::read(repo.git_path(name)) {
             let text = strip_comments(&String::from_utf8_lossy(&raw), &comment);
@@ -135,7 +141,10 @@ pub fn head_message(repo: &Repo) -> Result<Option<String>> {
     if repo.rev_parse("HEAD")?.is_none() {
         return Ok(None);
     }
-    let msg = repo.read().args(["log", "-1", "--format=%B", "HEAD"]).run()?;
+    let msg = repo
+        .read()
+        .args(["log", "-1", "--format=%B", "HEAD"])
+        .run()?;
     Ok(Some(msg.trim_end().to_string()))
 }
 
@@ -153,42 +162,85 @@ pub fn reword(repo: &Repo, oid: &Oid, new_message: &str) -> Result<RewordResult>
     }
     let message = format!("{message}\n");
     let head = head_oid(repo)?;
-    let target = repo.rev_parse(oid.as_str())?.ok_or_else(|| Error::Other(format!("unknown commit {oid}")))?;
+    let target = repo
+        .rev_parse(oid.as_str())?
+        .ok_or_else(|| Error::Other(format!("unknown commit {oid}")))?;
     if operation_state(repo)?.is_some() {
         return Err(Error::Other("another operation is in progress".into()));
     }
     if !crate::ops::is_ancestor(repo, target.as_str(), head.as_str())? {
-        return Err(Error::Other(format!("{} is not on the current branch", target.short())));
+        return Err(Error::Other(format!(
+            "{} is not on the current branch",
+            target.short()
+        )));
     }
     let was_pushed = !repo
         .read()
-        .args(["for-each-ref", "--format=%(refname)", "--contains", target.as_str(), "refs/remotes/"])
+        .args([
+            "for-each-ref",
+            "--format=%(refname)",
+            "--contains",
+            target.as_str(),
+            "refs/remotes/",
+        ])
         .run()?
         .trim()
         .is_empty();
 
     if target == head {
         run_checked(
-            no_editor(repo.git()).args(["commit", "--quiet", "--amend", "--only", "--allow-empty", "--cleanup=whitespace", "-F", "-"]).stdin(message),
+            no_editor(repo.git())
+                .args([
+                    "commit",
+                    "--quiet",
+                    "--amend",
+                    "--only",
+                    "--allow-empty",
+                    "--cleanup=whitespace",
+                    "-F",
+                    "-",
+                ])
+                .stdin(message),
             "commit --amend",
         )?;
-        return Ok(RewordResult { new_head: head_oid(repo)?, was_pushed });
+        return Ok(RewordResult {
+            new_head: head_oid(repo)?,
+            was_pushed,
+        });
     }
 
-    let merges = repo.read().args(["rev-list", "--merges"]).arg(format!("{}..{}", target, head)).run()?;
-    let parents = repo.read().args(["rev-list", "--parents", "-n", "1", target.as_str()]).run()?;
+    let merges = repo
+        .read()
+        .args(["rev-list", "--merges"])
+        .arg(format!("{}..{}", target, head))
+        .run()?;
+    let parents = repo
+        .read()
+        .args(["rev-list", "--parents", "-n", "1", target.as_str()])
+        .run()?;
     let parent_count = parents.split_whitespace().count().saturating_sub(1);
     if !merges.trim().is_empty() || parent_count > 1 {
-        return Err(Error::Other("cannot reword: merge commits lie between this commit and HEAD".into()));
+        return Err(Error::Other(
+            "cannot reword: merge commits lie between this commit and HEAD".into(),
+        ));
     }
     let staged = repo.read().args(["diff", "--cached", "--quiet"]).output()?;
     if staged.code != Some(0) {
-        return Err(Error::Other("cannot reword an older commit while changes are staged".into()));
+        return Err(Error::Other(
+            "cannot reword an older commit while changes are staged".into(),
+        ));
     }
 
-    let base = if parent_count == 0 { None } else { Some(Oid(format!("{}~1", target))) };
+    let base = if parent_count == 0 {
+        None
+    } else {
+        Some(Oid(format!("{}~1", target)))
+    };
     let base = match base {
-        Some(b) => Some(repo.rev_parse(b.as_str())?.ok_or_else(|| Error::Other("parent not found".into()))?),
+        Some(b) => Some(
+            repo.rev_parse(b.as_str())?
+                .ok_or_else(|| Error::Other("parent not found".into()))?,
+        ),
         None => None,
     };
     let mut items = plan_inner(repo, base.as_ref())?;
@@ -199,7 +251,10 @@ pub fn reword(repo: &Repo, oid: &Oid, new_message: &str) -> Result<RewordResult>
     item.action = TodoAction::Reword;
     let messages = HashMap::from([(target.clone(), message)]);
     match run_inner(repo, base.as_ref(), &items, &messages, true)? {
-        OpOutcome::Completed => Ok(RewordResult { new_head: head_oid(repo)?, was_pushed }),
+        OpOutcome::Completed => Ok(RewordResult {
+            new_head: head_oid(repo)?,
+            was_pushed,
+        }),
         other => {
             let _ = crate::ops::abort_op(repo);
             Err(Error::Other(format!("reword did not complete: {other:?}")))
@@ -214,7 +269,11 @@ mod tests {
     use crate::testutil::TestRepo;
 
     fn opts(summary: &str, description: &str) -> CommitOptions {
-        CommitOptions { summary: summary.into(), description: description.into(), ..Default::default() }
+        CommitOptions {
+            summary: summary.into(),
+            description: description.into(),
+            ..Default::default()
+        }
     }
 
     #[test]
@@ -224,19 +283,36 @@ mod tests {
         t.git(&["add", "a.txt"]);
         let oid = commit(&t.repo, &opts("Add a", "Longer body\n\n# not a comment")).unwrap();
         assert_eq!(oid.as_str(), t.git(&["rev-parse", "HEAD"]).trim());
-        assert_eq!(t.git(&["log", "-1", "--format=%B"]), "Add a\n\nLonger body\n\n# not a comment\n\n");
-        assert_eq!(head_message(&t.repo).unwrap().as_deref(), Some("Add a\n\nLonger body\n\n# not a comment"));
+        assert_eq!(
+            t.git(&["log", "-1", "--format=%B"]),
+            "Add a\n\nLonger body\n\n# not a comment\n\n"
+        );
+        assert_eq!(
+            head_message(&t.repo).unwrap().as_deref(),
+            Some("Add a\n\nLonger body\n\n# not a comment")
+        );
 
         // Empty summary is refused; nothing staged is refused unless allow_empty.
         assert!(commit(&t.repo, &opts("  ", "")).is_err());
         assert!(commit(&t.repo, &opts("nothing", "")).is_err());
-        let o = CommitOptions { allow_empty: true, signoff: true, ..opts("Empty", "") };
+        let o = CommitOptions {
+            allow_empty: true,
+            signoff: true,
+            ..opts("Empty", "")
+        };
         commit(&t.repo, &o).unwrap();
-        assert_eq!(t.git(&["log", "-1", "--format=%B"]).trim(), "Empty\n\nSigned-off-by: Tester <tester@example.com>");
+        assert_eq!(
+            t.git(&["log", "-1", "--format=%B"]).trim(),
+            "Empty\n\nSigned-off-by: Tester <tester@example.com>"
+        );
 
         // Amend replaces HEAD.
         let before = t.git(&["rev-list", "--count", "HEAD"]);
-        let o = CommitOptions { amend: true, allow_empty: true, ..opts("Amended", "") };
+        let o = CommitOptions {
+            amend: true,
+            allow_empty: true,
+            ..opts("Amended", "")
+        };
         commit(&t.repo, &o).unwrap();
         assert_eq!(t.git(&["rev-list", "--count", "HEAD"]), before);
         assert_eq!(t.git(&["log", "-1", "--format=%s"]).trim(), "Amended");
@@ -256,11 +332,21 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let o = CommitOptions { stage_all: true, ..opts("All", "") };
+        let o = CommitOptions {
+            stage_all: true,
+            ..opts("All", "")
+        };
         assert!(commit(&t.repo, &o).is_err(), "hook should block");
-        let o = CommitOptions { stage_all: true, no_verify: true, ..opts("All", "") };
+        let o = CommitOptions {
+            stage_all: true,
+            no_verify: true,
+            ..opts("All", "")
+        };
         commit(&t.repo, &o).unwrap();
-        assert_eq!(t.git(&["show", "--format=", "--name-only", "HEAD"]), "a.txt\nnew file.txt\n");
+        assert_eq!(
+            t.git(&["show", "--format=", "--name-only", "HEAD"]),
+            "a.txt\nnew file.txt\n"
+        );
         assert_eq!(t.git(&["status", "--porcelain"]), "");
     }
 
@@ -289,7 +375,10 @@ mod tests {
         crate::conflict::take_ours(&t.repo, "f").unwrap();
         commit(&t.repo, &opts(&msg, "")).unwrap();
         assert_eq!(operation_state(&t.repo).unwrap(), None);
-        assert_eq!(t.git(&["rev-list", "--count", "--merges", "HEAD"]).trim(), "1");
+        assert_eq!(
+            t.git(&["rev-list", "--count", "--merges", "HEAD"]).trim(),
+            "1"
+        );
         assert_eq!(prefill_message(&t.repo).unwrap(), None);
     }
 
@@ -298,7 +387,10 @@ mod tests {
         assert_eq!(strip_comments("a\n# c\n\n\nb\n#\n\n", "#"), "a\n\nb");
         assert_eq!(strip_comments("x\n; y\n# z", ";"), "x\n# z");
         assert_eq!(
-            strip_comments("msg\n# ------------------------ >8 ------------------------\ndiff", "#"),
+            strip_comments(
+                "msg\n# ------------------------ >8 ------------------------\ndiff",
+                "#"
+            ),
             "msg"
         );
     }
@@ -313,7 +405,10 @@ mod tests {
         let r = reword(&t.repo, &old, "One, better\n\nwith body").unwrap();
         assert!(!r.was_pushed);
         assert_ne!(r.new_head, old);
-        assert_eq!(t.git(&["log", "-1", "--format=%B"]).trim_end(), "One, better\n\nwith body");
+        assert_eq!(
+            t.git(&["log", "-1", "--format=%B"]).trim_end(),
+            "One, better\n\nwith body"
+        );
         assert_eq!(t.git(&["show", "HEAD:a"]), "1\n");
         assert_eq!(t.git(&["diff", "--cached", "--name-only"]).trim(), "a");
     }
@@ -333,17 +428,26 @@ mod tests {
         let r = reword(&t.repo, &Oid(two.clone()), "two (reworded)").unwrap();
         assert!(r.was_pushed);
         assert_eq!(r.new_head.as_str(), t.git(&["rev-parse", "HEAD"]).trim());
-        assert_eq!(t.git(&["log", "--format=%s"]), "four\nthree\ntwo (reworded)\none\n");
+        assert_eq!(
+            t.git(&["log", "--format=%s"]),
+            "four\nthree\ntwo (reworded)\none\n"
+        );
         assert_eq!(t.git(&["rev-parse", "HEAD^{tree}"]), tree_before);
         assert_eq!(t.read("d"), "unstaged edit\n", "autostash restored");
         assert_eq!(operation_state(&t.repo).unwrap(), None);
         assert_eq!(t.git(&["symbolic-ref", "--short", "HEAD"]).trim(), "main");
 
         // Root commit.
-        let root = t.git(&["rev-list", "--max-parents=0", "HEAD"]).trim().to_string();
+        let root = t
+            .git(&["rev-list", "--max-parents=0", "HEAD"])
+            .trim()
+            .to_string();
         let r = reword(&t.repo, &Oid(root), "root!").unwrap();
         assert!(r.was_pushed);
-        assert_eq!(t.git(&["log", "--format=%s"]), "four\nthree\ntwo (reworded)\nroot!\n");
+        assert_eq!(
+            t.git(&["log", "--format=%s"]),
+            "four\nthree\ntwo (reworded)\nroot!\n"
+        );
     }
 
     #[test]
