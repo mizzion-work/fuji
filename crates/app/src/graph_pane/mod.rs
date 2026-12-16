@@ -1,0 +1,1279 @@
+//! CONTRACT: `GraphPane` is the centre pane of a repository tab: the commit
+//! graph / history list.
+//!
+//! * Construction: `GraphPane::new(repo: Entity<RepoView>, window, cx)`,
+//!   called by `RepoView::new` while `RepoView` is still being built: do not
+//!   read `repo` in `new`; data arrives with the first
+//!   `RepoEvent::ModelChanged`.
+//! * Data: `repo.read(cx).model()`: `commits: Vec<git_core::log::Commit>`
+//!   (newest first, stashes included), `graph: git_core::graph::Graph`
+//!   (`rows[i]` belongs to `commits[i]`, `max_lanes`), `commit_row(&oid)`,
+//!   `head_oid()`, `history_complete()`, `selection`. Call
+//!   `RepoView::load_more_commits` when the user scrolls near the end.
+//! * Events it must handle (`cx.subscribe(&repo, ..)`):
+//!   `RepoEvent::ModelChanged` (rebuild rows), `RepoEvent::SelectionChanged`
+//!   (re-highlight), `RepoEvent::Reveal(oid)` (scroll `oid` into view; same as
+//!   [`GraphPane::reveal`]).
+//! * Selection it sets: `RepoView::select(Selection::Commit(oid))`,
+//!   `Selection::Commits(vec)` for ⌘/⇧-click, `Selection::WorkingCopy` for the
+//!   "uncommitted changes" row, `Selection::Stash { index, oid }` for stashes.
+//! * Writes (cherry-pick, revert, reset, branch/tag here, …) go through
+//!   `RepoView::run_git_op*`; never call git on the UI thread.
+//! * Colours: lanes via `theme::lane(ix, cx)`; never red-vs-green only.
+//! * Public API other code relies on: `new`, `reveal`. Keep both.
+//!
+//! # Structure
+//!
+//! * `rows.rs`: display rows (working-copy row + commits), ref pills, dates.
+//! * `query.rs`: toolbar toggles and the search box → `git log` options; the
+//!   pane's own log when the view is not the default one; paging.
+//! * `selection.rs`: click / ⌘-click / ⇧-click / ↑↓ selection logic.
+//! * `paint.rs`: lane geometry and painting of one row's graph cell.
+//! * `ops.rs`: context menus and the git writes behind them.
+//!
+//! With the default toggles and no search the pane shows the model's log
+//! (layout computed with it on the background executor). Otherwise it runs
+//! its own `git log` (+ layout) in the background and keeps it in
+//! [`LogData`]. Search results are a flat list without the graph column. Only
+//! visible rows are built (`uniform_list`); each paints its own graph cell.
+
+mod ops;
+mod paint;
+mod query;
+mod rows;
+mod selection;
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash as _, Hasher as _};
+use std::sync::Arc;
+
+use git_core::Oid;
+use git_core::graph::Graph;
+use git_core::log::Commit;
+use git_core::refs::HeadState;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
+    Focusable, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Render, ScrollStrategy,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    UniformListScrollHandle, WeakEntity, Window, canvas, div, px, uniform_list,
+};
+
+use crate::actions::{SelectNext, SelectPrevious};
+use crate::model::RepoModel;
+use crate::repo_view::{RepoEvent, RepoView, Selection};
+use crate::theme;
+use paint::{Colors, NodeStyle, ROW_H, RowGraph, WcLink};
+use query::{LogData, PAGE, Query, RevealStep, ViewOptions};
+use rows::{Pill, PillKind, RowKind, RowMap};
+use selection::{ClickMode, MultiSelect};
+
+/// Delay between typing in the search box and running the search.
+const SEARCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
+/// Selections larger than this are checked through a hash set while drawing.
+const SET_THRESHOLD: usize = 32;
+/// Graph column width when the user has not resized it: up to this many lanes.
+const AUTO_GRAPH_LANES: usize = 14;
+
+// ---------------------------------------------------------------------------
+// Columns
+
+/// A resizable column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Col {
+    Graph,
+    Author,
+    Date,
+    Sha,
+}
+
+/// Column widths in pixels. The subject column takes the rest.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Columns {
+    /// `None`: fit the widest graph (up to [`AUTO_GRAPH_LANES`]).
+    graph: Option<f32>,
+    author: f32,
+    date: f32,
+    sha: f32,
+}
+
+impl Default for Columns {
+    fn default() -> Self {
+        Self {
+            graph: None,
+            author: 140.,
+            date: 110.,
+            sha: 72.,
+        }
+    }
+}
+
+impl Columns {
+    fn width(&self, col: Col, max_lanes: usize) -> f32 {
+        match col {
+            Col::Graph => self
+                .graph
+                .unwrap_or_else(|| paint::graph_width(max_lanes.min(AUTO_GRAPH_LANES))),
+            Col::Author => self.author,
+            Col::Date => self.date,
+            Col::Sha => self.sha,
+        }
+    }
+
+    /// Applies a drag of `dx` pixels to a column that was `start` wide. The
+    /// graph's handle is on its right edge; the others' on their left edge.
+    fn resize(&mut self, col: Col, start: f32, dx: f32) {
+        match col {
+            Col::Graph => self.graph = Some((start + dx).clamp(24., 800.)),
+            Col::Author => self.author = (start - dx).clamp(50., 400.),
+            Col::Date => self.date = (start - dx).clamp(60., 300.),
+            Col::Sha => self.sha = (start - dx).clamp(50., 200.),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Resize {
+    col: Col,
+    start_x: f32,
+    start_w: f32,
+}
+
+/// Cheap fingerprint of what the pane's own log depends on (refs, stashes,
+/// the model's commit list), to reload it only when history changed.
+fn fingerprint(model: &RepoModel) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    model.commits.len().hash(&mut h);
+    model.commits.first().map(|c| c.oid.as_str()).hash(&mut h);
+    if let Some(refs) = &model.refs {
+        match &refs.head {
+            HeadState::Branch(b) => ("b", b.as_str()).hash(&mut h),
+            HeadState::Detached(o) => ("d", o.as_str()).hash(&mut h),
+            HeadState::Unborn(b) => ("u", b.as_str()).hash(&mut h),
+        }
+        for b in &refs.branches {
+            (&b.name, b.oid.as_str()).hash(&mut h);
+        }
+        for r in &refs.remotes {
+            for b in &r.branches {
+                (&b.full_name, b.oid.as_str()).hash(&mut h);
+            }
+        }
+        for t in &refs.tags {
+            (&t.name, t.oid.as_str()).hash(&mut h);
+        }
+        for s in &refs.stashes {
+            s.oid.as_str().hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+// ---------------------------------------------------------------------------
+// What is shown
+
+/// The list currently shown: the model's log or the pane's own.
+struct Shown<'a> {
+    commits: &'a [Commit],
+    graph: &'a Graph,
+    own_rows: Option<&'a HashMap<Oid, usize>>,
+    model: &'a RepoModel,
+    /// Search results: flat list, no graph column, no working-copy row.
+    search: bool,
+    complete: bool,
+    map: RowMap,
+}
+
+impl Shown<'_> {
+    fn find(&self, oid: &Oid) -> Option<usize> {
+        match self.own_rows {
+            Some(rows) => rows.get(oid).copied(),
+            None => self.model.commit_row(oid),
+        }
+    }
+
+    fn head_row(&self) -> Option<usize> {
+        self.model.head_oid().and_then(|h| self.find(&h))
+    }
+
+    fn multi(&self, anchor: Option<&Oid>) -> MultiSelect {
+        selection::from_selection(&self.model.selection, anchor, |o| self.find(o))
+    }
+
+    /// The display row the keyboard continues from.
+    fn focused_row(&self, anchor: Option<&Oid>) -> Option<usize> {
+        if self.map.working_copy && self.model.selection.is_working_copy() {
+            return Some(0);
+        }
+        self.multi(anchor).focused().map(|i| self.map.row_of(i))
+    }
+
+    fn target(&self, i: usize) -> ops::CommitTarget {
+        let c = &self.commits[i];
+        ops::CommitTarget {
+            oid: c.oid.clone(),
+            subject: c.subject.clone(),
+            stash: rows::commit_stash_index(&c.refs),
+            branches: c
+                .refs
+                .iter()
+                .filter(|r| r.kind == git_core::log::RefKind::LocalBranch)
+                .map(|r| r.name.clone())
+                .collect(),
+        }
+    }
+}
+
+/// What a context menu acts on.
+enum MenuTargets {
+    One(ops::CommitTarget),
+    /// Oldest first.
+    Many(Vec<ops::CommitTarget>),
+}
+
+// ---------------------------------------------------------------------------
+// The pane
+
+pub struct GraphPane {
+    repo: Entity<RepoView>,
+    scroll: UniformListScrollHandle,
+    focus_handle: FocusHandle,
+    search: Entity<InputState>,
+    /// The parsed search box (applied after a short debounce).
+    query: Query,
+    view: ViewOptions,
+    /// The pane's own log (non-default view or a search).
+    own: Option<Arc<LogData>>,
+    own_limit: usize,
+    own_loading: bool,
+    own_error: Option<SharedString>,
+    load_seq: u64,
+    model_fingerprint: u64,
+    /// Where a ⇧-range starts.
+    anchor: Option<Oid>,
+    /// A `Reveal` waiting for more history to load.
+    pending_reveal: Option<Oid>,
+    columns: Columns,
+    resizing: Option<Resize>,
+    _load_task: Option<Task<()>>,
+    _debounce: Option<Task<()>>,
+    _subs: Vec<Subscription>,
+}
+
+impl Focusable for GraphPane {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl GraphPane {
+    pub fn new(repo: Entity<RepoView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search commits  (⌘F)   author:  sha:  path:")
+        });
+        let subs = vec![
+            cx.subscribe_in(
+                &repo,
+                window,
+                |this, _, ev: &RepoEvent, window, cx| match ev {
+                    RepoEvent::ModelChanged => this.on_model_changed(cx),
+                    RepoEvent::SelectionChanged => cx.notify(),
+                    RepoEvent::Reveal(oid) => this.reveal_in(oid.clone(), window, cx),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, _, ev: &InputEvent, window, cx| match ev {
+                    InputEvent::Change => this.schedule_search(cx),
+                    InputEvent::PressEnter { .. } => {
+                        this.apply_search(cx);
+                        window.focus(&this.focus_handle, cx);
+                    }
+                    _ => {}
+                },
+            ),
+        ];
+        Self {
+            repo,
+            scroll: UniformListScrollHandle::new(),
+            focus_handle: cx.focus_handle(),
+            search,
+            query: Query::default(),
+            view: ViewOptions::default(),
+            own: None,
+            own_limit: PAGE,
+            own_loading: false,
+            own_error: None,
+            load_seq: 0,
+            model_fingerprint: 0,
+            anchor: None,
+            pending_reveal: None,
+            columns: Columns::default(),
+            resizing: None,
+            _load_task: None,
+            _debounce: None,
+            _subs: subs,
+        }
+    }
+
+    /// Scrolls `oid` into view, loading more history if it is not loaded yet
+    /// (up to [`query::REVEAL_MAX_COMMITS`]). The selection itself is set by
+    /// `RepoView::reveal`.
+    pub fn reveal(&mut self, oid: Oid, cx: &mut Context<Self>) {
+        self.anchor = Some(oid.clone());
+        self.pending_reveal = Some(oid);
+        self.try_reveal(cx);
+    }
+
+    /// [`Self::reveal`], first leaving a search that does not contain `oid`.
+    fn reveal_in(&mut self, oid: Oid, window: &mut Window, cx: &mut Context<Self>) {
+        let hidden_by_search = self
+            .own
+            .as_ref()
+            .is_some_and(|d| d.is_search() && !d.rows.contains_key(&oid));
+        if hidden_by_search {
+            self.search.update(cx, |s, cx| s.set_value("", window, cx));
+            self.apply_search(cx);
+        }
+        self.reveal(oid, cx);
+    }
+
+    // ------------------------------------------------------------ data
+
+    fn wants_own(&self) -> bool {
+        !self.view.is_default() || !self.query.is_empty()
+    }
+
+    fn shown<'a>(&'a self, model: &'a RepoModel) -> Shown<'a> {
+        let own = self.own.as_deref().filter(|_| self.wants_own());
+        let (commits, graph, own_rows, search, complete) = match own {
+            Some(d) => (
+                &d.commits[..],
+                &d.graph,
+                Some(&d.rows),
+                d.is_search(),
+                d.complete,
+            ),
+            None => (
+                &model.commits[..],
+                &model.graph,
+                None,
+                false,
+                model.history_complete(),
+            ),
+        };
+        let dirty = !model.status.is_clean() || model.op_state.is_some();
+        Shown {
+            commits,
+            graph,
+            own_rows,
+            model,
+            search,
+            complete,
+            map: RowMap::new(dirty && !search && model.refs.is_some(), commits.len()),
+        }
+    }
+
+    fn on_model_changed(&mut self, cx: &mut Context<Self>) {
+        let fp = fingerprint(self.repo.read(cx).model());
+        if fp != self.model_fingerprint {
+            self.model_fingerprint = fp;
+            if self.wants_own() {
+                self.reload_own(cx);
+            }
+        }
+        self.try_reveal(cx);
+        cx.notify();
+    }
+
+    /// Loads (or reloads) the pane's own log in the background.
+    fn reload_own(&mut self, cx: &mut Context<Self>) {
+        if !self.wants_own() {
+            self.own = None;
+            self.own_loading = false;
+            self.load_seq += 1;
+            self._load_task = None;
+            cx.notify();
+            return;
+        }
+        self.load_seq += 1;
+        let seq = self.load_seq;
+        self.own_loading = true;
+        let repo = self.repo.read(cx).repo().clone();
+        let (view, q, limit) = (self.view, self.query.clone(), self.own_limit);
+        self._load_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { query::load(&repo, view, q, limit) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.load_seq != seq {
+                    return;
+                }
+                this.own_loading = false;
+                match result {
+                    Ok(data) => {
+                        this.own = Some(Arc::new(data));
+                        this.own_error = None;
+                    }
+                    Err(e) => this.own_error = Some(e.to_string().into()),
+                }
+                this.try_reveal(cx);
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// Asks for the next page of whatever is shown.
+    fn load_more(&mut self, cap: usize, cx: &mut Context<Self>) {
+        if self.wants_own() {
+            if self.own_loading {
+                return;
+            }
+            if let Some(next) = query::next_limit(self.own_limit, cap) {
+                self.own_limit = next;
+                self.reload_own(cx);
+            }
+        } else {
+            let limit = self.repo.read(cx).model().commit_limit;
+            if limit < cap {
+                self.repo.update(cx, |rv, cx| rv.load_more_commits(cx));
+            }
+        }
+    }
+
+    fn try_reveal(&mut self, cx: &mut Context<Self>) {
+        let Some(oid) = self.pending_reveal.clone() else {
+            return;
+        };
+        if self.wants_own() && (self.own_loading || self.own.is_none()) {
+            return; // retried when the load finishes
+        }
+        let rv = self.repo.read(cx);
+        let shown = self.shown(rv.model());
+        let step = query::reveal_step(shown.find(&oid), shown.commits.len(), shown.complete);
+        let map = shown.map;
+        match step {
+            RevealStep::Found(i) => {
+                self.pending_reveal = None;
+                self.scroll
+                    .scroll_to_item(map.row_of(i), ScrollStrategy::Center);
+                cx.notify();
+            }
+            RevealStep::LoadMore => self.load_more(query::REVEAL_MAX_COMMITS, cx),
+            RevealStep::GiveUp => self.pending_reveal = None,
+        }
+    }
+
+    // ------------------------------------------------------------ search / view
+
+    fn schedule_search(&mut self, cx: &mut Context<Self>) {
+        self._debounce = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEARCH_DEBOUNCE).await;
+            this.update(cx, |this, cx| this.apply_search(cx)).ok();
+        }));
+    }
+
+    fn apply_search(&mut self, cx: &mut Context<Self>) {
+        self._debounce = None;
+        let q = query::parse_query(&self.search.read(cx).value());
+        if q == self.query {
+            return;
+        }
+        self.query = q;
+        self.own_limit = PAGE;
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.reload_own(cx);
+    }
+
+    fn set_view(&mut self, view: ViewOptions, cx: &mut Context<Self>) {
+        if view == self.view {
+            return;
+        }
+        self.view = view;
+        self.own_limit = PAGE;
+        self.reload_own(cx);
+        // Keep the selection in view in the new list.
+        if let Some(oid) = self.repo.read(cx).model().selection.commit().cloned() {
+            self.pending_reveal = Some(oid);
+            self.try_reveal(cx);
+        }
+    }
+
+    // ------------------------------------------------------------ selection
+
+    fn click_row(&mut self, row: usize, mode: ClickMode, cx: &mut Context<Self>) {
+        let rv = self.repo.read(cx);
+        let shown = self.shown(rv.model());
+        let (sel, anchor) = match shown.map.kind(row) {
+            None => return,
+            Some(RowKind::WorkingCopy) => (Selection::WorkingCopy, None),
+            Some(RowKind::Commit(i)) => {
+                let current = if shown.model.selection.is_working_copy() {
+                    MultiSelect::default()
+                } else {
+                    shown.multi(self.anchor.as_ref())
+                };
+                let next = current.click(i, mode);
+                let anchor = next.anchor.map(|a| shown.commits[a].oid.clone());
+                (selection::to_selection(&next, shown.commits), anchor)
+            }
+        };
+        self.anchor = anchor;
+        self.repo.update(cx, |rv, cx| rv.select(sel, cx));
+        cx.notify();
+    }
+
+    fn step(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+        let rv = self.repo.read(cx);
+        let shown = self.shown(rv.model());
+        let count = shown.map.len();
+        if count == 0 {
+            return;
+        }
+        let next = selection::step_row(shown.focused_row(self.anchor.as_ref()), delta, count);
+        let both_commits =
+            !shown.model.selection.is_working_copy() && shown.map.commit_index(next).is_some();
+        let mode = if extend && both_commits {
+            ClickMode::Range
+        } else {
+            ClickMode::Replace
+        };
+        self.click_row(next, mode, cx);
+        self.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+    }
+
+    fn right_click(&mut self, row: usize, cx: &mut Context<Self>) {
+        let rv = self.repo.read(cx);
+        let shown = self.shown(rv.model());
+        let selected = match shown.map.kind(row) {
+            Some(RowKind::Commit(i)) => shown.multi(self.anchor.as_ref()).contains(i),
+            Some(RowKind::WorkingCopy) => shown.model.selection.is_working_copy(),
+            None => true,
+        };
+        if !selected {
+            self.click_row(row, ClickMode::Replace, cx);
+        }
+    }
+
+    fn menu_targets(&self, oid: &Oid, cx: &App) -> Option<MenuTargets> {
+        let shown = self.shown(self.repo.read(cx).model());
+        let i = shown.find(oid)?;
+        let ms = shown.multi(self.anchor.as_ref());
+        if ms.rows.len() > 1 && ms.contains(i) {
+            let many = ms
+                .oldest_first()
+                .into_iter()
+                .map(|j| shown.target(j))
+                .collect();
+            Some(MenuTargets::Many(many))
+        } else {
+            Some(MenuTargets::One(shown.target(i)))
+        }
+    }
+
+    fn row_menu(
+        pane: &WeakEntity<Self>,
+        oid: &Oid,
+        menu: PopupMenu,
+        window: &mut Window,
+        cx: &mut Context<PopupMenu>,
+    ) -> PopupMenu {
+        let Some(pane) = pane.upgrade() else {
+            return menu;
+        };
+        let repo = pane.read(cx).repo.clone();
+        let targets = pane.read(cx).menu_targets(oid, cx);
+        let state = ops::RepoState::read(repo.read(cx));
+        match targets {
+            Some(MenuTargets::One(t)) => ops::commit_menu(&repo, t, state, menu, window, cx),
+            Some(MenuTargets::Many(ts)) => ops::multi_menu(&repo, ts, state, menu),
+            None => menu,
+        }
+    }
+
+    fn copy_selection(&self, cx: &mut Context<Self>) {
+        let shas: Vec<String> = selection::selected_commits(self.repo.read(cx).selection())
+            .into_iter()
+            .map(|o| o.0.clone())
+            .collect();
+        if !shas.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(shas.join("\n")));
+        }
+    }
+
+    fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let ks = &ev.keystroke;
+        let m = ks.modifiers;
+        let list_focused = self.focus_handle.is_focused(window);
+        match ks.key.as_str() {
+            "f" if m.secondary(cx) && !m.shift && !m.alt => {
+                self.search.update(cx, |s, cx| s.focus(window, cx));
+                cx.stop_propagation();
+            }
+            "escape" if self.search.focus_handle(cx).is_focused(window) => {
+                self.search.update(cx, |s, cx| s.set_value("", window, cx));
+                self.apply_search(cx);
+                window.focus(&self.focus_handle, cx);
+                cx.stop_propagation();
+            }
+            "up" | "down" if list_focused && m.shift && !m.secondary(cx) => {
+                self.step(if ks.key == "up" { -1 } else { 1 }, true, cx);
+                cx.stop_propagation();
+            }
+            "c" if list_focused && m.secondary(cx) => {
+                self.copy_selection(cx);
+                cx.stop_propagation();
+            }
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------ rendering
+
+    fn colors(cx: &App) -> Colors {
+        Colors {
+            lanes: std::array::from_fn(|i| theme::lane(i, cx)),
+            background: cx.theme().background,
+            working_copy: theme::modified(cx),
+        }
+    }
+
+    fn render_rows(
+        &mut self,
+        range: std::ops::Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let rv = self.repo.read(cx);
+        let shown = self.shown(rv.model());
+        let in_flight = if shown.own_rows.is_some() {
+            self.own_loading
+        } else {
+            rv.is_loading()
+        };
+        let need_more = query::wants_more(range.end, shown.map.len(), shown.complete, in_flight);
+
+        let model = shown.model;
+        let colors = Self::colors(cx);
+        let now = rows::now();
+        let graph_w =
+            (!shown.search).then(|| self.columns.width(Col::Graph, shown.graph.max_lanes));
+        let selected = selection::selected_commits(&model.selection);
+        let selected_set: Option<HashSet<&Oid>> =
+            (selected.len() > SET_THRESHOLD).then(|| selected.iter().copied().collect());
+        let is_selected = |oid: &Oid| match &selected_set {
+            Some(set) => set.contains(oid),
+            None => selected.contains(&oid),
+        };
+        let head_row = shown.head_row();
+        let pane = cx.entity().downgrade();
+
+        let mut out = Vec::with_capacity(range.len());
+        for row in range {
+            let el = match shown.map.kind(row) {
+                Some(RowKind::WorkingCopy) => {
+                    let graph = graph_w.map(|w| {
+                        let lane = head_row
+                            .and_then(|r| shown.graph.rows.get(r))
+                            .map_or(0, |r| r.lane);
+                        let rg = RowGraph {
+                            segments: Vec::new(),
+                            node_lane: lane,
+                            node_color: 0,
+                            node: NodeStyle::WorkingCopy,
+                            wc_link: if head_row == Some(0) {
+                                WcLink::Down
+                            } else {
+                                WcLink::None
+                            },
+                        };
+                        (w, rg)
+                    });
+                    self.working_copy_row(
+                        row,
+                        model,
+                        graph,
+                        &colors,
+                        model.selection.is_working_copy(),
+                        cx,
+                    )
+                }
+                Some(RowKind::Commit(i)) => {
+                    let c = &shown.commits[i];
+                    let graph = graph_w.and_then(|w| {
+                        let gr = shown.graph.rows.get(i)?;
+                        let style = if rows::commit_stash_index(&c.refs).is_some() {
+                            NodeStyle::Stash
+                        } else if head_row == Some(i) {
+                            NodeStyle::Head
+                        } else if c.is_merge() {
+                            NodeStyle::Merge
+                        } else {
+                            NodeStyle::Commit
+                        };
+                        let mut rg = RowGraph::from_row(gr, style);
+                        if i == 0 && head_row == Some(0) && shown.map.working_copy {
+                            rg.wc_link = WcLink::Up;
+                        }
+                        Some((w, rg))
+                    });
+                    let lane_color = shown.graph.rows.get(i).map_or(0, |r| r.color);
+                    self.commit_row(
+                        row,
+                        c,
+                        graph,
+                        &colors,
+                        lane_color,
+                        is_selected(&c.oid),
+                        now,
+                        &pane,
+                        cx,
+                    )
+                }
+                None => div().into_any_element(),
+            };
+            out.push(el);
+        }
+        if need_more {
+            let this = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                this.update(cx, |this, cx| this.load_more(usize::MAX, cx))
+                    .ok();
+            });
+        }
+        out
+    }
+
+    fn row_base(
+        &self,
+        row: usize,
+        selected: bool,
+        cx: &Context<Self>,
+    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+        let theme = cx.theme();
+        let hover = theme.list_hover;
+        h_flex()
+            .id(("graph-row", row))
+            .h(px(ROW_H))
+            .w_full()
+            .flex_none()
+            .overflow_hidden()
+            .text_sm()
+            .when(selected, |d| d.bg(theme.list_active))
+            .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.right_click(row, cx);
+                }),
+            )
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                if ev.is_right_click() {
+                    return;
+                }
+                window.focus(&this.focus_handle, cx);
+                let m = ev.modifiers();
+                let mode = if m.shift {
+                    ClickMode::Range
+                } else if m.secondary(cx) {
+                    ClickMode::Toggle
+                } else {
+                    ClickMode::Replace
+                };
+                this.click_row(row, mode, cx);
+            }))
+    }
+
+    fn graph_cell(width: f32, rg: RowGraph, colors: &Colors) -> AnyElement {
+        let colors = colors.clone();
+        div()
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |bounds, (), window, cx| {
+                        paint::paint_row(bounds, &rg, &colors, window, cx)
+                    },
+                )
+                .size_full(),
+            )
+            .into_any_element()
+    }
+
+    fn working_copy_row(
+        &self,
+        row: usize,
+        model: &RepoModel,
+        graph: Option<(f32, RowGraph)>,
+        colors: &Colors,
+        selected: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let n = model.status.entries.len();
+        let mut text = format!("Uncommitted changes ({n})");
+        if model.op_state.is_some() {
+            let op = crate::repo_view::op_state_name(model.op_state.as_ref());
+            text = format!("{} in progress · {text}", capitalize(op));
+        }
+        self.row_base(row, selected, cx)
+            .when_some(graph, |d, (w, rg)| d.child(Self::graph_cell(w, rg, colors)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .pl_2()
+                    .truncate()
+                    .italic()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.foreground)
+                    .child(text),
+            )
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn commit_row(
+        &self,
+        row: usize,
+        c: &Commit,
+        graph: Option<(f32, RowGraph)>,
+        colors: &Colors,
+        lane_color: usize,
+        selected: bool,
+        now: i64,
+        pane: &WeakEntity<Self>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let pills = rows::group_pills(&c.refs, &self.view);
+        let bold = pills.iter().any(Pill::is_current_branch);
+        let stash = rows::commit_stash_index(&c.refs).is_some();
+        let time = c.committer.time;
+        let author_time = c.author.time;
+        let oid = c.oid.clone();
+        let menu_pane = pane.clone();
+        let menu_oid = oid.clone();
+
+        let pill_els: Vec<AnyElement> = pills
+            .into_iter()
+            .enumerate()
+            .map(|(k, p)| self.pill(k, p, &oid, colors.lane(lane_color), cx))
+            .collect();
+
+        self.row_base(row, selected, cx)
+            .when_some(graph, |d, (w, rg)| d.child(Self::graph_cell(w, rg, colors)))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .pl_2()
+                    .gap_1()
+                    .overflow_hidden()
+                    .children(pill_els)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .when(bold, |d| d.font_weight(FontWeight::BOLD))
+                            .when(stash, |d| d.italic().text_color(muted))
+                            .child(SharedString::from(c.subject.clone())),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(self.columns.author))
+                    .flex_none()
+                    .px_2()
+                    .truncate()
+                    .text_color(muted)
+                    .child(SharedString::from(c.author.name.clone())),
+            )
+            .child(
+                div()
+                    .id("date")
+                    .w(px(self.columns.date))
+                    .flex_none()
+                    .px_2()
+                    .truncate()
+                    .text_color(muted)
+                    .child(rows::relative_time(now, time))
+                    .tooltip(move |window, cx| {
+                        let mut text = format!("Committed {}", rows::absolute_time(time));
+                        if author_time != time {
+                            text.push_str(&format!(
+                                "\nAuthored {}",
+                                rows::absolute_time(author_time)
+                            ));
+                        }
+                        Tooltip::new(text).build(window, cx)
+                    }),
+            )
+            .child(
+                div()
+                    .w(px(self.columns.sha))
+                    .flex_none()
+                    .px_2()
+                    .truncate()
+                    .text_xs()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_color(muted)
+                    .child(SharedString::from(c.oid.short().to_string())),
+            )
+            .context_menu(move |menu, window, cx| {
+                Self::row_menu(&menu_pane, &menu_oid, menu, window, cx)
+            })
+            .into_any_element()
+    }
+
+    fn pill(
+        &self,
+        k: usize,
+        pill: Pill,
+        oid: &Oid,
+        lane: gpui_kit::Hsla,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let fg = theme.foreground;
+        let muted = theme.muted_foreground;
+        let (bg, border, dashed) = match &pill.kind {
+            PillKind::Branch { .. } | PillKind::DetachedHead => (lane.opacity(0.18), lane, false),
+            PillKind::Remote => (gpui_kit::transparent_black(), lane, true),
+            PillKind::Tag => (theme.muted, muted.opacity(0.6), false),
+            PillKind::Stash => (gpui_kit::transparent_black(), muted, true),
+        };
+        let bold = matches!(
+            pill.kind,
+            PillKind::DetachedHead | PillKind::Branch { is_head: true, .. }
+        );
+        let tooltip = pill.tooltip();
+        let suffix = pill.suffix();
+        let label = format!("{} {}", pill.glyph(), pill.name);
+        let repo = self.repo.clone();
+        let menu_pill = pill.clone();
+        let menu_oid = oid.clone();
+        let dbl_branch = match &pill.kind {
+            PillKind::Branch { is_head: false, .. } => Some(pill.name.clone()),
+            _ => None,
+        };
+        h_flex()
+            .id(("pill", k))
+            .flex_none()
+            .h(px(18.))
+            .px_1()
+            .gap_0p5()
+            .rounded(px(4.))
+            .border_1()
+            .border_color(border)
+            .when(dashed, |d| d.border_dashed())
+            .bg(bg)
+            .text_xs()
+            .text_color(fg)
+            .when(bold, |d| d.font_weight(FontWeight::BOLD))
+            .child(label)
+            .when_some(suffix, |d, s| d.child(div().text_color(muted).child(s)))
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .when_some(dbl_branch, |d, name| {
+                let repo = self.repo.clone();
+                d.on_click(move |ev: &ClickEvent, window, cx| {
+                    if ev.click_count() == 2 {
+                        let name = name.clone();
+                        repo.update(cx, |rv, cx| ops::checkout_branch(rv, name, window, cx));
+                    }
+                })
+            })
+            .context_menu(move |menu, _, cx| {
+                let state = ops::RepoState::read(repo.read(cx));
+                ops::pill_menu(&repo, menu_pill.clone(), menu_oid.clone(), state, menu)
+            })
+            .into_any_element()
+    }
+
+    fn header(&self, show_graph: bool, max_lanes: usize, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let cell = |label: &'static str| {
+            div()
+                .px_2()
+                .truncate()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(label)
+        };
+        let handle = |col: Col, cx: &Context<Self>| {
+            let start_w = self.columns.width(col, max_lanes);
+            div()
+                .id(match col {
+                    Col::Graph => "resize-graph",
+                    Col::Author => "resize-author",
+                    Col::Date => "resize-date",
+                    Col::Sha => "resize-sha",
+                })
+                .w(px(5.))
+                .h_full()
+                .flex_none()
+                .cursor_col_resize()
+                .hover(|s| s.bg(cx.theme().border))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        this.resizing = Some(Resize {
+                            col,
+                            start_x: f32::from(ev.position.x),
+                            start_w,
+                        });
+                        cx.stop_propagation();
+                    }),
+                )
+        };
+        h_flex()
+            .h(px(22.))
+            .w_full()
+            .flex_none()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.table_head)
+            .when(show_graph, |d| {
+                d.child(
+                    cell("Graph")
+                        .w(px(self.columns.width(Col::Graph, max_lanes) - 5.))
+                        .flex_none(),
+                )
+                .child(handle(Col::Graph, cx))
+            })
+            .child(cell("Description").flex_1().min_w_0())
+            .child(handle(Col::Author, cx))
+            .child(cell("Author").w(px(self.columns.author - 5.)).flex_none())
+            .child(handle(Col::Date, cx))
+            .child(cell("Date").w(px(self.columns.date - 5.)).flex_none())
+            .child(handle(Col::Sha, cx))
+            .child(cell("SHA").w(px(self.columns.sha - 5.)).flex_none())
+            .into_any_element()
+    }
+
+    fn toolbar(&self, matches: Option<usize>, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let toggle = |id: &'static str,
+                      label: &'static str,
+                      tip: &'static str,
+                      on: bool,
+                      set: fn(&mut ViewOptions, bool)| {
+            Button::new(id)
+                .label(if on {
+                    format!("✓ {label}")
+                } else {
+                    label.to_string()
+                })
+                .xsmall()
+                .ghost()
+                .selected(on)
+                .toggled(on)
+                .tooltip(tip)
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    let mut v = this.view;
+                    set(&mut v, !on);
+                    this.set_view(v, cx);
+                }))
+        };
+        let busy = self.own_loading && self.wants_own();
+        h_flex()
+            .w_full()
+            .flex_none()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(120.))
+                    .child(Input::new(&self.search).small().cleanable(true)),
+            )
+            .when(busy, |d| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("Loading…"),
+                )
+            })
+            .when_some(matches.filter(|_| !busy), |d, n| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("{n} match{}", if n == 1 { "" } else { "es" })),
+                )
+            })
+            .child(toggle(
+                "view-remotes",
+                "Remotes",
+                "Show remote branches",
+                self.view.show_remotes,
+                |v, on| v.show_remotes = on,
+            ))
+            .child(toggle(
+                "view-tags",
+                "Tags",
+                "Show tags",
+                self.view.show_tags,
+                |v, on| v.show_tags = on,
+            ))
+            .child(toggle(
+                "view-stashes",
+                "Stashes",
+                "Show stashes",
+                self.view.show_stashes,
+                |v, on| v.show_stashes = on,
+            ))
+            .child(toggle(
+                "view-current",
+                "Current Branch",
+                "Only history reachable from HEAD",
+                self.view.current_branch_only,
+                |v, on| v.current_branch_only = on,
+            ))
+            .into_any_element()
+    }
+}
+
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().chain(c).collect(),
+        None => String::new(),
+    }
+}
+
+impl Render for GraphPane {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rv = self.repo.read(cx);
+        let loaded = rv.model().refs.is_some();
+        let shown = self.shown(rv.model());
+        let count = shown.map.len();
+        let search = shown.search;
+        let max_lanes = shown.graph.max_lanes;
+        let matches = search.then_some(shown.commits.len());
+        let theme = cx.theme();
+        let empty_text: Option<SharedString> = if let Some(e) = &self.own_error {
+            Some(e.clone())
+        } else if count > 0 || !loaded || (self.wants_own() && self.own_loading) {
+            None
+        } else if search {
+            Some("No commits match the search.".into())
+        } else {
+            Some("No commits yet.".into())
+        };
+
+        v_flex()
+            .key_context("GraphPane")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .bg(theme.background)
+            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, false, cx)))
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, false, cx)))
+            .on_key_down(cx.listener(Self::on_key))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                let Some(r) = this.resizing else { return };
+                if ev.pressed_button != Some(MouseButton::Left) {
+                    this.resizing = None;
+                    return;
+                }
+                let dx = f32::from(ev.position.x) - r.start_x;
+                this.columns.resize(r.col, r.start_w, dx);
+                cx.notify();
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| this.resizing = None),
+            )
+            .child(self.toolbar(matches, cx))
+            .child(self.header(!search, max_lanes, cx))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .when_some(empty_text, |d, text| {
+                        d.p_4()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(text)
+                    })
+                    .when(count > 0, |d| {
+                        d.child(
+                            uniform_list(
+                                "graph-rows",
+                                count,
+                                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                                    this.render_rows(range, cx)
+                                }),
+                            )
+                            .size_full()
+                            .track_scroll(&self.scroll),
+                        )
+                    }),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_resizing_clamps_and_drags_the_right_way() {
+        let mut c = Columns::default();
+        assert_eq!(c.width(Col::Graph, 3), paint::graph_width(3));
+        assert_eq!(
+            c.width(Col::Graph, 100),
+            paint::graph_width(AUTO_GRAPH_LANES)
+        );
+        c.resize(Col::Graph, 50., 30.);
+        assert_eq!(c.width(Col::Graph, 3), 80.);
+        c.resize(Col::Graph, 50., -100.);
+        assert_eq!(c.graph, Some(24.));
+        // Handles left of the fixed columns: dragging right shrinks them.
+        c.resize(Col::Author, 140., 20.);
+        assert_eq!(c.author, 120.);
+        c.resize(Col::Sha, 72., 1000.);
+        assert_eq!(c.sha, 50.);
+        c.resize(Col::Date, 110., -1000.);
+        assert_eq!(c.date, 300.);
+    }
+
+    #[test]
+    fn fingerprint_follows_refs_not_status() {
+        let t = crate::testutil::TestRepo::new();
+        t.commit("one", &[("a", "1")]);
+        let m = RepoModel::open(t.path()).unwrap();
+        let f0 = fingerprint(&m);
+        t.write("a", "dirty");
+        let m2 = RepoModel::open(t.path()).unwrap();
+        assert_eq!(fingerprint(&m2), f0);
+        t.git(&["tag", "v1"]);
+        let m3 = RepoModel::open(t.path()).unwrap();
+        assert_ne!(fingerprint(&m3), f0);
+    }
+
+    #[test]
+    fn capitalizes_op_names() {
+        assert_eq!(capitalize("rebase"), "Rebase");
+        assert_eq!(capitalize(""), "");
+    }
+}
