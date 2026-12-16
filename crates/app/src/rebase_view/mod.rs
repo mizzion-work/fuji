@@ -23,7 +23,7 @@
 //!   `RepoView::run_git_op_outcome` (undoable). Completed: closes + toast.
 //!   Stopped (edit): closes; the status bar shows "Rebase paused at <sha> for
 //!   editing" with Continue / Abort. Conflicts: lists the files with a
-//!   Resolve button (selects the working copy) and Abort.
+//!   Resolve button (selects the working copy and opens the conflict tool) and Abort.
 //! * Pure logic: [`plan`] (model edits, validation, grouping, messages,
 //!   conversion to todo items) and [`load`] (git reads and the run), both
 //!   unit-tested; an end-to-end test drives the model then the rebase.
@@ -499,6 +499,7 @@ impl RebaseEditor {
         window.close_sheet(cx);
         self.repo
             .update(cx, |rv, cx| rv.select(Selection::WorkingCopy, cx));
+        crate::conflict_view::open(self.repo.clone(), None, window, cx);
     }
 
     fn abort(&mut self, window: &mut Window, cx: &mut Context<Self>) {
