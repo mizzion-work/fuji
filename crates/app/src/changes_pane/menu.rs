@@ -26,6 +26,8 @@ pub enum MenuCmd {
     },
     Ignore(String, IgnoreTarget),
     Open(String),
+    /// Open the file in fuji's own editor (Files pane).
+    OpenInEditor(String),
     Reveal(String),
     CopyPaths(Vec<String>),
     CopyFullPaths(Vec<String>),
@@ -208,6 +210,12 @@ pub fn menu_entries(section: Section, rows: &[Row], items: &[FileItem]) -> Vec<M
     out.push(MenuEntry::Separator);
     if let Some(f) = single_file {
         let exists = f.state != FileState::Deleted;
+        out.push(MenuEntry::Item {
+            label: "Open in Editor".into(),
+            enabled: exists,
+            danger: false,
+            cmd: MenuCmd::OpenInEditor(f.path.clone()),
+        });
         out.push(MenuEntry::Item {
             label: "Open in External Editor".into(),
             enabled: exists,

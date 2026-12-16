@@ -11,7 +11,7 @@ path = "src/main.rs"
 [dependencies]
 git-core.workspace = true
 forge.workspace = true
-gpui-kit.workspace = true
+gpui-kit = { workspace = true, features = ["syntect"] }
 # Only needed to forward `runtime_shaders`; gpui-kit re-exports the platform
 # crate as `gpui_kit::platform` but does not expose that feature.
 gpui_platform = { workspace = true, optional = true }

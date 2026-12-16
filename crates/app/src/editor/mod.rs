@@ -1,60 +1,152 @@
 //! CONTRACT: `FilesPane` is created once per repository tab by `RepoView::new`
-//! (`FilesPane::new(repo_view, window, cx)`) and rendered by `RepoView`.
-//! Extra key bindings go in [`key_bindings`] and palette entries in
-//! [`commands`]; `actions.rs` calls both. Define this module's own
-//! actions here with `gpui_kit::actions!`.
+//! (`FilesPane::new(repo_view, window, cx)`) and rendered by `RepoView` as
+//! the centre pane in Files mode. Extra key bindings go in [`key_bindings`]
+//! and palette entries in [`commands`]; `actions.rs` calls both.
 //!
-//! Placeholder until the M5 agent fills it in.
+//! File browser, editor and Markdown preview:
+//! * left: the working tree (`git ls-files -co --exclude-standard`), folders
+//!   collapsible, a filter box, a git status letter per file (colour + letter),
+//!   ↑/↓/←/→/Enter navigation; reloaded on `RepoEvent::ModelChanged`;
+//! * right: editor tabs (gpui-component's code `Editor`, syntect highlighting),
+//!   ⌘S save (atomic, keeps the mode), ⌘W close tab (asks when dirty), a
+//!   "Changed on disk" bar, image previews, notices for binary/huge files;
+//! * Markdown files: Edit | Preview | Split, live preview, relative links open
+//!   repository files, relative images render;
+//! * Quick Open (⌘P): fuzzy file finder ([`fuzzy`]).
+//!
+//! Public API for other panes: [`open_file`]. `RepoView` forwards this
+//! module's actions with [`register_repo_actions`] (palette commands are
+//! dispatched to the repository tab's focus, which sits above this pane).
+//!
+//! Pure, unit-tested logic lives in [`files`] (listing, tree, status marks),
+//! [`fuzzy`], [`document`] (load/save/disk changes) and [`markdown`].
 
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{
-    App, Context, Entity, FocusHandle, Focusable, IntoElement, KeyBinding, ParentElement as _,
-    Render, Styled as _, Window, div,
-};
+pub mod document;
+pub mod files;
+pub mod fuzzy;
+pub mod markdown;
+mod pane;
+mod quick_open;
 
-use crate::actions::CommandEntry;
-use crate::repo_view::RepoView;
+use std::path::PathBuf;
 
-pub struct FilesPane {
-    #[allow(dead_code)]
-    repo_view: Entity<RepoView>,
-    focus_handle: FocusHandle,
-}
+use gpui_kit::{App, Context, Div, Entity, InteractiveElement as _, KeyBinding, Window};
 
-impl FilesPane {
-    pub fn new(repo_view: Entity<RepoView>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self {
-            repo_view,
-            focus_handle: cx.focus_handle(),
-        }
-    }
-}
+use crate::actions::{CommandEntry, Confirm, SelectNext, SelectPrevious};
+use crate::repo_view::{CenterMode, RepoView};
 
-impl Focusable for FilesPane {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
+pub use pane::FilesPane;
 
-impl Render for FilesPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child("Files (coming in M5)")
-    }
-}
+gpui_kit::actions!(
+    editor,
+    [
+        QuickOpen,
+        SaveFile,
+        SaveAllFiles,
+        CloseEditorTab,
+        ToggleMarkdownPreview,
+        RevealInFinder,
+        ExpandTreeItem,
+        CollapseTreeItem,
+    ]
+);
+
+/// Key context of the file tree list.
+pub(crate) const TREE_CONTEXT: &str = "FileTree";
+/// Key context of the whole Files pane.
+pub(crate) const PANE_CONTEXT: &str = "FilesPane";
+/// Key context of the editor area (deeper than `Workspace`, so ⌘W closes
+/// the editor tab instead of the repository tab).
+pub(crate) const EDITOR_CONTEXT: &str = "FileEditor";
 
 /// Key bindings owned by this module.
 pub fn key_bindings() -> Vec<KeyBinding> {
-    Vec::new()
+    vec![
+        KeyBinding::new("cmd-p", QuickOpen, Some("RepoView")),
+        KeyBinding::new("cmd-s", SaveFile, Some(PANE_CONTEXT)),
+        KeyBinding::new("cmd-alt-s", SaveAllFiles, Some(PANE_CONTEXT)),
+        KeyBinding::new("cmd-w", CloseEditorTab, Some(EDITOR_CONTEXT)),
+        KeyBinding::new("cmd-shift-v", ToggleMarkdownPreview, Some(PANE_CONTEXT)),
+        KeyBinding::new("up", SelectPrevious, Some(TREE_CONTEXT)),
+        KeyBinding::new("down", SelectNext, Some(TREE_CONTEXT)),
+        KeyBinding::new("enter", Confirm, Some(TREE_CONTEXT)),
+        KeyBinding::new("right", ExpandTreeItem, Some(TREE_CONTEXT)),
+        KeyBinding::new("left", CollapseTreeItem, Some(TREE_CONTEXT)),
+    ]
 }
 
 /// Palette entries owned by this module.
 pub fn commands() -> Vec<CommandEntry> {
-    Vec::new()
+    fn e(name: &'static str, action: fn() -> Box<dyn gpui_kit::Action>) -> CommandEntry {
+        CommandEntry {
+            category: "File",
+            name,
+            action,
+        }
+    }
+    vec![
+        e("Quick Open…", || Box::new(QuickOpen)),
+        e("Save", || Box::new(SaveFile)),
+        e("Save All", || Box::new(SaveAllFiles)),
+        e("Close Editor Tab", || Box::new(CloseEditorTab)),
+        e("Toggle Markdown Preview", || {
+            Box::new(ToggleMarkdownPreview)
+        }),
+        e("Reveal in Finder", || Box::new(RevealInFinder)),
+    ]
+}
+
+/// Opens `path` (repo-relative) in the Files pane of `repo_view`: switches
+/// the centre pane to Files, opens or activates the file's tab and, when
+/// `line` (1-based) is given, moves the cursor there.
+pub fn open_file(
+    repo_view: &Entity<RepoView>,
+    path: PathBuf,
+    line: Option<u32>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let rel = path.to_string_lossy().replace('\\', "/");
+    let rel = rel
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_string();
+    let pane = repo_view.read(cx).files_pane().clone();
+    repo_view.update(cx, |rv, cx| rv.set_center_mode(CenterMode::Files, cx));
+    pane.update(cx, |p, cx| p.open(rel, line, window, cx));
+}
+
+/// Adds this module's action handlers to `RepoView`'s root element, so the
+/// palette and the menu reach them whatever is focused in the tab.
+pub fn register_repo_actions(el: Div, cx: &mut Context<RepoView>) -> Div {
+    fn files(rv: &RepoView) -> Entity<FilesPane> {
+        rv.files_pane().clone()
+    }
+    el.on_action(cx.listener(|rv, _: &QuickOpen, window, cx| {
+        let pane = files(rv);
+        pane.update(cx, |p, cx| p.quick_open(window, cx));
+    }))
+    .on_action(cx.listener(|rv, _: &SaveFile, window, cx| {
+        let pane = files(rv);
+        pane.update(cx, |p, cx| p.save_active(window, cx));
+    }))
+    .on_action(cx.listener(|rv, _: &SaveAllFiles, window, cx| {
+        let pane = files(rv);
+        pane.update(cx, |p, cx| p.save_all(window, cx));
+    }))
+    .on_action(cx.listener(|rv, _: &CloseEditorTab, window, cx| {
+        if rv.center_mode() == CenterMode::Files {
+            let pane = files(rv);
+            pane.update(cx, |p, cx| p.close_active(window, cx));
+        }
+    }))
+    .on_action(cx.listener(|rv, _: &ToggleMarkdownPreview, _, cx| {
+        let pane = files(rv);
+        rv.set_center_mode(CenterMode::Files, cx);
+        pane.update(cx, |p, cx| p.toggle_markdown(cx));
+    }))
+    .on_action(cx.listener(|rv, _: &RevealInFinder, window, cx| {
+        let pane = files(rv);
+        pane.update(cx, |p, cx| p.reveal_active(window, cx));
+    }))
 }
