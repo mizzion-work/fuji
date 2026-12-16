@@ -41,6 +41,7 @@ gpui_kit::actions!(
         ContinueOperation,
         SkipOperation,
         AbortOperation,
+        FileHistory,
         // Edit
         Undo,
         Redo,
@@ -172,6 +173,7 @@ pub fn all_commands() -> Vec<CommandEntry> {
         }),
         e("Repository", "Skip Commit", || Box::new(SkipOperation)),
         e("Repository", "Abort Operation", || Box::new(AbortOperation)),
+        e("Repository", "File History…", || Box::new(FileHistory)),
         e("Edit", "Undo", || Box::new(Undo)),
         e("Edit", "Redo", || Box::new(Redo)),
     ]

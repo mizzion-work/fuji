@@ -5,10 +5,12 @@
 
 mod actions;
 mod askpass;
+mod blame_view;
 mod changes_pane;
 mod commit_details;
 mod dialogs;
 mod diff_view;
+mod file_history;
 mod graph_pane;
 mod model;
 mod palette;
