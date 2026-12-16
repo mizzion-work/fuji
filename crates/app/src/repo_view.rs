@@ -888,6 +888,9 @@ impl Render for RepoView {
             .on_action(cx.listener(|_, _: &FileHistory, w, cx| {
                 crate::file_history::open_for_selection(cx.entity(), w, cx);
             }))
+            .on_action(cx.listener(|_, _: &ResolveConflicts, w, cx| {
+                crate::conflict_view::open(cx.entity(), None, w, cx);
+            }))
             .on_action(cx.listener(|_, _: &CommandPalette, w, cx| {
                 crate::palette::open(cx.entity(), w, cx);
             }))

@@ -42,6 +42,7 @@ gpui_kit::actions!(
         SkipOperation,
         AbortOperation,
         FileHistory,
+        ResolveConflicts,
         // Edit
         Undo,
         Redo,
@@ -126,6 +127,7 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Continue Operation", ContinueOperation),
             MenuItem::action("Skip Commit", SkipOperation),
             MenuItem::action("Abort Operation", AbortOperation),
+            MenuItem::action("Resolve Conflicts…", ResolveConflicts),
         ]),
     ]
 }
@@ -174,6 +176,9 @@ pub fn all_commands() -> Vec<CommandEntry> {
         e("Repository", "Skip Commit", || Box::new(SkipOperation)),
         e("Repository", "Abort Operation", || Box::new(AbortOperation)),
         e("Repository", "File History…", || Box::new(FileHistory)),
+        e("Repository", "Resolve Conflicts…", || {
+            Box::new(ResolveConflicts)
+        }),
         e("Edit", "Undo", || Box::new(Undo)),
         e("Edit", "Redo", || Box::new(Redo)),
     ]

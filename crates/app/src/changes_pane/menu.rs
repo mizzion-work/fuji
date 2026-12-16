@@ -18,7 +18,7 @@ pub enum MenuCmd {
     StageAll,
     UnstageAll,
     MarkResolved(Vec<String>),
-    /// Select the conflicted file (the conflict tool comes later).
+    /// Open the conflicted file in the conflict tool.
     Resolve(String),
     Discard {
         tracked: Vec<String>,
