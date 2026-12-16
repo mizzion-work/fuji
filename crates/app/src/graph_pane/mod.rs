@@ -21,6 +21,11 @@
 //!   `RepoView::run_git_op*`; never call git on the UI thread.
 //! * Colours: lanes via `theme::lane(ix, cx)`; never red-vs-green only.
 //! * Public API other code relies on: `new`, `reveal`. Keep both.
+//! * Drag and drop: local / remote branch pills are drag sources
+//!   (`branch_ops::drag::BranchDrag`); pills and commit rows are drop
+//!   targets. A drop opens the drag-action menu at the pointer.
+//! * Persistence: toolbar toggles and column widths are read from and
+//!   written to `state::ui_prefs` (`UiPrefs::graph`).
 //!
 //! # Structure
 //!
@@ -66,6 +71,7 @@ use gpui_kit::{
 };
 
 use crate::actions::{SelectNext, SelectPrevious};
+use crate::branch_ops::drag::{self, BranchDrag, DropMenu, DropTarget};
 use crate::model::RepoModel;
 use crate::repo_view::{RepoEvent, RepoView, Selection};
 use crate::theme;
@@ -136,6 +142,78 @@ impl Columns {
             Col::Sha => self.sha = (start - dx).clamp(50., 200.),
         }
     }
+}
+
+impl Columns {
+    fn from_prefs(p: &crate::state::GraphPrefs) -> Self {
+        Self {
+            graph: p.graph_width,
+            author: p.author_width,
+            date: p.date_width,
+            sha: p.sha_width,
+        }
+    }
+
+    fn store(&self, p: &mut crate::state::GraphPrefs) {
+        p.graph_width = self.graph;
+        p.author_width = self.author;
+        p.date_width = self.date;
+        p.sha_width = self.sha;
+    }
+}
+
+impl ViewOptions {
+    fn from_prefs(p: &crate::state::GraphPrefs) -> Self {
+        Self {
+            show_remotes: p.show_remotes,
+            show_tags: p.show_tags,
+            show_stashes: p.show_stashes,
+            current_branch_only: p.current_branch_only,
+        }
+    }
+
+    fn store(&self, p: &mut crate::state::GraphPrefs) {
+        p.show_remotes = self.show_remotes;
+        p.show_tags = self.show_tags;
+        p.show_stashes = self.show_stashes;
+        p.current_branch_only = self.current_branch_only;
+    }
+}
+
+/// The drop target of a commit row: the commit and the branches on it.
+fn commit_drop_target(c: &Commit) -> DropTarget {
+    let names = |kind: git_core::log::RefKind| {
+        c.refs
+            .iter()
+            .filter(|r| r.kind == kind)
+            .map(|r| r.name.clone())
+            .collect::<Vec<_>>()
+    };
+    DropTarget::Commit {
+        oid: c.oid.clone(),
+        branches: names(git_core::log::RefKind::LocalBranch),
+        remotes: names(git_core::log::RefKind::RemoteBranch),
+    }
+}
+
+/// What dragging a pill carries, and where dropping on it lands.
+fn pill_drag(pill: &Pill, oid: &Oid) -> Option<(BranchDrag, DropTarget)> {
+    let remote = match pill.kind {
+        PillKind::Branch { .. } => false,
+        PillKind::Remote => true,
+        _ => return None,
+    };
+    let tip = Some(oid.clone());
+    let drag = if remote {
+        BranchDrag::remote(pill.name.clone(), tip)
+    } else {
+        BranchDrag::local(pill.name.clone(), tip)
+    };
+    let target = DropTarget::Branch {
+        name: pill.name.clone(),
+        remote,
+    };
+    Some((drag, target))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -261,6 +339,8 @@ pub struct GraphPane {
     pending_reveal: Option<Oid>,
     columns: Columns,
     resizing: Option<Resize>,
+    /// The menu of a branch dropped on this pane.
+    drop_menu: Option<DropMenu>,
     _load_task: Option<Task<()>>,
     _debounce: Option<Task<()>>,
     _subs: Vec<Subscription>,
@@ -301,13 +381,14 @@ impl GraphPane {
                 },
             ),
         ];
+        let prefs = crate::state::ui_prefs(cx).graph;
         Self {
             repo,
             scroll: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             search,
             query: Query::default(),
-            view: ViewOptions::default(),
+            view: ViewOptions::from_prefs(&prefs),
             own: None,
             own_limit: PAGE,
             own_loading: false,
@@ -316,8 +397,9 @@ impl GraphPane {
             model_fingerprint: 0,
             anchor: None,
             pending_reveal: None,
-            columns: Columns::default(),
+            columns: Columns::from_prefs(&prefs),
             resizing: None,
+            drop_menu: None,
             _load_task: None,
             _debounce: None,
             _subs: subs,
@@ -500,6 +582,7 @@ impl GraphPane {
             return;
         }
         self.view = view;
+        crate::state::update_ui_prefs(cx, |p| view.store(&mut p.graph));
         self.own_limit = PAGE;
         self.reload_own(cx);
         // Keep the selection in view in the new list.
@@ -599,6 +682,24 @@ impl GraphPane {
             Some(MenuTargets::Many(ts)) => ops::multi_menu(&repo, ts, state, menu),
             None => menu,
         }
+    }
+
+    /// A branch was dropped on a pill or a commit row.
+    fn drop_branch(
+        &mut self,
+        drag: &BranchDrag,
+        target: DropTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        drag::drop_on(
+            self.repo.clone(),
+            drag.clone(),
+            target,
+            |this: &mut Self| &mut this.drop_menu,
+            window,
+            cx,
+        );
     }
 
     fn copy_selection(&self, cx: &mut Context<Self>) {
@@ -794,6 +895,14 @@ impl GraphPane {
             }))
     }
 
+    /// Ends a column resize and remembers the widths.
+    fn end_resize(&mut self, cx: &mut Context<Self>) {
+        if self.resizing.take().is_some() {
+            let columns = self.columns;
+            crate::state::update_ui_prefs(cx, |p| columns.store(&mut p.graph));
+        }
+    }
+
     fn graph_cell(width: f32, rg: RowGraph, colors: &Colors) -> AnyElement {
         let colors = colors.clone();
         div()
@@ -867,6 +976,8 @@ impl GraphPane {
         let oid = c.oid.clone();
         let menu_pane = pane.clone();
         let menu_oid = oid.clone();
+        let row_target = commit_drop_target(c);
+        let drop_bg = theme.drop_target;
 
         let pill_els: Vec<AnyElement> = pills
             .into_iter()
@@ -935,6 +1046,10 @@ impl GraphPane {
                     .text_color(muted)
                     .child(SharedString::from(c.oid.short().to_string())),
             )
+            .drag_over::<BranchDrag>(move |style, _, _, _| style.bg(drop_bg))
+            .on_drop(cx.listener(move |this, drag: &BranchDrag, window, cx| {
+                this.drop_branch(drag, row_target.clone(), window, cx)
+            }))
             .context_menu(move |menu, window, cx| {
                 Self::row_menu(&menu_pane, &menu_oid, menu, window, cx)
             })
@@ -972,6 +1087,13 @@ impl GraphPane {
             PillKind::Branch { is_head: false, .. } => Some(pill.name.clone()),
             _ => None,
         };
+        let dnd = pill_drag(&pill, oid);
+        // While a branch is dragged, outline every pill it could go to.
+        let candidate = match (&dnd, drag::active(cx)) {
+            (Some((_, target)), Some(active)) => drag::is_valid_target(&active, target),
+            _ => false,
+        };
+        let (drop_bg, ring) = (theme.drop_target, theme.ring);
         h_flex()
             .id(("pill", k))
             .flex_none()
@@ -989,6 +1111,16 @@ impl GraphPane {
             .child(label)
             .when_some(suffix, |d, s| d.child(div().text_color(muted).child(s)))
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .when(candidate, |d| d.border_color(ring).bg(drop_bg))
+            .when_some(dnd, |d, (value, target)| {
+                d.on_drag(value, drag::drag_chip)
+                    .drag_over::<BranchDrag>(move |style, _, _, _| {
+                        style.bg(drop_bg).border_color(ring).border_2()
+                    })
+                    .on_drop(cx.listener(move |this, drag: &BranchDrag, window, cx| {
+                        this.drop_branch(drag, target.clone(), window, cx)
+                    }))
+            })
             .when_some(dbl_branch, |d, name| {
                 let repo = self.repo.clone();
                 d.on_click(move |ev: &ClickEvent, window, cx| {
@@ -1192,7 +1324,7 @@ impl Render for GraphPane {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 let Some(r) = this.resizing else { return };
                 if ev.pressed_button != Some(MouseButton::Left) {
-                    this.resizing = None;
+                    this.end_resize(cx);
                     return;
                 }
                 let dx = f32::from(ev.position.x) - r.start_x;
@@ -1201,8 +1333,9 @@ impl Render for GraphPane {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseUpEvent, _, _| this.resizing = None),
+                cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_resize(cx)),
             )
+            .children(drag::render_drop_menu(&self.drop_menu))
             .child(self.toolbar(matches, cx))
             .child(self.header(!search, max_lanes, cx))
             .child(
@@ -1269,6 +1402,73 @@ mod tests {
         t.git(&["tag", "v1"]);
         let m3 = RepoModel::open(t.path()).unwrap();
         assert_ne!(fingerprint(&m3), f0);
+    }
+
+    #[test]
+    fn columns_and_toggles_round_trip_through_prefs() {
+        let mut p = crate::state::GraphPrefs::default();
+        assert_eq!(Columns::from_prefs(&p), Columns::default());
+        assert_eq!(ViewOptions::from_prefs(&p), ViewOptions::default());
+        let mut c = Columns::default();
+        c.resize(Col::Graph, 50., 30.);
+        c.resize(Col::Sha, 72., 10.);
+        c.store(&mut p);
+        assert_eq!(Columns::from_prefs(&p), c);
+        let v = ViewOptions {
+            show_tags: false,
+            current_branch_only: true,
+            ..ViewOptions::default()
+        };
+        v.store(&mut p);
+        assert_eq!(ViewOptions::from_prefs(&p), v);
+    }
+
+    #[test]
+    fn drag_and_drop_targets_of_pills_and_rows() {
+        let oid = Oid("a".repeat(40));
+        let branch = Pill {
+            kind: PillKind::Branch {
+                is_head: false,
+                remotes: vec![],
+            },
+            name: "feature".into(),
+        };
+        let (d, t) = pill_drag(&branch, &oid).unwrap();
+        assert_eq!(d, BranchDrag::local("feature", Some(oid.clone())));
+        assert_eq!(
+            t,
+            DropTarget::Branch {
+                name: "feature".into(),
+                remote: false
+            }
+        );
+        let remote = Pill {
+            kind: PillKind::Remote,
+            name: "origin/main".into(),
+        };
+        let (d, _) = pill_drag(&remote, &oid).unwrap();
+        assert!(d.remote);
+        let tag = Pill {
+            kind: PillKind::Tag,
+            name: "v1".into(),
+        };
+        assert!(pill_drag(&tag, &oid).is_none());
+
+        let t = crate::testutil::TestRepo::new();
+        t.commit("one", &[("a", "1")]);
+        t.git(&["branch", "feature"]);
+        let m = RepoModel::open(t.path()).unwrap();
+        match commit_drop_target(&m.commits[0]) {
+            DropTarget::Commit {
+                branches, remotes, ..
+            } => {
+                let mut branches = branches;
+                branches.sort();
+                assert_eq!(branches, vec!["feature".to_string(), "main".to_string()]);
+                assert!(remotes.is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

@@ -82,7 +82,71 @@ pub fn load_diff(
             }
             Ok(files)
         }
+        DiffSource::Range { from, to, path } => {
+            let paths: Vec<String> = path.iter().cloned().collect();
+            match from {
+                Some(f) => diff::diff_range(repo, f.as_str(), to.as_str(), &paths, opts),
+                None => diff_from_root(repo, to, &paths, opts),
+            }
+        }
     }
+}
+
+/// The well-known empty tree (SHA-1 repositories).
+pub const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+/// `to` against the empty tree: everything in `to` as added.
+///
+/// `diff_range` only takes commits, so a root commit uses `diff_commit`
+/// (which compares a root with the empty tree itself) and a longer range
+/// starting at a root runs `git diff <empty tree> <to>` here (no
+/// `max_bytes` handling on that path).
+fn diff_from_root(
+    repo: &Repo,
+    to: &Oid,
+    paths: &[String],
+    opts: &DiffOptions,
+) -> git_core::Result<Vec<FileDiff>> {
+    if repo.rev_parse(&format!("{}^1", to.as_str()))?.is_none() {
+        return diff::diff_commit(repo, to.as_str(), paths, opts);
+    }
+    let empty = if to.as_str().len() == 40 {
+        EMPTY_TREE.to_string()
+    } else {
+        repo.read()
+            .args(["hash-object", "-t", "tree", "--stdin"])
+            .stdin(Vec::new())
+            .run()?
+            .trim()
+            .to_string()
+    };
+    let mut g = repo.read().env("GIT_LITERAL_PATHSPECS", "1").args([
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--submodule=short",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+        "--full-index",
+        "--no-relative",
+    ]);
+    g = g.arg(format!("-U{}", opts.context.min(999_999_999)));
+    if opts.ignore_whitespace {
+        g = g.arg("--ignore-all-space");
+    }
+    g = g.arg(if opts.detect_renames {
+        "-M"
+    } else {
+        "--no-renames"
+    });
+    let raw = g
+        .arg(&empty)
+        .arg(to.as_str())
+        .arg("--")
+        .args(paths)
+        .run_bytes()?;
+    diff::parse_unified(&raw)
 }
 
 /// Old side and candidate new sides of `source`.
@@ -93,6 +157,9 @@ fn revs(repo: &Repo, source: &DiffSource) -> git_core::Result<(Option<Rev>, Vec<
         DiffSource::Commit { oid, .. } => {
             let parent = repo.rev_parse(&format!("{}^1", oid.as_str()))?;
             (parent.map(Rev::Commit), vec![Rev::Commit(oid.clone())])
+        }
+        DiffSource::Range { from, to, .. } => {
+            (from.clone().map(Rev::Commit), vec![Rev::Commit(to.clone())])
         }
         DiffSource::Stash { index, .. } => {
             let Some(stash) = repo.rev_parse(&format!("refs/stash@{{{index}}}"))? else {
@@ -183,6 +250,61 @@ mod tests {
             max_bytes: Some(DEFAULT_MAX_BYTES),
             ..DiffOptions::default()
         }
+    }
+
+    #[test]
+    fn loads_ranges_including_from_the_root() {
+        let t = TestRepo::new();
+        let c1 = Oid(t.commit("one", &[("a.txt", "1\n")]));
+        let c2 = Oid(t.commit("two", &[("a.txt", "1\n2\n"), ("b.txt", "b\n")]));
+        let c3 = Oid(t.commit("three", &[("a.txt", "1\n2\n3\n")]));
+        let path_of = |f: &FileDiff| f.path().to_string();
+
+        // c1..c3: changes of c2 and c3 combined.
+        let r = DiffSource::Range {
+            from: Some(c1.clone()),
+            to: c3.clone(),
+            path: None,
+        };
+        let files = load(&t.repo, &r, &opts()).unwrap().files;
+        let mut paths: Vec<String> = files.iter().map(path_of).collect();
+        paths.sort();
+        assert_eq!(paths, vec!["a.txt", "b.txt"]);
+        let a = files.iter().find(|f| f.path() == "a.txt").unwrap();
+        assert_eq!(a.change, diff::ChangeKind::Modified);
+
+        // One file of the range.
+        let one = DiffSource::Range {
+            from: Some(c1.clone()),
+            to: c3.clone(),
+            path: Some("b.txt".into()),
+        };
+        let files = load(&t.repo, &one, &opts()).unwrap().files;
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].change, diff::ChangeKind::Added);
+
+        // From the root (empty tree) to c2: everything added.
+        let root = DiffSource::Range {
+            from: None,
+            to: c2.clone(),
+            path: None,
+        };
+        let files = load(&t.repo, &root, &opts()).unwrap().files;
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().all(|f| f.change == diff::ChangeKind::Added));
+        let a = files.iter().find(|f| f.path() == "a.txt").unwrap();
+        let added: usize = a.hunks.iter().map(|h| h.lines.len()).sum();
+        assert_eq!(added, 2);
+
+        // A root-only range is the root commit's own diff.
+        let only_root = DiffSource::Range {
+            from: None,
+            to: c1.clone(),
+            path: None,
+        };
+        let files = load(&t.repo, &only_root, &opts()).unwrap().files;
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].change, diff::ChangeKind::Added);
     }
 
     #[test]

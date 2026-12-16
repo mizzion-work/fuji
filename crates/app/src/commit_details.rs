@@ -1107,6 +1107,7 @@ impl CommitDetails {
                 path: Some(path.clone()),
             }),
             (_, DetailKind::Commit { oid, file }) => Some(DiffSource::Commit { oid, path: file }),
+            (_, DetailKind::MultipleCommits(_)) if self.key == load_key(sel) => self.range_source(),
             _ => None,
         };
         self.diff.update(cx, |d, cx| d.set_source(source, cx));
@@ -1203,6 +1204,7 @@ impl CommitDetails {
                     files: Vec::new(),
                     files_loading: range.is_some(),
                 });
+                self.sync_range_diff(cx);
                 self.rebuild_rows();
                 if let Some((base, Some(newest))) = range {
                     let k = key.clone();
@@ -1283,6 +1285,28 @@ impl CommitDetails {
         cx.notify();
     }
 
+    /// Several contiguous commits: their combined diff (`base..newest`),
+    /// of the selected file or of every file.
+    fn range_source(&self) -> Option<DiffSource> {
+        let LoadState::Loaded(Content::Multi { summary, files, .. }) = &self.state else {
+            return None;
+        };
+        let to = summary.newest.clone().filter(|_| summary.contiguous)?;
+        Some(DiffSource::Range {
+            from: summary.base.clone(),
+            to,
+            path: self
+                .multi_file
+                .and_then(|i| files.get(i))
+                .map(|f| f.path.clone()),
+        })
+    }
+
+    fn sync_range_diff(&mut self, cx: &mut Context<Self>) {
+        let source = self.range_source();
+        self.diff.update(cx, |d, cx| d.set_source(source, cx));
+    }
+
     /// File index of the selected file, if any.
     fn selected_file(&self, cx: &App) -> Option<usize> {
         if let LoadState::Loaded(Content::Multi { .. }) = &self.state {
@@ -1296,6 +1320,7 @@ impl CommitDetails {
     fn select_file(&mut self, ix: usize, cx: &mut Context<Self>) {
         if let LoadState::Loaded(Content::Multi { .. }) = &self.state {
             self.multi_file = Some(ix);
+            self.sync_range_diff(cx);
             cx.notify();
             return;
         }
@@ -2071,7 +2096,11 @@ impl Render for CommitDetails {
         let header = self.render_header(cx);
         let files = self.render_files(cx);
         let theme = cx.theme();
-        let is_multi = matches!(self.state, LoadState::Loaded(Content::Multi { .. }));
+        // Contiguous commits show their combined diff; others can't.
+        let is_multi = matches!(
+            &self.state,
+            LoadState::Loaded(Content::Multi { summary, .. }) if !summary.contiguous
+        );
         let bottom: AnyElement = if is_multi {
             div()
                 .size_full()
@@ -2081,7 +2110,7 @@ impl Render for CommitDetails {
                 .p_3()
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child("Select a single commit to see its diff.")
+                .child("Select one commit, or several adjacent ones, to see a diff.")
                 .into_any_element()
         } else {
             self.diff.clone().into_any_element()

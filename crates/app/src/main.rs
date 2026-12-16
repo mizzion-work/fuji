@@ -6,6 +6,7 @@
 mod actions;
 mod askpass;
 mod blame_view;
+mod branch_ops;
 mod changes_pane;
 mod commit_details;
 mod dialogs;
