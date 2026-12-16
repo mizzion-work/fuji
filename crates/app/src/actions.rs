@@ -21,6 +21,10 @@ gpui_kit::actions!(
         CommandPalette,
         ToggleSidebar,
         ToggleAppearance,
+        ShowGraph,
+        ShowFiles,
+        ShowPullRequests,
+        ToggleTerminal,
         NextTab,
         PreviousTab,
         ActivateTab1,
@@ -86,7 +90,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("enter", Confirm, Some("Sidebar")),
         KeyBinding::new("up", SelectPrevious, Some("GraphPane")),
         KeyBinding::new("down", SelectNext, Some("GraphPane")),
+        KeyBinding::new("cmd-alt-1", ShowGraph, Some("RepoView")),
+        KeyBinding::new("cmd-alt-2", ShowFiles, Some("RepoView")),
+        KeyBinding::new("cmd-alt-3", ShowPullRequests, Some("RepoView")),
+        KeyBinding::new("ctrl-`", ToggleTerminal, Some("RepoView")),
     ]);
+    cx.bind_keys(crate::terminal::key_bindings());
+    cx.bind_keys(crate::editor::key_bindings());
+    cx.bind_keys(crate::pr::key_bindings());
 }
 
 /// The native menu bar. The first menu is the macOS application menu.
@@ -113,6 +124,11 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Command Palette…", CommandPalette),
             MenuItem::action("Toggle Sidebar", ToggleSidebar),
             MenuItem::action("Toggle Appearance", ToggleAppearance),
+            MenuItem::separator(),
+            MenuItem::action("Commit Graph", ShowGraph),
+            MenuItem::action("Files", ShowFiles),
+            MenuItem::action("Pull Requests", ShowPullRequests),
+            MenuItem::action("Toggle Terminal", ToggleTerminal),
             MenuItem::separator(),
             MenuItem::action("Next Tab", NextTab),
             MenuItem::action("Previous Tab", PreviousTab),
@@ -158,7 +174,7 @@ pub fn all_commands() -> Vec<CommandEntry> {
             action,
         }
     }
-    vec![
+    let mut list = vec![
         e("File", "Open Repository…", || Box::new(OpenRepository)),
         e("File", "Close Tab", || Box::new(CloseTab)),
         e("File", "Quit", || Box::new(Quit)),
@@ -178,13 +194,23 @@ pub fn all_commands() -> Vec<CommandEntry> {
         e("Repository", "Skip Commit", || Box::new(SkipOperation)),
         e("Repository", "Abort Operation", || Box::new(AbortOperation)),
         e("Repository", "File History…", || Box::new(FileHistory)),
-        e("Repository", "Interactive Rebase…", || Box::new(InteractiveRebase)),
+        e("Repository", "Interactive Rebase…", || {
+            Box::new(InteractiveRebase)
+        }),
         e("Repository", "Resolve Conflicts…", || {
             Box::new(ResolveConflicts)
         }),
         e("Edit", "Undo", || Box::new(Undo)),
         e("Edit", "Redo", || Box::new(Redo)),
-    ]
+        e("View", "Show Commit Graph", || Box::new(ShowGraph)),
+        e("View", "Show Files", || Box::new(ShowFiles)),
+        e("View", "Show Pull Requests", || Box::new(ShowPullRequests)),
+        e("View", "Toggle Terminal", || Box::new(ToggleTerminal)),
+    ];
+    list.extend(crate::terminal::commands());
+    list.extend(crate::editor::commands());
+    list.extend(crate::pr::commands());
+    list
 }
 
 #[cfg(test)]

@@ -318,12 +318,7 @@ impl RebaseEditor {
         cx.notify();
     }
 
-    fn edit_combined_message(
-        &mut self,
-        group: &SquashGroup,
-        custom: bool,
-        cx: &mut Context<Self>,
-    ) {
+    fn edit_combined_message(&mut self, group: &SquashGroup, custom: bool, cx: &mut Context<Self>) {
         let head_oid = self.plan.rows()[group.head].commit.oid.clone();
         self.squash_inputs.remove(&head_oid);
         let msg = custom.then(|| self.plan.default_combined_message(group));
@@ -462,8 +457,10 @@ impl RebaseEditor {
         self._task = cx.spawn_in(window, async move |this, cx| {
             let outcome = task.await;
             let note = *note.lock();
-            this.update_in(cx, |this, window, cx| this.finished(outcome, note, window, cx))
-                .ok();
+            this.update_in(cx, |this, window, cx| {
+                this.finished(outcome, note, window, cx)
+            })
+            .ok();
         });
     }
 
@@ -661,9 +658,7 @@ impl RebaseEditor {
             .drag_over::<DraggedRow>(|s, _, _, cx| {
                 s.border_t_2().border_color(cx.theme().drag_border)
             })
-            .on_drop(cx.listener(move |this, d: &DraggedRow, _, cx| {
-                this.drop_row(d.row, row, cx)
-            }))
+            .on_drop(cx.listener(move |this, d: &DraggedRow, _, cx| this.drop_row(d.row, row, cx)))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
                 this.select_row(row, cx);
@@ -709,9 +704,9 @@ impl RebaseEditor {
             } else {
                 "Edit combined message"
             })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.edit_combined_message(&g, !custom, cx)
-            }));
+            .on_click(
+                cx.listener(move |this, _, _, cx| this.edit_combined_message(&g, !custom, cx)),
+            );
         let mut block = v_flex()
             .pl(px(40.))
             .pr_2()
@@ -898,14 +893,7 @@ impl RebaseEditor {
                     "{pushed} of these commits were pushed{to}. Rewriting them means you'll need to force-push."
                 )
             };
-            out.push(
-                Self::banner(
-                    text,
-                    theme::modified(cx),
-                    cx,
-                )
-                .into_any_element(),
-            );
+            out.push(Self::banner(text, theme::modified(cx), cx).into_any_element());
         }
         if range.dirty {
             let checked = self.stash_first;
@@ -970,7 +958,11 @@ impl RebaseEditor {
                 ButtonGroup::new("rebase-order")
                     .xsmall()
                     .outline()
-                    .child(Button::new("oldest").label("Oldest first").selected(!newest))
+                    .child(
+                        Button::new("oldest")
+                            .label("Oldest first")
+                            .selected(!newest),
+                    )
                     .child(Button::new("newest").label("Newest first").selected(newest))
                     .on_click(cx.listener(|this, ixs: &Vec<usize>, _, cx| {
                         this.newest_first = ixs.first() == Some(&1);
@@ -1003,12 +995,9 @@ impl RebaseEditor {
                     .flex_1()
                     .min_w_0()
                     .child(div().text_sm().child(self.plan.summary()))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("p r e s f d set the action · ⌥↑ ⌥↓ or drag ⠿ to reorder · ⌘↩ start"),
-                    ),
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(
+                        "p r e s f d set the action · ⌥↑ ⌥↓ or drag ⠿ to reorder · ⌘↩ start",
+                    )),
             )
             .child(
                 Button::new("rebase-cancel")
@@ -1019,7 +1008,11 @@ impl RebaseEditor {
             .child(
                 Button::new("rebase-start")
                     .primary()
-                    .label(if running { "Rebasing…" } else { "Start Rebase" })
+                    .label(if running {
+                        "Rebasing…"
+                    } else {
+                        "Start Rebase"
+                    })
                     .loading(running)
                     .disabled(!can)
                     .on_click(cx.listener(|this, _, window, cx| this.start(window, cx))),

@@ -197,7 +197,12 @@ pub fn default_base(repo: &Repo) -> Result<(Oid, String)> {
     }
     let origin_head = repo
         .read()
-        .args(["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
+        .args([
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ])
         .output()?;
     let origin_head = origin_head
         .success()
@@ -258,8 +263,14 @@ pub fn execute(
     stash_first: bool,
 ) -> Result<(OpOutcome, StashNote)> {
     let stashed = if stash_first {
-        git_core::stash::save(repo, Some("fuji: before interactive rebase"), false, false, &[])?
-            .is_some()
+        git_core::stash::save(
+            repo,
+            Some("fuji: before interactive rebase"),
+            false,
+            false,
+            &[],
+        )?
+        .is_some()
     } else {
         false
     };
@@ -278,7 +289,9 @@ pub fn execute(
     match outcome {
         OpOutcome::Completed => match git_core::stash::pop(repo, 0)? {
             OpOutcome::Completed => Ok((OpOutcome::Completed, StashNote::Restored)),
-            OpOutcome::Conflicts(paths) => Ok((OpOutcome::Conflicts(paths), StashNote::PopConflicts)),
+            OpOutcome::Conflicts(paths) => {
+                Ok((OpOutcome::Conflicts(paths), StashNote::PopConflicts))
+            }
             other => Ok((other, StashNote::Kept)),
         },
         other => Ok((other, StashNote::Kept)),

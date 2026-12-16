@@ -289,8 +289,7 @@ impl RebasePlan {
                 out.push(Problem::NoTarget { row: i });
             }
             let r = &self.rows[i];
-            if r.action == TodoAction::Reword
-                && r.reword.as_deref().unwrap_or("").trim().is_empty()
+            if r.action == TodoAction::Reword && r.reword.as_deref().unwrap_or("").trim().is_empty()
             {
                 out.push(Problem::EmptyReword { row: i });
             }
@@ -309,7 +308,10 @@ impl RebasePlan {
 
     /// Same order, every row picked: running would change nothing.
     pub fn is_unchanged(&self) -> bool {
-        self.rows.iter().map(|r| &r.commit.oid).eq(self.original.iter())
+        self.rows
+            .iter()
+            .map(|r| &r.commit.oid)
+            .eq(self.original.iter())
             && self.rows.iter().all(|r| {
                 r.action == TodoAction::Pick
                     || (r.action == TodoAction::Reword
@@ -364,10 +366,7 @@ impl RebasePlan {
     /// "3 commits · 1 reworded · 2 squashed · 1 dropped · reordered".
     pub fn summary(&self) -> String {
         let n = self.rows.len();
-        let mut parts = vec![format!(
-            "{n} commit{}",
-            if n == 1 { "" } else { "s" }
-        )];
+        let mut parts = vec![format!("{n} commit{}", if n == 1 { "" } else { "s" })];
         let count = |a: TodoAction| self.rows.iter().filter(|r| r.action == a).count();
         for (a, word) in [
             (TodoAction::Reword, "reworded"),
@@ -381,7 +380,12 @@ impl RebasePlan {
                 parts.push(format!("{c} {word}"));
             }
         }
-        if !self.rows.iter().map(|r| &r.commit.oid).eq(self.original.iter()) {
+        if !self
+            .rows
+            .iter()
+            .map(|r| &r.commit.oid)
+            .eq(self.original.iter())
+        {
             parts.push("reordered".into());
         }
         parts.join(" · ")
@@ -669,7 +673,11 @@ mod tests {
         assert_eq!(display_to_row(0, 4, true), 3);
         assert_eq!(row_to_display(3, 4, true), 0);
         assert_eq!(visual_delta(-1, false), -1);
-        assert_eq!(visual_delta(-1, true), 1, "up on screen = later in newest-first");
+        assert_eq!(
+            visual_delta(-1, true),
+            1,
+            "up on screen = later in newest-first"
+        );
     }
 
     #[test]

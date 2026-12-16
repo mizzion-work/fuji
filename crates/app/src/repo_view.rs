@@ -17,12 +17,14 @@ use git_core::remote::{FetchOptions, NetOptions, Progress, PullMode, PushOptions
 use git_core::{Oid, Repo};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
-    ActiveTheme as _, ResizableState, WindowExt as _, h_resizable, resizable_panel, v_flex,
+    ActiveTheme as _, ResizableState, WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex,
+    v_resizable,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Task, Window, div, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
 };
 
 use crate::actions::*;
@@ -33,6 +35,7 @@ use crate::graph_pane::GraphPane;
 use crate::model::{self, DetailKind, RepoModel};
 use crate::sidebar::Sidebar;
 use crate::watcher::{self, RepoWatcher, WatchRoots};
+use crate::{editor::FilesPane, pr::PullRequestsPane, terminal::TerminalPanel};
 
 pub use crate::model::{FileOrigin, RefreshScope, Selection};
 
@@ -51,6 +54,30 @@ pub enum RepoEvent {
     LayoutChanged,
     /// A git operation started or finished (status bar, disabled buttons).
     OperationsChanged,
+}
+
+/// What the centre pane shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CenterMode {
+    #[default]
+    Graph,
+    Files,
+    PullRequests,
+}
+
+impl CenterMode {
+    pub const ALL: [CenterMode; 3] = [
+        CenterMode::Graph,
+        CenterMode::Files,
+        CenterMode::PullRequests,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            CenterMode::Graph => "Graph",
+            CenterMode::Files => "Files",
+            CenterMode::PullRequests => "Pull Requests",
+        }
+    }
 }
 
 /// Describes a write operation for [`RepoView::run_git_op`].
@@ -150,6 +177,11 @@ pub struct RepoView {
     graph: Entity<GraphPane>,
     changes: Entity<ChangesPane>,
     details: Entity<CommitDetails>,
+    files: Entity<FilesPane>,
+    prs: Entity<PullRequestsPane>,
+    terminal: Entity<TerminalPanel>,
+    center: CenterMode,
+    terminal_visible: bool,
     running: Vec<RunningOp>,
     next_op_id: u64,
     loading: bool,
@@ -182,6 +214,9 @@ impl RepoView {
         let graph = cx.new(|cx| GraphPane::new(this.clone(), window, cx));
         let changes = cx.new(|cx| ChangesPane::new(this.clone(), window, cx));
         let details = cx.new(|cx| CommitDetails::new(this.clone(), window, cx));
+        let files = cx.new(|cx| FilesPane::new(this.clone(), window, cx));
+        let prs = cx.new(|cx| PullRequestsPane::new(this.clone(), window, cx));
+        let terminal = cx.new(|cx| TerminalPanel::new(this.clone(), window, cx));
 
         // File watching, debounced.
         let (tx, mut rx) = mpsc::unbounded::<RefreshScope>();
@@ -213,6 +248,11 @@ impl RepoView {
             graph,
             changes,
             details,
+            files,
+            prs,
+            terminal,
+            center: CenterMode::Graph,
+            terminal_visible: false,
             running: Vec::new(),
             next_op_id: 1,
             loading: false,
@@ -227,6 +267,50 @@ impl RepoView {
     }
 
     // ----------------------------------------------------------- accessors
+
+    /// What the centre pane shows.
+    #[allow(dead_code)] // shared API for the M5 panes
+    pub fn center_mode(&self) -> CenterMode {
+        self.center
+    }
+
+    /// Switches the centre pane (Graph / Files / Pull Requests).
+    pub fn set_center_mode(&mut self, mode: CenterMode, cx: &mut Context<Self>) {
+        if self.center != mode {
+            self.center = mode;
+            cx.emit(RepoEvent::LayoutChanged);
+            cx.notify();
+        }
+    }
+
+    /// Whether the bottom terminal panel is shown.
+    #[allow(dead_code)] // shared API for the M5 panes
+    pub fn terminal_visible(&self) -> bool {
+        self.terminal_visible
+    }
+
+    /// Shows or hides the bottom terminal panel.
+    pub fn set_terminal_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.terminal_visible != visible {
+            self.terminal_visible = visible;
+            cx.notify();
+        }
+    }
+
+    #[allow(dead_code)] // shared API for the M5 panes
+    pub fn files_pane(&self) -> &Entity<FilesPane> {
+        &self.files
+    }
+
+    #[allow(dead_code)] // shared API for the M5 panes
+    pub fn pull_requests_pane(&self) -> &Entity<PullRequestsPane> {
+        &self.prs
+    }
+
+    #[allow(dead_code)] // shared API for the M5 panes
+    pub fn terminal_panel(&self) -> &Entity<TerminalPanel> {
+        &self.terminal
+    }
 
     /// The repository model (read-only; reload via `refresh`).
     pub fn model(&self) -> &RepoModel {
@@ -752,6 +836,49 @@ impl RepoView {
     }
 }
 
+impl RepoView {
+    /// The centre pane: a small mode switcher above the graph, the file
+    /// browser/editor or the pull requests.
+    fn render_center(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let current = self.center;
+        let switcher = h_flex()
+            .flex_none()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .children(CenterMode::ALL.into_iter().map(|mode| {
+                let selected = mode == current;
+                div()
+                    .id(mode.label())
+                    .px_2()
+                    .py_0p5()
+                    .rounded_sm()
+                    .text_xs()
+                    .cursor_pointer()
+                    .when(selected, |d| {
+                        d.bg(cx.theme().secondary)
+                            .text_color(cx.theme().foreground)
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    })
+                    .when(!selected, |d| d.text_color(cx.theme().muted_foreground))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_center_mode(mode, cx)))
+                    .child(mode.label())
+            }));
+        let content = match current {
+            CenterMode::Graph => self.graph.clone().into_any_element(),
+            CenterMode::Files => self.files.clone().into_any_element(),
+            CenterMode::PullRequests => self.prs.clone().into_any_element(),
+        };
+        v_flex()
+            .size_full()
+            .child(switcher)
+            .child(div().flex_1().min_h_0().child(content))
+            .into_any_element()
+    }
+}
+
 fn placeholder(text: impl Into<SharedString>, cx: &App) -> gpui_kit::AnyElement {
     div()
         .size_full()
@@ -858,7 +985,7 @@ impl Render for RepoView {
             .child(
                 resizable_panel()
                     .size_range(px(240.)..gpui_kit::Pixels::MAX)
-                    .child(self.graph.clone()),
+                    .child(self.render_center(cx)),
             )
             .child(
                 resizable_panel()
@@ -867,6 +994,20 @@ impl Render for RepoView {
                     .fixed()
                     .child(detail),
             );
+
+        let body = if self.terminal_visible {
+            v_resizable("repo-terminal")
+                .child(resizable_panel().child(panes))
+                .child(
+                    resizable_panel()
+                        .size(px(260.))
+                        .size_range(px(120.)..px(2000.))
+                        .child(self.terminal.clone()),
+                )
+                .into_any_element()
+        } else {
+            panes.into_any_element()
+        };
 
         v_flex()
             .key_context("RepoView")
@@ -894,10 +1035,27 @@ impl Render for RepoView {
             .on_action(cx.listener(|_, _: &ResolveConflicts, w, cx| {
                 crate::conflict_view::open(cx.entity(), None, w, cx);
             }))
+            .on_action(
+                cx.listener(|this, _: &ShowGraph, _, cx| {
+                    this.set_center_mode(CenterMode::Graph, cx)
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &ShowFiles, _, cx| {
+                    this.set_center_mode(CenterMode::Files, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ShowPullRequests, _, cx| {
+                this.set_center_mode(CenterMode::PullRequests, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTerminal, _, cx| {
+                let v = !this.terminal_visible;
+                this.set_terminal_visible(v, cx)
+            }))
             .on_action(cx.listener(|_, _: &CommandPalette, w, cx| {
                 crate::palette::open(cx.entity(), w, cx);
             }))
-            .child(div().flex_1().min_h_0().child(panes))
+            .child(div().flex_1().min_h_0().child(body))
             .child(crate::status_bar::render(self, window, cx))
     }
 }

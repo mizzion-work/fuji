@@ -114,12 +114,9 @@ pub fn render(
             h_flex()
                 .gap_1()
                 .child(
-                    div()
-                        .text_color(theme::conflict(cx))
-                        .child(
-                            paused_text(state, conflicts)
-                                .unwrap_or_else(|| op_state_text(state)),
-                        ),
+                    div().text_color(theme::conflict(cx)).child(
+                        paused_text(state, conflicts).unwrap_or_else(|| op_state_text(state)),
+                    ),
                 )
                 .when(conflicts > 0, |el| {
                     el.child(
@@ -262,6 +259,10 @@ mod tests {
             paused_text(&paused, 0).as_deref(),
             Some("Rebase paused at abcdef0 for editing")
         );
-        assert_eq!(paused_text(&paused, 1), None, "conflicts are not an edit stop");
+        assert_eq!(
+            paused_text(&paused, 1),
+            None,
+            "conflicts are not an edit stop"
+        );
     }
 }

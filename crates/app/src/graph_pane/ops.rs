@@ -208,9 +208,11 @@ pub fn commit_menu(
         );
     }
     let oid = target.oid.clone();
-    m.item_enabled("Interactive Rebase from Here…", !busy && !is_head, move |_, w, cx| {
-        crate::rebase_view::open(cx.entity(), oid.clone(), w, cx)
-    });
+    m.item_enabled(
+        "Interactive Rebase from Here…",
+        !busy && !is_head,
+        move |_, w, cx| crate::rebase_view::open(cx.entity(), oid.clone(), w, cx),
+    );
     {
         let repo = repo.clone();
         let oid = target.oid.clone();

@@ -1828,6 +1828,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "dirs 6.0.0",
+ "forge",
  "futures",
  "git-core",
  "gpui-kit",
