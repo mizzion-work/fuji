@@ -268,8 +268,8 @@ pub fn build_rows(model: &RepoModel, filter: &str, collapsed: &HashSet<String>) 
         .map(|br| br.name.as_str())
         .filter(|n| filter.matches(n))
         .collect();
-    if !names.is_empty() || filter.is_empty() {
-        if b.section(Section::Branches, names.len()) {
+    if (!names.is_empty() || filter.is_empty())
+        && b.section(Section::Branches, names.len()) {
             let tree = branch_folders(&names);
             b.folders(&tree, "branches", 1, &mut |full, depth| {
                 let br = branches[full];
@@ -293,7 +293,6 @@ pub fn build_rows(model: &RepoModel, filter: &str, collapsed: &HashSet<String>) 
                 }
             });
         }
-    }
 
     // Remotes
     let remotes: Vec<_> = refs

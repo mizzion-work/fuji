@@ -22,8 +22,8 @@ use gpui_kit::{
     FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hsla,
     InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement as _, Pixels, Point, Render,
-    ScrollEvent, ShapedLine, SharedString, StrikethroughStyle, Style, Styled as _, Task,
-    TextAlign, TextRun, UnderlineStyle, Window, div, fill, outline, point, px, relative, size,
+    ScrollEvent, ShapedLine, SharedString, StrikethroughStyle, Style, Styled as _, Task, TextAlign,
+    TextRun, UnderlineStyle, Window, div, fill, outline, point, px, relative, size,
 };
 
 use super::cells::{Frame, Palette, mix};
@@ -145,12 +145,7 @@ impl TerminalView {
     /// Status for the tab label.
     pub fn status(&self) -> TabStatus {
         let s = &self.session;
-        TabStatus::compute(
-            Instant::now(),
-            s.last_output(),
-            s.bell(),
-            s.exit().as_ref(),
-        )
+        TabStatus::compute(Instant::now(), s.last_output(), s.bell(), s.exit().as_ref())
     }
 
     /// Forgets the bell (the user looked at the tab).
@@ -340,9 +335,7 @@ impl Render for TerminalView {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll))
-            .child(TerminalElement {
-                view: cx.entity(),
-            })
+            .child(TerminalElement { view: cx.entity() })
             .when_some(exit, |d, exit| {
                 let text = if exit.success() {
                     "Process finished. ⌘W closes this tab.".to_string()
@@ -454,7 +447,10 @@ impl Element for TerminalElement {
                 let x = origin.x + px(run.col as f32 * cell_w);
                 if let Some(bg) = run.style.bg {
                     rects.push(fill(
-                        Bounds::new(point(x, y), size(px(run.cells as f32 * cell_w), line_height)),
+                        Bounds::new(
+                            point(x, y),
+                            size(px(run.cells as f32 * cell_w), line_height),
+                        ),
                         to_hsla(bg),
                     ));
                 }
@@ -500,7 +496,9 @@ impl Element for TerminalElement {
             let w = px(c.cells as f32 * cell_w);
             let color = to_hsla(c.color);
             match c.shape {
-                CursorShape::Beam => fill(Bounds::new(point(x, y), size(px(2.0), line_height)), color),
+                CursorShape::Beam => {
+                    fill(Bounds::new(point(x, y), size(px(2.0), line_height)), color)
+                }
                 CursorShape::Underline => fill(
                     Bounds::new(point(x, y + line_height - px(2.0)), size(w, px(2.0))),
                     color,
@@ -546,14 +544,7 @@ impl Element for TerminalElement {
             window.paint_quad(rect);
         }
         for (origin, line) in state.texts.drain(..) {
-            let _ = line.paint(
-                origin,
-                state.line_height,
-                TextAlign::Left,
-                None,
-                window,
-                cx,
-            );
+            let _ = line.paint(origin, state.line_height, TextAlign::Left, None, window, cx);
         }
         if let Some(cursor) = state.cursor.take() {
             window.paint_quad(cursor);

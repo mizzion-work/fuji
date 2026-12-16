@@ -80,6 +80,7 @@ pub struct AppState {
 /// A persisted tab group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
+#[derive(Default)]
 pub struct TabGroupState {
     pub name: String,
     /// Index into the lane palette.
@@ -89,16 +90,6 @@ pub struct TabGroupState {
     pub tabs: Vec<PathBuf>,
 }
 
-impl Default for TabGroupState {
-    fn default() -> Self {
-        Self {
-            name: String::new(),
-            color: 0,
-            collapsed: false,
-            tabs: Vec::new(),
-        }
-    }
-}
 
 /// Default background fetch interval in minutes.
 pub const DEFAULT_FETCH_MINUTES: u32 = 5;

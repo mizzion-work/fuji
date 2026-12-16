@@ -238,7 +238,11 @@ impl TerminalSession {
             .name("fuji-pty-writer".into())
             .spawn(move || {
                 while let Ok(bytes) = rx.recv() {
-                    if writer.write_all(&bytes).and_then(|_| writer.flush()).is_err() {
+                    if writer
+                        .write_all(&bytes)
+                        .and_then(|_| writer.flush())
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -555,7 +559,11 @@ mod tests {
         let w = woken.clone();
         let s = TerminalSession::spawn(
             spec(
-                &["/bin/sh", "-c", "echo fuji-ok; printf 'a\\033[31mb\\033[0m\\n'; pwd"],
+                &[
+                    "/bin/sh",
+                    "-c",
+                    "echo fuji-ok; printf 'a\\033[31mb\\033[0m\\n'; pwd",
+                ],
                 dir.path(),
             ),
             Palette::dark(),
@@ -600,7 +608,10 @@ mod tests {
     fn input_reaches_the_child_and_exit_code_is_kept() {
         let dir = tempfile::tempdir().unwrap();
         let s = TerminalSession::spawn(
-            spec(&["/bin/sh", "-c", "read x; echo \"got:$x\"; exit 3"], dir.path()),
+            spec(
+                &["/bin/sh", "-c", "read x; echo \"got:$x\"; exit 3"],
+                dir.path(),
+            ),
             Palette::dark(),
             noop(),
         )
@@ -655,7 +666,11 @@ mod tests {
         s.clear_bell();
         assert!(!s.bell());
         assert_eq!(s.title().as_deref(), Some("my title"));
-        assert!(s.screen_text().contains("[   1   ;   1   R"), "{}", s.screen_text());
+        assert!(
+            s.screen_text().contains("[   1   ;   1   R"),
+            "{}",
+            s.screen_text()
+        );
     }
 
     #[test]
@@ -666,8 +681,12 @@ mod tests {
             "trap 'echo hup > {m}.hup; exit 0' HUP; echo $$ > {m}; while :; do sleep 0.05; done",
             m = marker.display()
         );
-        let s = TerminalSession::spawn(spec(&["/bin/sh", "-c", &script], dir.path()), Palette::dark(), noop())
-            .unwrap();
+        let s = TerminalSession::spawn(
+            spec(&["/bin/sh", "-c", &script], dir.path()),
+            Palette::dark(),
+            noop(),
+        )
+        .unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while !marker.exists() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(20));

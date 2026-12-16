@@ -159,7 +159,15 @@ pub fn branch_commits(repo: &Repo, base: &str, head: &str) -> Vec<(String, Strin
     let range = format!("{base}..{head}");
     let Ok(out) = repo
         .read()
-        .args(["log", "--reverse", "-n", "50", "--format=%s%x1f%b%x1e", &range, "--"])
+        .args([
+            "log",
+            "--reverse",
+            "-n",
+            "50",
+            "--format=%s%x1f%b%x1e",
+            &range,
+            "--",
+        ])
         .run()
     else {
         return Vec::new();
@@ -274,27 +282,56 @@ mod tests {
     #[test]
     fn fetches_head_base_and_merge_base() {
         let (t, base, head) = setup();
-        let refs = fetch_pr(&t.repo, &NetOptions::default(), &spec(7), "origin", "main", 7).unwrap();
+        let refs = fetch_pr(
+            &t.repo,
+            &NetOptions::default(),
+            &spec(7),
+            "origin",
+            "main",
+            7,
+        )
+        .unwrap();
         assert_eq!(refs.head.as_str(), head);
-        assert_eq!(refs.merge_base.as_ref().map(|o| o.as_str()), Some(base.as_str()));
+        assert_eq!(
+            refs.merge_base.as_ref().map(|o| o.as_str()),
+            Some(base.as_str())
+        );
         assert_ne!(refs.base.as_str(), base);
         assert_eq!(
             t.repo.rev_parse("refs/fuji/pr-base/7").unwrap().as_ref(),
             Some(&refs.base)
         );
         // An unknown PR is a git error with stderr.
-        let err = fetch_pr(&t.repo, &NetOptions::default(), &spec(8), "origin", "main", 8)
-            .unwrap_err();
+        let err = fetch_pr(
+            &t.repo,
+            &NetOptions::default(),
+            &spec(8),
+            "origin",
+            "main",
+            8,
+        )
+        .unwrap_err();
         assert!(format!("{err:#}").contains("refs/pull/8/head"), "{err:#}");
     }
 
     #[test]
     fn checkout_creates_then_fast_forwards() {
         let (t, _, head) = setup();
-        fetch_pr(&t.repo, &NetOptions::default(), &spec(7), "origin", "main", 7).unwrap();
+        fetch_pr(
+            &t.repo,
+            &NetOptions::default(),
+            &spec(7),
+            "origin",
+            "main",
+            7,
+        )
+        .unwrap();
         // Make the PR branch exist one commit behind, not checked out.
         t.git(&["branch", "-q", "pr/7", &format!("{head}~1")]);
-        assert_eq!(checkout_branch(&t.repo, "refs/fuji/pr/7", 7).unwrap(), "pr/7");
+        assert_eq!(
+            checkout_branch(&t.repo, "refs/fuji/pr/7", 7).unwrap(),
+            "pr/7"
+        );
         assert_eq!(t.repo.head_branch().unwrap().as_deref(), Some("pr/7"));
         assert_eq!(t.git(&["rev-parse", "HEAD"]).trim(), head);
         // Checked out and already there: still fine.
@@ -309,7 +346,15 @@ mod tests {
     #[test]
     fn worktree_on_pr_branch() {
         let (t, _, head) = setup();
-        fetch_pr(&t.repo, &NetOptions::default(), &spec(7), "origin", "main", 7).unwrap();
+        fetch_pr(
+            &t.repo,
+            &NetOptions::default(),
+            &spec(7),
+            "origin",
+            "main",
+            7,
+        )
+        .unwrap();
         let path = default_worktree_path(&t.repo, 7);
         assert!(path.ends_with("repo-pr-7"));
         let wt = add_worktree(&t.repo, &path, "refs/fuji/pr/7", 7).unwrap();
@@ -324,7 +369,15 @@ mod tests {
     #[test]
     fn commits_for_prefill() {
         let (t, base, head) = setup();
-        fetch_pr(&t.repo, &NetOptions::default(), &spec(7), "origin", "main", 7).unwrap();
+        fetch_pr(
+            &t.repo,
+            &NetOptions::default(),
+            &spec(7),
+            "origin",
+            "main",
+            7,
+        )
+        .unwrap();
         let commits = branch_commits(&t.repo, &base, &head);
         assert_eq!(
             commits,

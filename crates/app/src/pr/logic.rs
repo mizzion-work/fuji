@@ -65,10 +65,7 @@ pub fn sort_rows(prs: &mut [PullRequest]) {
 /// Indices of rows matching every word of `query` (case-insensitive) in the
 /// title, `#number`, author, branches or labels. Empty query: all rows.
 pub fn search_rows(prs: &[PullRequest], query: &str) -> Vec<usize> {
-    let words: Vec<String> = query
-        .split_whitespace()
-        .map(|w| w.to_lowercase())
-        .collect();
+    let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
     prs.iter()
         .enumerate()
         .filter(|(_, p)| {
@@ -487,7 +484,10 @@ pub fn thread_annotations(
         let text = if all_resolved {
             format!("✓ resolved ({comments})")
         } else {
-            format!("◆ {comments} comment{}", if comments == 1 { "" } else { "s" })
+            format!(
+                "◆ {comments} comment{}",
+                if comments == 1 { "" } else { "s" }
+            )
         };
         labels.insert((path.clone(), *side, *line), text);
     }
@@ -776,7 +776,10 @@ mod tests {
         assert_eq!(state_label(&p), "Draft");
         p.state = PrState::Merged;
         assert_eq!(state_label(&p), "Merged");
-        assert_eq!(verdict_badge(ReviewVerdict::ChangesRequested).1, "requested changes");
+        assert_eq!(
+            verdict_badge(ReviewVerdict::ChangesRequested).1,
+            "requested changes"
+        );
     }
 
     #[test]
@@ -884,19 +887,25 @@ mod tests {
         threads[2].resolved = true;
         let p = place_threads(&threads, &shown);
         assert_eq!(
-            p.inline.get(&("src/a.rs".to_string(), LineSideKey::New, 11)),
+            p.inline
+                .get(&("src/a.rs".to_string(), LineSideKey::New, 11)),
             Some(&vec![0, 2])
         );
         assert_eq!(
-            p.inline.get(&("src/a.rs".to_string(), LineSideKey::Old, 11)),
+            p.inline
+                .get(&("src/a.rs".to_string(), LineSideKey::Old, 11)),
             Some(&vec![1])
         );
         assert_eq!(p.outdated, vec![3, 5]);
         assert_eq!(p.elsewhere, vec![4]);
 
         let mut draft = ReviewDraft::default();
-        draft.add(&lr("src/a.rs", LineSide::New, 12), "pending").unwrap();
-        draft.add(&lr("src/a.rs", LineSide::Old, 11), "also").unwrap();
+        draft
+            .add(&lr("src/a.rs", LineSide::New, 12), "pending")
+            .unwrap();
+        draft
+            .add(&lr("src/a.rs", LineSide::Old, 11), "also")
+            .unwrap();
         let labels = thread_annotations(&threads, &p, &draft);
         let find = |side, line| {
             labels

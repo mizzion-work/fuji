@@ -99,8 +99,14 @@ mod tests {
 
     #[test]
     fn account_names() {
-        assert_eq!(account(ProviderKind::GitHub, "GitHub.com"), "github:github.com");
-        assert_eq!(account(ProviderKind::Azure, "dev.azure.com"), "azure:dev.azure.com");
+        assert_eq!(
+            account(ProviderKind::GitHub, "GitHub.com"),
+            "github:github.com"
+        );
+        assert_eq!(
+            account(ProviderKind::Azure, "dev.azure.com"),
+            "azure:dev.azure.com"
+        );
     }
 
     #[cfg(not(target_os = "macos"))]

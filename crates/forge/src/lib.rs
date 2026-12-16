@@ -134,7 +134,9 @@ impl PrQuery {
 /// Combines individual check states: any failure fails, then any pending is
 /// pending, then any success passes; only neutral (skipped) checks are
 /// neutral. `None` when there are no checks.
-pub fn summarize_checks<'a>(states: impl IntoIterator<Item = &'a ChecksState>) -> Option<ChecksState> {
+pub fn summarize_checks<'a>(
+    states: impl IntoIterator<Item = &'a ChecksState>,
+) -> Option<ChecksState> {
     let mut out: Option<ChecksState> = None;
     for s in states {
         out = Some(match (out, *s) {
@@ -294,7 +296,8 @@ pub struct FetchSpec {
     pub remote: String,
     /// Refspec, e.g. `refs/pull/12/head:refs/fuji/pr/12`.
     pub refspec: String,
-    /// Local ref the head ends up in.
+    /// Local ref the head ends up in: always `refs/fuji/pr/{n}`, outside
+    /// `refs/remotes` so `git fetch --prune` keeps it.
     pub local_ref: String,
 }
 
@@ -311,7 +314,9 @@ pub trait Forge: Send + Sync {
     /// providers with a search API override it.
     fn list_query(&self, query: PrQuery, limit: usize) -> Result<Vec<PullRequest>> {
         match query {
-            PrQuery::Open | PrQuery::Closed | PrQuery::All => self.list(query.state_filter(), limit),
+            PrQuery::Open | PrQuery::Closed | PrQuery::All => {
+                self.list(query.state_filter(), limit)
+            }
             PrQuery::Mine => {
                 let me = self.current_user()?;
                 Ok(self

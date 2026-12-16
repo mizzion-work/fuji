@@ -10,13 +10,19 @@ Workspace (window root, workspace.rs)
  ├─ TabBar of repository tabs, empty state, AppState persistence, askpass, theme
  └─ RepoView (one per tab, repo_view.rs)  — owns RepoModel, watcher, git ops
      ├─ Sidebar        (sidebar/)          left, collapsible
-     ├─ GraphPane      (graph_pane.rs)     centre
+     ├─ centre pane, switched by CenterMode (⌘⌥1/2/3):
+     │   ├─ GraphPane        (graph_pane/)  Graph
+     │   ├─ FilesPane        (editor/)      Files: tree, editor tabs, markdown, Quick Open ⌘P
+     │   └─ PullRequestsPane (pr/)          Pull Requests, providers from crates/forge
+     ├─ TerminalPanel  (terminal/)         bottom, ctrl-` (shell tabs, agent profiles, overview)
      ├─ ChangesPane    (changes_pane.rs)   right, when the selection is the working copy
      │   └─ DiffView   (diff_view.rs)
      ├─ CommitDetails  (commit_details.rs) right, when a commit/stash is selected
      │   └─ DiffView
      └─ status bar     (status_bar.rs, a render function)
 palette.rs: command palette dialog (⌘K, ⌘⇧P)
+settings.rs (⌘,), clone.rs, tab_groups.rs (pure tab/group ops), background_fetch.rs,
+cli.rs (args + launcher), instance.rs (single instance over <config>/fuji/instance.sock)
 ```
 
 Plain, unit-tested modules (no window needed): `model.rs` (RepoModel,
@@ -89,3 +95,20 @@ theme (system/light/dark). Saved 500 ms after a change and on quit.
 `CARGO_TARGET_DIR=... cargo test --workspace`. On Linux the test binary links
 GPUI's X11 backend, which needs `libxkbcommon` and `libxkbcommon-x11`
 development libraries.
+
+## Feature modules
+
+`terminal/`, `editor/` and `pr/` each expose `key_bindings()` and `commands()`
+(called from `actions.rs`) and a function that registers their palette
+actions on `RepoView`'s element, because the palette dispatches to the repo
+tab. Public entry points: `terminal::open_terminal`, `editor::open_file`.
+Settings that belong to one module live in its own file
+(`<config>/fuji/terminal.json`); app-wide settings in `state.json`.
+
+`crates/forge`: `Forge` trait (list/detail/threads/review/merge/create),
+`detect::detect_all` maps remotes to providers, `auth::find` looks for a
+saved token (macOS Keychain), env vars, then `git credential fill`. PR heads
+are fetched into `refs/fuji/pr/{n}` so `fetch --prune` keeps them.
+
+Background fetch never prompts (no askpass, BatchMode ssh) and reports only in
+the status bar.

@@ -199,8 +199,8 @@ fn cell_style(cell: &Cell, colors: &Colors, pal: &Palette) -> Style {
     let flags = cell.flags;
     let bold = flags.contains(Flags::BOLD);
     let mut fg = resolve(cell.fg, colors, pal, bold);
-    let default_bg = cell.bg == Color::Named(NamedColor::Background)
-        && colors[NamedColor::Background].is_none();
+    let default_bg =
+        cell.bg == Color::Named(NamedColor::Background) && colors[NamedColor::Background].is_none();
     let bg_rgb = resolve(cell.bg, colors, pal, false);
     if flags.contains(Flags::DIM) {
         fg = mix(fg, bg_rgb, 0.4);
@@ -500,11 +500,7 @@ mod tests {
             .collect();
         assert_eq!(
             runs,
-            [
-                ("a", None),
-                ("bcd", Some(pal().selection)),
-                ("ef", None)
-            ]
+            [("a", None), ("bcd", Some(pal().selection)), ("ef", None)]
         );
         assert_eq!(t.selection_to_string().as_deref(), Some("bcd"));
     }

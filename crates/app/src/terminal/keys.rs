@@ -258,7 +258,10 @@ mod tests {
         };
         let opt_b = ks("b", Some("∫"), |m| m.alt = true);
         assert_eq!(key_to_bytes(&opt_b, meta).unwrap(), b"\x1bb");
-        assert_eq!(key_to_bytes(&opt_b, KeyMode::default()).unwrap(), "∫".as_bytes());
+        assert_eq!(
+            key_to_bytes(&opt_b, KeyMode::default()).unwrap(),
+            "∫".as_bytes()
+        );
         let opt_shift_b = ks("b", Some("ı"), |m| {
             m.alt = true;
             m.shift = true

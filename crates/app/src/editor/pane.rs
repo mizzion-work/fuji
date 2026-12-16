@@ -303,12 +303,11 @@ impl FilesPane {
             return;
         };
         let row = self.rows[ix].clone();
-        if let RowKind::Dir { expanded: true } = row.kind {
-            if self.filter.read(cx).value().trim().is_empty() {
+        if let RowKind::Dir { expanded: true } = row.kind
+            && self.filter.read(cx).value().trim().is_empty() {
                 self.set_expanded(&row.path, false, cx);
                 return;
             }
-        }
         let parent = files::parent(&row.path).to_string();
         if let Some(pix) = self.rows.iter().position(|r| r.path == parent) {
             self.select_index(pix, cx);
@@ -345,12 +344,11 @@ impl FilesPane {
                 self.tabs[ix].pending_line = Some(line);
             }
             self.apply_pending_line(ix, window, cx);
-            if focus_editor {
-                if let Some(doc) = self.tabs[ix].doc() {
+            if focus_editor
+                && let Some(doc) = self.tabs[ix].doc() {
                     let state = doc.state.clone();
                     state.update(cx, |s, cx| s.focus(window, cx));
                 }
-            }
             self.reveal_in_tree(&path, cx);
             cx.notify();
             return;
@@ -419,12 +417,11 @@ impl FilesPane {
         };
         self.tabs[ix].content = content;
         let focus = std::mem::take(&mut self.tabs[ix].focus_on_load);
-        if focus && self.active == Some(ix) {
-            if let Some(doc) = self.tabs[ix].doc() {
+        if focus && self.active == Some(ix)
+            && let Some(doc) = self.tabs[ix].doc() {
                 let state = doc.state.clone();
                 state.update(cx, |s, cx| s.focus(window, cx));
             }
-        }
         self.apply_pending_line(ix, window, cx);
         cx.notify();
     }
@@ -507,15 +504,14 @@ impl FilesPane {
             doc.dirty = dirty;
             cx.notify();
         }
-        if doc.markdown.is_some() {
-            if wants_preview {
+        if doc.markdown.is_some()
+            && wants_preview {
                 self.tabs[ix]._preview_task = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(PREVIEW_DEBOUNCE).await;
                     this.update(cx, |this, cx| this.refresh_preview(id, cx))
                         .ok();
                 }));
             }
-        }
     }
 
     fn refresh_preview(&mut self, id: u64, cx: &mut Context<Self>) {

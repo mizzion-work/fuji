@@ -442,11 +442,10 @@ impl ConflictView {
     }
 
     fn select_path(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ix) = self.files.iter().position(|f| f.path == path) {
-            if self.selected != Some(ix) || matches!(self.state, FileState::Idle) {
+        if let Some(ix) = self.files.iter().position(|f| f.path == path)
+            && (self.selected != Some(ix) || matches!(self.state, FileState::Idle)) {
                 self.select_file(ix, window, cx);
             }
-        }
     }
 
     fn select_next_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -771,7 +770,7 @@ impl ConflictView {
             None => self.run_file_op(
                 format!("Mark {} resolved", entry.path),
                 true,
-                |repo, p| git_core::conflict::mark_resolved(repo, p),
+                git_core::conflict::mark_resolved,
                 window,
                 cx,
             ),

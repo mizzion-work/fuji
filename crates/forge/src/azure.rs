@@ -321,6 +321,14 @@ impl Forge for Azure {
     fn list(&self, filter: PrFilter, limit: usize) -> Result<Vec<PullRequest>> {
         self.list_involving(filter, Involvement::Any, limit)
     }
+    fn list_query(&self, query: PrQuery, limit: usize) -> Result<Vec<PullRequest>> {
+        let involvement = match query {
+            PrQuery::Mine => Involvement::Authored,
+            PrQuery::ReviewRequested => Involvement::ReviewRequested,
+            PrQuery::Open | PrQuery::Closed | PrQuery::All => Involvement::Any,
+        };
+        self.list_involving(query.state_filter(), involvement, limit)
+    }
     fn detail(&self, number: u64) -> Result<PullRequestDetail> {
         let pr: AzPr = self.client.get(&format!("{}?{V}", self.pr_path(number)))?;
         let checks = self.checks(&pr);
@@ -513,7 +521,7 @@ impl Forge for Azure {
         Ok(pr.into_pr(web, None))
     }
     fn fetch_spec(&self, pr: &PullRequest) -> FetchSpec {
-        let local_ref = format!("refs/remotes/{}/pr/{}", self.repo.remote, pr.number);
+        let local_ref = format!("refs/fuji/pr/{}", pr.number);
         FetchSpec {
             remote: pr
                 .head_repo_clone_url
@@ -1283,8 +1291,8 @@ mod tests {
         assert!(pr.web_url.ends_with("/My%20Project/_git/app/pullrequest/3"));
         let spec = a.fetch_spec(&pr);
         assert_eq!(spec.remote, "origin");
-        assert_eq!(spec.refspec, "+refs/heads/feat:refs/remotes/origin/pr/3");
-        assert_eq!(spec.local_ref, "refs/remotes/origin/pr/3");
+        assert_eq!(spec.refspec, "+refs/heads/feat:refs/fuji/pr/3");
+        assert_eq!(spec.local_ref, "refs/fuji/pr/3");
         pr.head_repo_clone_url = Some("https://dev.azure.com/other/_git/app".into());
         assert_eq!(
             a.fetch_spec(&pr).remote,

@@ -202,7 +202,10 @@ pub fn parse_remote(
                 return None;
             }
             let (host, api) = if p.host == "github.com" || p.host == "www.github.com" {
-                ("github.com".to_string(), "https://api.github.com".to_string())
+                (
+                    "github.com".to_string(),
+                    "https://api.github.com".to_string(),
+                )
             } else {
                 (p.host.clone(), format!("{}/api/v3", web_root(&p)))
             };
@@ -265,8 +268,7 @@ fn azure(
         } else {
             p.host.clone()
         };
-        let api = if overridden && !host.ends_with("visualstudio.com") && host != "dev.azure.com"
-        {
+        let api = if overridden && !host.ends_with("visualstudio.com") && host != "dev.azure.com" {
             format!("https://{host}/{org}")
         } else {
             format!("https://dev.azure.com/{org}")
@@ -338,10 +340,7 @@ pub fn order_remotes(repos: &mut [RemoteRepo]) {
 
 /// Every remote of `repo` that points at a known forge, ordered
 /// `upstream`, `origin`, then the others (in `git remote` order).
-pub fn detect_all(
-    repo: &git_core::Repo,
-    overrides: &[(String, ProviderKind)],
-) -> Vec<RemoteRepo> {
+pub fn detect_all(repo: &git_core::Repo, overrides: &[(String, ProviderKind)]) -> Vec<RemoteRepo> {
     let Ok(remotes) = git_core::remote::list_remotes(repo) else {
         return Vec::new();
     };
@@ -435,7 +434,13 @@ mod tests {
         );
         assert_eq!(
             fields(&p("git@gitlab.com:group/proj.git")),
-            (GitLab, "gitlab.com", "https://gitlab.com/api/v4", "group", "proj")
+            (
+                GitLab,
+                "gitlab.com",
+                "https://gitlab.com/api/v4",
+                "group",
+                "proj"
+            )
         );
         assert_eq!(
             fields(&p("ssh://git@gitlab.example.org:2222/a/b/c.git")),
@@ -539,7 +544,13 @@ mod tests {
         let r = parse_remote("o", "https://tfs.corp/Coll/Proj/_git/repo", &ov).unwrap();
         assert_eq!(
             fields(&r),
-            (Azure, "tfs.corp", "https://tfs.corp/Coll", "Coll/Proj", "repo")
+            (
+                Azure,
+                "tfs.corp",
+                "https://tfs.corp/Coll",
+                "Coll/Proj",
+                "repo"
+            )
         );
         // Overrides win over host-name guesses and match case-insensitively.
         let ov = vec![("GitHub.Example.com".to_string(), GitLab)];

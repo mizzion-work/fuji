@@ -236,9 +236,7 @@ impl TerminalPanel {
         }
         self.active = index;
         self.show_agents = false;
-        self.tabs[index]
-            .view
-            .update(cx, |v, cx| v.acknowledge(cx));
+        self.tabs[index].view.update(cx, |v, cx| v.acknowledge(cx));
         self.pending_focus = true;
         cx.notify();
     }
@@ -531,14 +529,26 @@ impl Render for TerminalPanel {
                     .overflow_x_scroll()
                     .children(tabs),
             )
-            .child(Self::header_button("terminal-new", "+", false, cx, |this, window, cx| {
-                if let Some(root) = this.repo_root.clone() {
-                    this.open(root, None, None, window, cx);
-                }
-            }))
-            .child(Self::header_button("terminal-agent", "Agent…", false, cx, |_, window, cx| {
-                window.dispatch_action(Box::new(NewAgent), cx);
-            }))
+            .child(Self::header_button(
+                "terminal-new",
+                "+",
+                false,
+                cx,
+                |this, window, cx| {
+                    if let Some(root) = this.repo_root.clone() {
+                        this.open(root, None, None, window, cx);
+                    }
+                },
+            ))
+            .child(Self::header_button(
+                "terminal-agent",
+                "Agent…",
+                false,
+                cx,
+                |_, window, cx| {
+                    window.dispatch_action(Box::new(NewAgent), cx);
+                },
+            ))
             .child(Self::header_button(
                 "terminal-agents",
                 agents_label,
@@ -610,7 +620,10 @@ mod tests {
             wt("/src/fuji-agent", None, true),
         ];
         assert_eq!(worktree_label(&wts, Path::new("/src/fuji")), "main");
-        assert_eq!(worktree_label(&wts, Path::new("/src/fuji/crates/app")), "main");
+        assert_eq!(
+            worktree_label(&wts, Path::new("/src/fuji/crates/app")),
+            "main"
+        );
         assert_eq!(
             worktree_label(&wts, Path::new("/src/fuji/nested-wt/src")),
             "feature/x"
@@ -620,7 +633,10 @@ mod tests {
             "detached 01234567"
         );
         // Prefix matching is per path component, not per character.
-        assert_eq!(worktree_label(&wts, Path::new("/src/fuji-other")), "fuji-other");
+        assert_eq!(
+            worktree_label(&wts, Path::new("/src/fuji-other")),
+            "fuji-other"
+        );
         assert_eq!(worktree_label(&[], Path::new("/tmp/x")), "x");
     }
 }

@@ -33,8 +33,8 @@ use std::sync::Arc;
 use chrono::Utc;
 use forge::auth::Source;
 use forge::{
-    ChecksState, Comment, Forge, MergeMethod, PrState, PullRequest, PullRequestDetail,
-    RemoteRepo, ReviewEvent, ReviewThread, User,
+    ChecksState, Comment, Forge, MergeMethod, PrState, PullRequest, PullRequestDetail, RemoteRepo,
+    ReviewEvent, ReviewThread, User,
 };
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -253,7 +253,10 @@ pub struct PullRequestsPane {
 
 impl PullRequestsPane {
     pub fn new(repo_view: Entity<RepoView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let textarea = |rows: usize, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
+        let textarea = |rows: usize,
+                        placeholder: &'static str,
+                        window: &mut Window,
+                        cx: &mut Context<Self>| {
             cx.new(|cx| {
                 TextareaState::new(window, cx)
                     .auto_grow(rows, 12)
@@ -261,12 +264,23 @@ impl PullRequestsPane {
             })
         };
         let inputs = Inputs {
-            search: cx.new(|cx| InputState::new(window, cx).placeholder("Search title, #, author, branch")),
-            token: cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("Paste a token")),
+            search: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Search title, #, author, branch")
+            }),
+            token: cx.new(|cx| {
+                InputState::new(window, cx)
+                    .masked(true)
+                    .placeholder("Paste a token")
+            }),
             comment: textarea(2, "Leave a comment", window, cx),
             line_comment: textarea(2, "Comment on the selected line", window, cx),
             reply: textarea(2, "Reply", window, cx),
-            review_body: textarea(2, "Review summary (required to request changes)", window, cx),
+            review_body: textarea(
+                2,
+                "Review summary (required to request changes)",
+                window,
+                cx,
+            ),
         };
         let diff = cx.new(|cx| DiffView::new(repo_view.clone(), window, cx));
         let subs = vec![
@@ -275,11 +289,15 @@ impl PullRequestsPane {
                     cx.notify();
                 }
             }),
-            cx.subscribe_in(&inputs.token, window, |this, _, ev: &InputEvent, window, cx| {
-                if matches!(ev, InputEvent::PressEnter { .. }) {
-                    this.submit_token(window, cx);
-                }
-            }),
+            cx.subscribe_in(
+                &inputs.token,
+                window,
+                |this, _, ev: &InputEvent, window, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                        this.submit_token(window, cx);
+                    }
+                },
+            ),
             // Diff loaded or selection moved: re-place threads, re-render.
             cx.observe(&diff, |this, _, cx| {
                 this.sync_annotations(cx);
@@ -288,7 +306,8 @@ impl PullRequestsPane {
             cx.subscribe(&repo_view, |this, rv, ev: &RepoEvent, cx| {
                 if *ev == RepoEvent::OperationsChanged {
                     let fetching = rv.read(cx).running_ops().iter().any(|o| {
-                        o.label.as_ref() == "Fetch" || o.label.starts_with("Pull ")
+                        o.label.as_ref() == "Fetch"
+                            || o.label.starts_with("Pull ")
                             || o.label.as_ref() == "Pull"
                     });
                     if this.was_fetching && !fetching && matches!(this.phase, Phase::Ready(_)) {
@@ -339,8 +358,9 @@ impl PullRequestsPane {
 
     /// Switches the repository tab to the Pull Requests mode.
     fn show(&mut self, cx: &mut Context<Self>) {
-        self.repo_view
-            .update(cx, |rv, cx| rv.set_center_mode(CenterMode::PullRequests, cx));
+        self.repo_view.update(cx, |rv, cx| {
+            rv.set_center_mode(CenterMode::PullRequests, cx)
+        });
         if matches!(self.phase, Phase::Idle) {
             self.start_detect(cx);
         }
@@ -352,7 +372,9 @@ impl PullRequestsPane {
         let handle = self.window;
         cx.defer(move |cx| {
             handle
-                .update(cx, |_, window, cx| window.push_notification(notification, cx))
+                .update(cx, |_, window, cx| {
+                    window.push_notification(notification, cx)
+                })
                 .ok();
         });
     }
@@ -521,9 +543,7 @@ impl PullRequestsPane {
         if let Some(repo) = repo {
             self.phase = Phase::SignIn { repo, error: None };
         }
-        self.inputs
-            .token
-            .update(cx, |s, cx| s.focus(window, cx));
+        self.inputs.token.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
     }
 
@@ -751,7 +771,9 @@ impl PullRequestsPane {
         let task = self.repo_view.update(cx, |rv, cx| {
             rv.run_git_op(
                 GitOp::new(format!("Fetch PR #{number}")).refresh(RefreshScope::REFS),
-                move |ctx| git_ops::fetch_pr(&ctx.repo, &ctx.net, &spec, &base_remote, &base_ref, number),
+                move |ctx| {
+                    git_ops::fetch_pr(&ctx.repo, &ctx.net, &spec, &base_remote, &base_ref, number)
+                },
                 window,
                 cx,
             )
@@ -832,7 +854,9 @@ impl PullRequestsPane {
                         this.notify_info(format!("Review submitted on #{number}."), cx);
                         this.load_detail(number, cx);
                     }
-                    Err(e) => this.notify_error("Couldn't submit the review", Self::error_text(&e), cx),
+                    Err(e) => {
+                        this.notify_error("Couldn't submit the review", Self::error_text(&e), cx)
+                    }
                 }
             },
         );
@@ -942,7 +966,14 @@ impl PullRequestsPane {
                 rv.run_git_op(
                     GitOp::undoable(format!("Check out PR #{number}")),
                     move |ctx| {
-                        git_ops::fetch_pr(&ctx.repo, &ctx.net, &spec, &base_remote, &pr.base_ref, number)?;
+                        git_ops::fetch_pr(
+                            &ctx.repo,
+                            &ctx.net,
+                            &spec,
+                            &base_remote,
+                            &pr.base_ref,
+                            number,
+                        )?;
                         git_ops::checkout_branch(&ctx.repo, &spec.local_ref, number)
                     },
                     window,
@@ -972,7 +1003,14 @@ impl PullRequestsPane {
                     rv.run_git_op_then(
                         GitOp::new(format!("Worktree for PR #{number}")),
                         move |ctx| {
-                            git_ops::fetch_pr(&ctx.repo, &ctx.net, &spec, &base_remote, &base_ref, number)?;
+                            git_ops::fetch_pr(
+                                &ctx.repo,
+                                &ctx.net,
+                                &spec,
+                                &base_remote,
+                                &base_ref,
+                                number,
+                            )?;
                             git_ops::add_worktree(&ctx.repo, &path, &spec.local_ref, number)
                         },
                         |rv, path, _, cx| rv.open_repository(path, cx),
@@ -1094,7 +1132,11 @@ impl PullRequestsPane {
                         this.load_list(cx);
                         this.load_detail(number, cx);
                     }
-                    Err(e) => this.notify_error(&format!("Couldn't merge #{number}"), Self::error_text(&e), cx),
+                    Err(e) => this.notify_error(
+                        &format!("Couldn't merge #{number}"),
+                        Self::error_text(&e),
+                        cx,
+                    ),
                 }
             },
         );
@@ -1130,15 +1172,21 @@ impl PullRequestsPane {
         let base_name = default_base.clone().unwrap_or_else(|| "main".into());
         let repo = rv.repo().clone();
         let Some(head) = head else {
-            self.notify_info("HEAD is detached: check out a branch to open a pull request.".into(), cx);
+            self.notify_info(
+                "HEAD is detached: check out a branch to open a pull request.".into(),
+                cx,
+            );
             return;
         };
         let base_rev = format!("refs/remotes/{remote}/{base_name}");
         // Placeholder text until the commits are read (in the background).
         let (title, body) = logic::prefill(&head, &[]);
         let base = cx.new(|cx| InputState::new(window, cx).default_value(base_name));
-        let title_state =
-            cx.new(|cx| InputState::new(window, cx).default_value(title.clone()).placeholder("Title"));
+        let title_state = cx.new(|cx| {
+            InputState::new(window, cx)
+                .default_value(title.clone())
+                .placeholder("Title")
+        });
         let body_state = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(6, 20)
@@ -1177,10 +1225,10 @@ impl PullRequestsPane {
             handle
                 .update(cx, |_, window, cx| {
                     // Only fill fields the user hasn't edited yet.
-                    if title_state.read(cx).value().to_string() == title {
+                    if title_state.read(cx).value() == title {
                         title_state.update(cx, |s, cx| s.set_value(new_title, window, cx));
                     }
-                    if body_state.read(cx).value().to_string() == body {
+                    if body_state.read(cx).value() == body {
                         body_state.update(cx, |s, cx| s.set_value(new_body, window, cx));
                     }
                 })
@@ -1202,7 +1250,10 @@ impl PullRequestsPane {
             return;
         }
         if base == head {
-            self.notify_info("The base branch must differ from the head branch.".into(), cx);
+            self.notify_info(
+                "The base branch must differ from the head branch.".into(),
+                cx,
+            );
             return;
         }
         if let Some(form) = self.create.as_mut() {
@@ -1359,11 +1410,16 @@ impl PullRequestsPane {
                     let r2 = r.clone();
                     Button::new(("pr-remote", i))
                         .label(logic::remote_label(r))
-                        .on_click(cx.listener(move |this, _, _, cx| this.connect(r2.clone(), None, cx)))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.connect(r2.clone(), None, cx)),
+                        )
                 });
-                self.message("Several remotes host this repository. Which one has the pull requests?", cx)
-                    .child(v_flex().gap_1().children(rows))
-                    .into_any_element()
+                self.message(
+                    "Several remotes host this repository. Which one has the pull requests?",
+                    cx,
+                )
+                .child(v_flex().gap_1().children(rows))
+                .into_any_element()
             }
             Phase::Connecting(r) => self
                 .message(
@@ -1494,14 +1550,17 @@ impl PullRequestsPane {
             session.forge.repo().name,
             session.user.login
         );
-        let chips = h_flex().gap_1().flex_wrap().children(ListFilter::ALL.into_iter().map(|f| {
-            Button::new(SharedString::from(format!("pr-filter-{}", f.label())))
-                .xsmall()
-                .ghost()
-                .label(f.label())
-                .selected(self.filter == f)
-                .on_click(cx.listener(move |this, _, _, cx| this.set_filter(f, cx)))
-        }));
+        let chips = h_flex()
+            .gap_1()
+            .flex_wrap()
+            .children(ListFilter::ALL.into_iter().map(|f| {
+                Button::new(SharedString::from(format!("pr-filter-{}", f.label())))
+                    .xsmall()
+                    .ghost()
+                    .label(f.label())
+                    .selected(self.filter == f)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_filter(f, cx)))
+            }));
         let header = v_flex()
             .flex_none()
             .gap_1()
@@ -1526,7 +1585,11 @@ impl PullRequestsPane {
                         Button::new("pr-refresh")
                             .xsmall()
                             .ghost()
-                            .label(if self.list.loading { "Refreshing…" } else { "↻ Refresh" })
+                            .label(if self.list.loading {
+                                "Refreshing…"
+                            } else {
+                                "↻ Refresh"
+                            })
                             .disabled(self.list.loading)
                             .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
                     )
@@ -1535,7 +1598,9 @@ impl PullRequestsPane {
                             .xsmall()
                             .label("+ New")
                             .tooltip("Create Pull Request… (⌘⌥N)")
-                            .on_click(cx.listener(|this, _, window, cx| this.open_create(window, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_create(window, cx)),
+                            ),
                     ),
             )
             .child(chips)
@@ -1583,7 +1648,12 @@ impl PullRequestsPane {
             .into_any_element()
     }
 
-    fn render_row(&self, pr: &PullRequest, now: chrono::DateTime<Utc>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(
+        &self,
+        pr: &PullRequest,
+        now: chrono::DateTime<Utc>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = cx.theme();
         let selected = self.selected == Some(pr.number);
         let n = pr.number;
@@ -1626,7 +1696,12 @@ impl PullRequestsPane {
                             .text_color(state_color(pr, cx))
                             .child(logic::state_glyph(pr)),
                     )
-                    .child(div().flex_none().text_color(t.muted_foreground).child(format!("#{n}")))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(t.muted_foreground)
+                            .child(format!("#{n}")),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -1673,7 +1748,10 @@ impl PullRequestsPane {
     fn render_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(d) = &self.detail else {
             return self
-                .message("Select a pull request, or create one from the current branch.", cx)
+                .message(
+                    "Select a pull request, or create one from the current branch.",
+                    cx,
+                )
                 .into_any_element();
         };
         let Some(detail) = d.detail.clone() else {
@@ -1715,10 +1793,20 @@ impl PullRequestsPane {
                     .on_click(cx.listener(|this, _, window, cx| this.open_files(window, cx))),
             )
             .when(d.loading, |el| {
-                el.child(div().text_xs().text_color(cx.theme().muted_foreground).child("Updating…"))
+                el.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Updating…"),
+                )
             })
             .when_some(self.busy.clone(), |el, b| {
-                el.child(div().text_xs().text_color(cx.theme().muted_foreground).child(b))
+                el.child(
+                    div()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(b),
+                )
             });
         let body = match tab {
             Tab::Conversation => self.render_conversation(&detail, cx),
@@ -1732,7 +1820,11 @@ impl PullRequestsPane {
             .into_any_element()
     }
 
-    fn render_detail_header(&self, detail: &PullRequestDetail, cx: &mut Context<Self>) -> AnyElement {
+    fn render_detail_header(
+        &self,
+        detail: &PullRequestDetail,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = cx.theme().clone();
         let pr = &detail.pr;
         let url = pr.web_url.clone();
@@ -1749,16 +1841,14 @@ impl PullRequestsPane {
             .border_b_1()
             .border_color(t.border)
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{} #{}", pr.title, pr.number)),
-                    ),
+                h_flex().gap_2().child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("{} #{}", pr.title, pr.number)),
+                ),
             )
             .child(
                 h_flex()
@@ -1772,7 +1862,11 @@ impl PullRequestsPane {
                             .border_1()
                             .border_color(state_color(pr, cx))
                             .text_color(state_color(pr, cx))
-                            .child(format!("{} {}", logic::state_glyph(pr), logic::state_label(pr))),
+                            .child(format!(
+                                "{} {}",
+                                logic::state_glyph(pr),
+                                logic::state_label(pr)
+                            )),
                     )
                     .child(div().child(format!(
                         "{} wants to merge {} into {}",
@@ -1794,13 +1888,17 @@ impl PullRequestsPane {
                             .small()
                             .label("Check Out Branch")
                             .tooltip(format!("Fetch and check out as branch pr/{}", pr.number))
-                            .on_click(cx.listener(|this, _, window, cx| this.checkout(false, window, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.checkout(false, window, cx)),
+                            ),
                     )
                     .child(
                         Button::new("pr-worktree")
                             .small()
                             .label("Check Out in Worktree…")
-                            .on_click(cx.listener(|this, _, window, cx| this.checkout(true, window, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.checkout(true, window, cx)),
+                            ),
                     )
                     .child(
                         Button::new("pr-merge")
@@ -1808,7 +1906,9 @@ impl PullRequestsPane {
                             .primary()
                             .label("Merge…")
                             .disabled(!open || self.busy.is_some())
-                            .on_click(cx.listener(|this, _, window, cx| this.open_merge_dialog(window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_merge_dialog(window, cx)
+                            })),
                     )
                     .child(
                         Button::new("pr-open-browser")
@@ -1821,7 +1921,11 @@ impl PullRequestsPane {
             .into_any_element()
     }
 
-    fn render_conversation(&self, detail: &PullRequestDetail, cx: &mut Context<Self>) -> AnyElement {
+    fn render_conversation(
+        &self,
+        detail: &PullRequestDetail,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = cx.theme().clone();
         let d = self.detail.as_ref().expect("detail");
         let section = |title: String| {
@@ -1851,14 +1955,22 @@ impl PullRequestsPane {
                 )
                 .into_any_element()
         };
-        let reviewers = v_flex().gap_0p5().text_sm().children(detail.reviewers.iter().map(|r| {
-            let (glyph, word) = logic::verdict_badge(r.verdict);
-            h_flex()
-                .gap_2()
-                .child(div().w(px(14.)).text_color(verdict_color(r.verdict, cx)).child(glyph))
-                .child(div().child(r.user.login.clone()))
-                .child(div().text_color(t.muted_foreground).child(word))
-        }));
+        let reviewers = v_flex()
+            .gap_0p5()
+            .text_sm()
+            .children(detail.reviewers.iter().map(|r| {
+                let (glyph, word) = logic::verdict_badge(r.verdict);
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(14.))
+                            .text_color(verdict_color(r.verdict, cx))
+                            .child(glyph),
+                    )
+                    .child(div().child(r.user.login.clone()))
+                    .child(div().text_color(t.muted_foreground).child(word))
+            }));
         let checks = v_flex().gap_0p5().text_sm().children(
             logic::sorted_checks(&detail.checks)
                 .into_iter()
@@ -1906,7 +2018,11 @@ impl PullRequestsPane {
                     h_flex()
                         .gap_2()
                         .text_xs()
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child(c.author.login.clone()))
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(c.author.login.clone()),
+                        )
                         .child(
                             div()
                                 .text_color(t.muted_foreground)
@@ -1915,14 +2031,19 @@ impl PullRequestsPane {
                 )
                 .child(
                     div().text_sm().child(
-                        TextView::markdown(SharedString::from(format!("pr-comment-{}", c.id)), c.body.clone())
-                            .selectable(true),
+                        TextView::markdown(
+                            SharedString::from(format!("pr-comment-{}", c.id)),
+                            c.body.clone(),
+                        )
+                        .selectable(true),
                     ),
                 )
         }));
         let mergeable = match (detail.pr.state, detail.mergeable) {
             (PrState::Open, Some(true)) => Some("✓ No conflicts with the base branch."),
-            (PrState::Open, Some(false)) => Some("⚠ Can't be merged as it is (conflicts or blocked)."),
+            (PrState::Open, Some(false)) => {
+                Some("⚠ Can't be merged as it is (conflicts or blocked).")
+            }
             (PrState::Open, None) => Some("● Mergeability is still being computed."),
             _ => None,
         };
@@ -1937,10 +2058,18 @@ impl PullRequestsPane {
                     .child(body)
                     .child(section(format!("Reviewers ({})", detail.reviewers.len())))
                     .when(detail.reviewers.is_empty(), |el| {
-                        el.child(div().text_sm().text_color(t.muted_foreground).child("No reviews yet."))
+                        el.child(
+                            div()
+                                .text_sm()
+                                .text_color(t.muted_foreground)
+                                .child("No reviews yet."),
+                        )
                     })
                     .child(reviewers)
-                    .child(section(format!("Checks — {}", logic::checks_summary(&detail.checks))))
+                    .child(section(format!(
+                        "Checks — {}",
+                        logic::checks_summary(&detail.checks)
+                    )))
                     .child(checks)
                     .when_some(mergeable, |el, m| {
                         el.child(section("Merge".into()))
@@ -1954,7 +2083,9 @@ impl PullRequestsPane {
                             Button::new("pr-add-comment")
                                 .small()
                                 .label("Comment")
-                                .on_click(cx.listener(|this, _, window, cx| this.add_comment(window, cx))),
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.add_comment(window, cx)),
+                                ),
                         ),
                     ),
             )
@@ -1964,7 +2095,9 @@ impl PullRequestsPane {
     fn render_files(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match &self.files {
             Files::Idle | Files::Fetching => {
-                return self.message("Fetching the pull request's commits…", cx).into_any_element();
+                return self
+                    .message("Fetching the pull request's commits…", cx)
+                    .into_any_element();
             }
             Files::Failed => {
                 return self
@@ -1973,7 +2106,9 @@ impl PullRequestsPane {
                         Button::new("pr-fetch-again")
                             .small()
                             .label("Try Again")
-                            .on_click(cx.listener(|this, _, window, cx| this.fetch_files(window, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.fetch_files(window, cx)),
+                            ),
                     )
                     .into_any_element();
             }
@@ -1996,7 +2131,12 @@ impl PullRequestsPane {
             .into_any_element()
     }
 
-    fn render_thread(&self, ix: usize, thread: &ReviewThread, cx: &mut Context<Self>) -> AnyElement {
+    fn render_thread(
+        &self,
+        ix: usize,
+        thread: &ReviewThread,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = cx.theme().clone();
         let id = thread.id.clone();
         let replying = self.replying_to.as_deref() == Some(thread.id.as_str());
@@ -2023,8 +2163,12 @@ impl PullRequestsPane {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(logic::location_text(&thread.path, thread.side, thread.line)),
                     )
-                    .when(thread.outdated, |d| d.child(div().text_color(t.muted_foreground).child("outdated")))
-                    .when(resolved, |d| d.child(div().text_color(t.muted_foreground).child("✓ resolved")))
+                    .when(thread.outdated, |d| {
+                        d.child(div().text_color(t.muted_foreground).child("outdated"))
+                    })
+                    .when(resolved, |d| {
+                        d.child(div().text_color(t.muted_foreground).child("✓ resolved"))
+                    })
                     .when_some(target, |d, target| {
                         d.child(
                             Button::new(("pr-thread-goto", ix))
@@ -2047,14 +2191,16 @@ impl PullRequestsPane {
                     ),
             )
             .children(thread.comments.iter().map(|c| {
-                div()
-                    .text_sm()
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{}:", c.author.login)))
-                            .child(div().min_w_0().child(c.body.clone())),
-                    )
+                div().text_sm().child(
+                    h_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("{}:", c.author.login)),
+                        )
+                        .child(div().min_w_0().child(c.body.clone())),
+                )
             }))
             .when(replying, |d| {
                 d.child(Textarea::new(&self.inputs.reply).small()).child(
@@ -2102,7 +2248,10 @@ impl PullRequestsPane {
 
     fn render_review_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.theme().clone();
-        let threads: Vec<ReviewThread> = self.detail.as_ref().map_or(Vec::new(), |d| d.threads.clone());
+        let threads: Vec<ReviewThread> = self
+            .detail
+            .as_ref()
+            .map_or(Vec::new(), |d| d.threads.clone());
         let section = |title: String| {
             div()
                 .pt_2()
@@ -2127,7 +2276,9 @@ impl PullRequestsPane {
                             Button::new("pr-add-line-comment")
                                 .xsmall()
                                 .label("Add to Review")
-                                .on_click(cx.listener(|this, _, window, cx| this.add_line_comment(window, cx))),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.add_line_comment(window, cx)
+                                })),
                         ),
                     )
             }
@@ -2141,32 +2292,34 @@ impl PullRequestsPane {
 
         let mut inline: Vec<usize> = self.placement.inline.values().flatten().copied().collect();
         inline.sort_unstable();
-        let pending = v_flex().gap_1().children(self.draft.comments.iter().map(|c| {
-            let id = c.id;
-            h_flex()
-                .gap_2()
-                .text_sm()
-                .child(div().flex_none().text_color(theme::modified(cx)).child("✎"))
-                .child(
-                    div()
-                        .flex_none()
-                        .text_xs()
-                        .text_color(t.muted_foreground)
-                        .child(logic::location_text(&c.path, c.side, Some(c.line))),
-                )
-                .child(div().flex_1().min_w_0().child(c.body.clone()))
-                .child(
-                    Button::new(("pr-pending-remove", id as usize))
-                        .xsmall()
-                        .ghost()
-                        .label("Remove")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.draft.remove(id);
-                            this.sync_annotations(cx);
-                            cx.notify();
-                        })),
-                )
-        }));
+        let pending = v_flex()
+            .gap_1()
+            .children(self.draft.comments.iter().map(|c| {
+                let id = c.id;
+                h_flex()
+                    .gap_2()
+                    .text_sm()
+                    .child(div().flex_none().text_color(theme::modified(cx)).child("✎"))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(t.muted_foreground)
+                            .child(logic::location_text(&c.path, c.side, Some(c.line))),
+                    )
+                    .child(div().flex_1().min_w_0().child(c.body.clone()))
+                    .child(
+                        Button::new(("pr-pending-remove", id as usize))
+                            .xsmall()
+                            .ghost()
+                            .label("Remove")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.draft.remove(id);
+                                this.sync_annotations(cx);
+                                cx.notify();
+                            })),
+                    )
+            }));
         let n_pending = self.draft.comments.len();
         let submit = h_flex()
             .gap_1()
@@ -2209,7 +2362,11 @@ impl PullRequestsPane {
             .p_2()
             .child(composer)
             .child(section(format!("Threads in this diff ({})", inline.len())))
-            .children(inline.iter().map(|&i| self.render_thread(i, &threads[i], cx)))
+            .children(
+                inline
+                    .iter()
+                    .map(|&i| self.render_thread(i, &threads[i], cx)),
+            )
             .when(!self.placement.elsewhere.is_empty(), |d| {
                 d.child(section(format!(
                     "Threads outside the shown context ({})",
@@ -2226,7 +2383,10 @@ impl PullRequestsPane {
                 d.child(
                     h_flex()
                         .gap_2()
-                        .child(section(format!("Outdated threads ({})", self.placement.outdated.len())))
+                        .child(section(format!(
+                            "Outdated threads ({})",
+                            self.placement.outdated.len()
+                        )))
                         .child(
                             Button::new("pr-toggle-outdated")
                                 .xsmall()
@@ -2247,7 +2407,9 @@ impl PullRequestsPane {
                     )
                 })
             })
-            .child(section(format!("Your pending review ({n_pending} line comments)")))
+            .child(section(format!(
+                "Your pending review ({n_pending} line comments)"
+            )))
             .child(pending)
             .child(Textarea::new(&self.inputs.review_body).small())
             .child(submit)
@@ -2262,23 +2424,30 @@ impl PullRequestsPane {
             &form.branches,
             form.default_base.as_deref(),
             &form.head,
-            if form.branches.iter().any(|b| *b == query) { "" } else { &query },
+            if form.branches.contains(&query) {
+                ""
+            } else {
+                &query
+            },
             8,
         );
         let base_state = form.base.clone();
         let label = |s: &'static str| div().text_xs().text_color(t.muted_foreground).child(s);
-        let chips = h_flex().gap_1().flex_wrap().children(suggestions.into_iter().enumerate().map(|(i, b)| {
-            let state = base_state.clone();
-            let selected = b == query;
-            Button::new(("pr-base", i))
-                .xsmall()
-                .ghost()
-                .selected(selected)
-                .label(b.clone())
-                .on_click(move |_, window, cx| {
-                    state.update(cx, |s, cx| s.set_value(b.clone(), window, cx));
-                })
-        }));
+        let chips = h_flex()
+            .gap_1()
+            .flex_wrap()
+            .children(suggestions.into_iter().enumerate().map(|(i, b)| {
+                let state = base_state.clone();
+                let selected = b == query;
+                Button::new(("pr-base", i))
+                    .xsmall()
+                    .ghost()
+                    .selected(selected)
+                    .label(b.clone())
+                    .on_click(move |_, window, cx| {
+                        state.update(cx, |s, cx| s.set_value(b.clone(), window, cx));
+                    })
+            }));
         let busy = form.busy;
         let draft = form.draft;
         div()
@@ -2321,20 +2490,24 @@ impl PullRequestsPane {
                         h_flex()
                             .gap_2()
                             .justify_end()
-                            .child(
-                                Button::new("pr-create-cancel")
-                                    .label("Cancel")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.create = None;
-                                        cx.notify();
-                                    })),
-                            )
+                            .child(Button::new("pr-create-cancel").label("Cancel").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.create = None;
+                                    cx.notify();
+                                }),
+                            ))
                             .child(
                                 Button::new("pr-create-ok")
                                     .primary()
-                                    .label(if busy { "Creating…" } else { "Create Pull Request" })
+                                    .label(if busy {
+                                        "Creating…"
+                                    } else {
+                                        "Create Pull Request"
+                                    })
                                     .disabled(busy)
-                                    .on_click(cx.listener(|this, _, window, cx| this.submit_create(window, cx))),
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.submit_create(window, cx)
+                                    })),
                             ),
                     ),
             )

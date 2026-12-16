@@ -209,9 +209,10 @@ impl GitHub {
     }
 
     fn reviewers(&self, number: u64, requested: &[GhUser]) -> Result<Vec<Reviewer>> {
-        let reviews: Vec<GhReview> = self
-            .client
-            .get_paged(&self.path(&format!("/pulls/{number}/reviews?per_page=100")), 1000)?;
+        let reviews: Vec<GhReview> = self.client.get_paged(
+            &self.path(&format!("/pulls/{number}/reviews?per_page=100")),
+            1000,
+        )?;
         Ok(latest_verdicts(&reviews, requested))
     }
 }
@@ -405,7 +406,11 @@ impl GhPull {
                 _ => PrState::Closed,
             },
             draft: self.draft.unwrap_or(false),
-            author: self.user.as_ref().map(GhUser::to_user).unwrap_or_else(ghost),
+            author: self
+                .user
+                .as_ref()
+                .map(GhUser::to_user)
+                .unwrap_or_else(ghost),
             head_ref: self.head.ref_name.clone(),
             head_sha: self.head.sha.clone(),
             head_repo_clone_url: if self.is_fork() {
@@ -510,7 +515,11 @@ impl GhComment {
     fn to_comment(&self) -> Comment {
         Comment {
             id: self.id.to_string(),
-            author: self.user.as_ref().map(GhUser::to_user).unwrap_or_else(ghost),
+            author: self
+                .user
+                .as_ref()
+                .map(GhUser::to_user)
+                .unwrap_or_else(ghost),
             body: self.body.clone().unwrap_or_default(),
             created_at: self.created_at,
             web_url: self.html_url.clone(),
@@ -625,7 +634,11 @@ impl Forge for GitHub {
             _ => None,
         };
         let mut prs: Vec<PullRequest> = match qualifier {
-            None => self.pulls(state, limit)?.iter().map(GhPull::to_pr).collect(),
+            None => self
+                .pulls(state, limit)?
+                .iter()
+                .map(GhPull::to_pr)
+                .collect(),
             Some(q) => {
                 let numbers = self.search_numbers(state, q, limit)?;
                 if numbers.is_empty() {
@@ -638,10 +651,8 @@ impl Forge for GitHub {
                     .iter()
                     .map(|p| (p.number, p.to_pr()))
                     .collect();
-                let mut out: Vec<PullRequest> = numbers
-                    .iter()
-                    .filter_map(|n| by_number.remove(n))
-                    .collect();
+                let mut out: Vec<PullRequest> =
+                    numbers.iter().filter_map(|n| by_number.remove(n)).collect();
                 // Older PRs beyond the pull list: fetch them one by one.
                 let missing: Vec<u64> = numbers
                     .iter()
@@ -732,7 +743,12 @@ impl Forge for GitHub {
                     line: t.line,
                     resolved: t.is_resolved,
                     outdated: t.is_outdated,
-                    comments: t.comments.nodes.iter().map(GqlComment::to_comment).collect(),
+                    comments: t
+                        .comments
+                        .nodes
+                        .iter()
+                        .map(GqlComment::to_comment)
+                        .collect(),
                 });
             }
             let next = threads
@@ -996,7 +1012,12 @@ mod tests {
                 }),
             );
         }
-        route("POST", "/graphql", 200, json!({ "data": { "repository": repo } }))
+        route(
+            "POST",
+            "/graphql",
+            200,
+            json!({ "data": { "repository": repo } }),
+        )
     }
 
     #[test]
@@ -1069,7 +1090,12 @@ mod tests {
                 200,
                 json!([pull(1, "open", None, false), pull(3, "open", None, false)]),
             ),
-            route("GET", "/repos/octo/app/pulls/9", 200, pull(9, "open", None, false)),
+            route(
+                "GET",
+                "/repos/octo/app/pulls/9",
+                200,
+                pull(9, "open", None, false),
+            ),
             graphql_enrich_route(&[3, 9]),
         ]);
         let g = gh(&srv.base);
@@ -1078,15 +1104,15 @@ mod tests {
         assert_eq!(nums, [3, 9]);
         let s = seen(&srv);
         assert!(
-            s[0].url.contains("q=repo%3Aocto/app+is%3Apr+is%3Aopen+author%3A%40me"),
+            s[0].url
+                .contains("q=repo%3Aocto/app+is%3Apr+is%3Aopen+author%3A%40me"),
             "{}",
             s[0].url
         );
         g.list_query(PrQuery::ReviewRequested, 30).unwrap();
         let s = seen(&srv);
         assert!(
-            s.iter()
-                .any(|r| r.url.contains("review-requested%3A%40me")),
+            s.iter().any(|r| r.url.contains("review-requested%3A%40me")),
             "{s:?}"
         );
     }
@@ -1099,7 +1125,12 @@ mod tests {
             200,
             json!({ "items": [] }),
         )]);
-        assert!(gh(&srv.base).list_query(PrQuery::Mine, 30).unwrap().is_empty());
+        assert!(
+            gh(&srv.base)
+                .list_query(PrQuery::Mine, 30)
+                .unwrap()
+                .is_empty()
+        );
         assert_eq!(seen(&srv).len(), 1);
     }
 
@@ -1115,13 +1146,18 @@ mod tests {
         p["requested_reviewers"] = json!([user("carol"), user("bob")]);
         let sha = format!("{:040}", 7);
         let srv = mock::start(vec![
-            route("GET", "/repos/octo/app/pulls/7/reviews", 200, json!([
-                { "user": user("bob"), "state": "CHANGES_REQUESTED" },
-                { "user": user("dave"), "state": "APPROVED" },
-                { "user": user("dave"), "state": "COMMENTED" },
-                { "user": user("erin"), "state": "COMMENTED" },
-                { "user": user("me"), "state": "PENDING" },
-            ])),
+            route(
+                "GET",
+                "/repos/octo/app/pulls/7/reviews",
+                200,
+                json!([
+                    { "user": user("bob"), "state": "CHANGES_REQUESTED" },
+                    { "user": user("dave"), "state": "APPROVED" },
+                    { "user": user("dave"), "state": "COMMENTED" },
+                    { "user": user("erin"), "state": "COMMENTED" },
+                    { "user": user("me"), "state": "PENDING" },
+                ]),
+            ),
             route("GET", "/repos/octo/app/pulls/7", 200, p),
             route(
                 "GET",
@@ -1151,10 +1187,20 @@ mod tests {
         let d = gh(&srv.base).detail(7).unwrap();
         assert_eq!(d.body, "Fixes things");
         assert_eq!(d.mergeable, Some(true));
-        assert_eq!((d.additions, d.deletions, d.changed_files), (Some(12), Some(3), Some(2)));
+        assert_eq!(
+            (d.additions, d.deletions, d.changed_files),
+            (Some(12), Some(3), Some(2))
+        );
         assert_eq!(d.pr.comments_count, Some(4));
-        assert_eq!(d.merge_methods, vec![MergeMethod::Squash, MergeMethod::Rebase]);
-        let states: Vec<_> = d.checks.iter().map(|c| (c.name.as_str(), c.state)).collect();
+        assert_eq!(
+            d.merge_methods,
+            vec![MergeMethod::Squash, MergeMethod::Rebase]
+        );
+        let states: Vec<_> = d
+            .checks
+            .iter()
+            .map(|c| (c.name.as_str(), c.state))
+            .collect();
         assert_eq!(
             states,
             [
@@ -1191,7 +1237,12 @@ mod tests {
                     "created_at": "2026-01-05T00:00:00Z", "html_url": format!("https://x/{id}") })
         };
         let srv = mock::start(vec![
-            route("GET", "/repos/octo/app/issues/4/comments?page=2", 200, json!([c(3)])),
+            route(
+                "GET",
+                "/repos/octo/app/issues/4/comments?page=2",
+                200,
+                json!([c(3)]),
+            ),
             (
                 "GET",
                 "/repos/octo/app/issues/4/comments".into(),
@@ -1251,7 +1302,10 @@ mod tests {
         assert_eq!(threads[0].side, Side::Right);
         assert_eq!(threads[0].line, Some(12));
         assert_eq!(threads[0].comments.len(), 2);
-        assert_eq!(threads[0].comments[0].author.display_name.as_deref(), Some("Rev"));
+        assert_eq!(
+            threads[0].comments[0].author.display_name.as_deref(),
+            Some("Rev")
+        );
         assert!(threads[1].resolved && threads[1].outdated);
         assert_eq!(threads[1].side, Side::Left);
         assert_eq!(threads[1].line, None);
@@ -1280,7 +1334,10 @@ mod tests {
     fn enterprise_graphql_endpoint() {
         let g = gh("https://ghe.corp/api/v3");
         assert_eq!(g.graphql_url(), "https://ghe.corp/api/graphql");
-        assert_eq!(gh("https://api.github.com").graphql_url(), "https://api.github.com/graphql");
+        assert_eq!(
+            gh("https://api.github.com").graphql_url(),
+            "https://api.github.com/graphql"
+        );
     }
 
     #[test]
@@ -1300,11 +1357,32 @@ mod tests {
         g.set_thread_resolved(3, "T1", true).unwrap();
         g.set_thread_resolved(3, "T1", false).unwrap();
         let s = seen(&srv);
-        let bodies: Vec<Value> = s.iter().map(|r| serde_json::from_str(&r.body).unwrap()).collect();
-        assert!(bodies[0]["query"].as_str().unwrap().contains("addPullRequestReviewThreadReply"));
-        assert_eq!(bodies[0]["variables"], json!({ "thread": "T1", "body": "thanks" }));
-        assert!(bodies[1]["query"].as_str().unwrap().contains("resolveReviewThread("));
-        assert!(bodies[2]["query"].as_str().unwrap().contains("unresolveReviewThread("));
+        let bodies: Vec<Value> = s
+            .iter()
+            .map(|r| serde_json::from_str(&r.body).unwrap())
+            .collect();
+        assert!(
+            bodies[0]["query"]
+                .as_str()
+                .unwrap()
+                .contains("addPullRequestReviewThreadReply")
+        );
+        assert_eq!(
+            bodies[0]["variables"],
+            json!({ "thread": "T1", "body": "thanks" })
+        );
+        assert!(
+            bodies[1]["query"]
+                .as_str()
+                .unwrap()
+                .contains("resolveReviewThread(")
+        );
+        assert!(
+            bodies[2]["query"]
+                .as_str()
+                .unwrap()
+                .contains("unresolveReviewThread(")
+        );
     }
 
     #[test]
@@ -1321,8 +1399,18 @@ mod tests {
             ReviewEvent::RequestChanges,
             "Please fix",
             &[
-                NewLineComment { path: "a.rs".into(), side: Side::Right, line: 3, body: "here".into() },
-                NewLineComment { path: "b.rs".into(), side: Side::Left, line: 9, body: "gone".into() },
+                NewLineComment {
+                    path: "a.rs".into(),
+                    side: Side::Right,
+                    line: 3,
+                    body: "here".into(),
+                },
+                NewLineComment {
+                    path: "b.rs".into(),
+                    side: Side::Left,
+                    line: 9,
+                    body: "gone".into(),
+                },
             ],
         )
         .unwrap();
@@ -1349,13 +1437,26 @@ mod tests {
         let mut p = pull(4, "open", None, false);
         p["head"]["ref"] = json!("feat/x");
         let srv = mock::start(vec![
-            route("PUT", "/repos/octo/app/pulls/4/merge", 200, json!({ "merged": true })),
+            route(
+                "PUT",
+                "/repos/octo/app/pulls/4/merge",
+                200,
+                json!({ "merged": true }),
+            ),
             route("GET", "/repos/octo/app/pulls/4", 200, p),
-            route("DELETE", "/repos/octo/app/git/refs/heads/feat/x", 204, json!({})),
+            route(
+                "DELETE",
+                "/repos/octo/app/git/refs/heads/feat/x",
+                204,
+                json!({}),
+            ),
         ]);
         gh(&srv.base).merge(4, MergeMethod::Squash, true).unwrap();
         let s = seen(&srv);
-        let methods: Vec<_> = s.iter().map(|r| (r.method.as_str(), r.url.as_str())).collect();
+        let methods: Vec<_> = s
+            .iter()
+            .map(|r| (r.method.as_str(), r.url.as_str()))
+            .collect();
         assert_eq!(
             methods,
             [
@@ -1372,16 +1473,40 @@ mod tests {
     #[test]
     fn merge_keeps_fork_branches_and_reports_conflicts() {
         let srv = mock::start(vec![
-            route("PUT", "/repos/octo/app/pulls/4/merge", 200, json!({ "merged": true })),
-            route("GET", "/repos/octo/app/pulls/4", 200, pull(4, "open", None, true)),
-            route("PUT", "/repos/octo/app/pulls/5/merge", 405, json!({ "message": "Pull Request is not mergeable" })),
-            route("GET", "/repos/octo/app/pulls/5", 200, pull(5, "open", None, false)),
+            route(
+                "PUT",
+                "/repos/octo/app/pulls/4/merge",
+                200,
+                json!({ "merged": true }),
+            ),
+            route(
+                "GET",
+                "/repos/octo/app/pulls/4",
+                200,
+                pull(4, "open", None, true),
+            ),
+            route(
+                "PUT",
+                "/repos/octo/app/pulls/5/merge",
+                405,
+                json!({ "message": "Pull Request is not mergeable" }),
+            ),
+            route(
+                "GET",
+                "/repos/octo/app/pulls/5",
+                200,
+                pull(5, "open", None, false),
+            ),
         ]);
         let g = gh(&srv.base);
         g.merge(4, MergeMethod::Merge, true).unwrap();
         assert!(!seen(&srv).iter().any(|r| r.method == "DELETE"));
         match g.merge(5, MergeMethod::Rebase, true) {
-            Err(Error::Http { status: 405, message, .. }) => {
+            Err(Error::Http {
+                status: 405,
+                message,
+                ..
+            }) => {
                 assert!(message.contains("not mergeable"))
             }
             other => panic!("{other:?}"),
@@ -1392,9 +1517,24 @@ mod tests {
     #[test]
     fn merge_ignores_already_deleted_branch() {
         let srv = mock::start(vec![
-            route("PUT", "/repos/octo/app/pulls/4/merge", 200, json!({ "merged": true })),
-            route("GET", "/repos/octo/app/pulls/4", 200, pull(4, "open", None, false)),
-            route("DELETE", "/repos/octo/app/git/refs", 422, json!({ "message": "Reference does not exist" })),
+            route(
+                "PUT",
+                "/repos/octo/app/pulls/4/merge",
+                200,
+                json!({ "merged": true }),
+            ),
+            route(
+                "GET",
+                "/repos/octo/app/pulls/4",
+                200,
+                pull(4, "open", None, false),
+            ),
+            route(
+                "DELETE",
+                "/repos/octo/app/git/refs",
+                422,
+                json!({ "message": "Reference does not exist" }),
+            ),
         ]);
         gh(&srv.base).merge(4, MergeMethod::Merge, true).unwrap();
     }
@@ -1421,7 +1561,9 @@ mod tests {
     #[test]
     fn fetch_spec_uses_pull_ref() {
         let g = gh("http://unused");
-        let pr: PullRequest = GhPull::deserialize(pull(12, "open", None, true)).unwrap().to_pr();
+        let pr: PullRequest = GhPull::deserialize(pull(12, "open", None, true))
+            .unwrap()
+            .to_pr();
         let spec = g.fetch_spec(&pr);
         assert_eq!(spec.remote, "origin");
         assert_eq!(spec.refspec, "refs/pull/12/head:refs/fuji/pr/12");
@@ -1431,10 +1573,22 @@ mod tests {
     #[test]
     fn check_state_mapping() {
         assert_eq!(check_run_state("queued", None), ChecksState::Pending);
-        assert_eq!(check_run_state("completed", Some("success")), ChecksState::Success);
-        assert_eq!(check_run_state("completed", Some("timed_out")), ChecksState::Failure);
-        assert_eq!(check_run_state("completed", Some("cancelled")), ChecksState::Failure);
-        assert_eq!(check_run_state("completed", Some("neutral")), ChecksState::Neutral);
+        assert_eq!(
+            check_run_state("completed", Some("success")),
+            ChecksState::Success
+        );
+        assert_eq!(
+            check_run_state("completed", Some("timed_out")),
+            ChecksState::Failure
+        );
+        assert_eq!(
+            check_run_state("completed", Some("cancelled")),
+            ChecksState::Failure
+        );
+        assert_eq!(
+            check_run_state("completed", Some("neutral")),
+            ChecksState::Neutral
+        );
         assert_eq!(status_state("pending"), ChecksState::Pending);
         assert_eq!(status_state("error"), ChecksState::Failure);
         assert_eq!(rollup_state("EXPECTED"), ChecksState::Pending);
@@ -1442,8 +1596,14 @@ mod tests {
         use ChecksState::*;
         assert_eq!(summarize_checks(&[]), None);
         assert_eq!(summarize_checks(&[Neutral, Success]), Some(Success));
-        assert_eq!(summarize_checks(&[Success, Pending, Neutral]), Some(Pending));
-        assert_eq!(summarize_checks(&[Pending, Failure, Success]), Some(Failure));
+        assert_eq!(
+            summarize_checks(&[Success, Pending, Neutral]),
+            Some(Pending)
+        );
+        assert_eq!(
+            summarize_checks(&[Pending, Failure, Success]),
+            Some(Failure)
+        );
         assert_eq!(summarize_checks(&[Neutral]), Some(Neutral));
     }
 }

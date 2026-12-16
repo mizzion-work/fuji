@@ -49,7 +49,11 @@ fn new_ref(f: &FileDiff, l: &DiffLine) -> Option<LineRef> {
 pub fn row_line(files: &[FileDiff], rows: &[Row], ix: usize, side: Side) -> Option<LineRef> {
     let line = |file: usize, hunk: usize, i: usize| files.get(file)?.hunks.get(hunk)?.lines.get(i);
     match *rows.get(ix)? {
-        Row::Line { file, hunk, line: i } => {
+        Row::Line {
+            file,
+            hunk,
+            line: i,
+        } => {
             let (f, l) = (&files[file], line(file, hunk, i)?);
             match (l.kind, side) {
                 (LineKind::Removed, _) | (LineKind::Context, Side::Old) => old_ref(f, l),
@@ -88,9 +92,11 @@ fn is_line(f: &FileDiff, l: &DiffLine, target: &LineRef) -> bool {
 pub fn find_row(files: &[FileDiff], rows: &[Row], target: &LineRef) -> Option<usize> {
     let line = |file: usize, hunk: usize, i: usize| files.get(file)?.hunks.get(hunk)?.lines.get(i);
     rows.iter().position(|r| match *r {
-        Row::Line { file, hunk, line: i } => {
-            line(file, hunk, i).is_some_and(|l| is_line(&files[file], l, target))
-        }
+        Row::Line {
+            file,
+            hunk,
+            line: i,
+        } => line(file, hunk, i).is_some_and(|l| is_line(&files[file], l, target)),
         Row::Split {
             file,
             hunk,
@@ -136,16 +142,27 @@ impl Annotations {
 
     /// The label for a rendered line: its new-side line first, then its
     /// old-side line. `only` restricts to one side (split columns).
-    pub fn for_line(&self, f: &FileDiff, l: &DiffLine, only: Option<LineSide>) -> Option<&SharedString> {
+    pub fn for_line(
+        &self,
+        f: &FileDiff,
+        l: &DiffLine,
+        only: Option<LineSide>,
+    ) -> Option<&SharedString> {
         if self.is_empty() {
             return None;
         }
         let new = (only != Some(LineSide::Old))
-            .then(|| l.new_no.and_then(|n| self.get(&f.new_path, LineSide::New, n)))
+            .then(|| {
+                l.new_no
+                    .and_then(|n| self.get(&f.new_path, LineSide::New, n))
+            })
             .flatten();
         new.or_else(|| {
             (only != Some(LineSide::New))
-                .then(|| l.old_no.and_then(|n| self.get(&f.old_path, LineSide::Old, n)))
+                .then(|| {
+                    l.old_no
+                        .and_then(|n| self.get(&f.old_path, LineSide::Old, n))
+                })
                 .flatten()
         })
     }
@@ -192,11 +209,26 @@ mod tests {
             row_line(&files, &rows, 4, Side::Both),
             Some(r("new.txt", LineSide::New, 2))
         );
-        assert_eq!(find_row(&files, &rows, &r("new.txt", LineSide::New, 2)), Some(4));
-        assert_eq!(find_row(&files, &rows, &r("old.txt", LineSide::Old, 2)), Some(2));
-        assert_eq!(find_row(&files, &rows, &r("new.txt", LineSide::New, 3)), Some(5));
-        assert_eq!(find_row(&files, &rows, &r("old.txt", LineSide::New, 3)), None);
-        assert_eq!(find_row(&files, &rows, &r("new.txt", LineSide::New, 99)), None);
+        assert_eq!(
+            find_row(&files, &rows, &r("new.txt", LineSide::New, 2)),
+            Some(4)
+        );
+        assert_eq!(
+            find_row(&files, &rows, &r("old.txt", LineSide::Old, 2)),
+            Some(2)
+        );
+        assert_eq!(
+            find_row(&files, &rows, &r("new.txt", LineSide::New, 3)),
+            Some(5)
+        );
+        assert_eq!(
+            find_row(&files, &rows, &r("old.txt", LineSide::New, 3)),
+            None
+        );
+        assert_eq!(
+            find_row(&files, &rows, &r("new.txt", LineSide::New, 99)),
+            None
+        );
     }
 
     #[test]
@@ -217,8 +249,14 @@ mod tests {
             row_line(&files, &rows, 3, Side::Both),
             Some(r("old.txt", LineSide::Old, 3))
         );
-        assert_eq!(find_row(&files, &rows, &r("old.txt", LineSide::Old, 3)), Some(3));
-        assert_eq!(find_row(&files, &rows, &r("new.txt", LineSide::New, 3)), Some(4));
+        assert_eq!(
+            find_row(&files, &rows, &r("old.txt", LineSide::Old, 3)),
+            Some(3)
+        );
+        assert_eq!(
+            find_row(&files, &rows, &r("new.txt", LineSide::New, 3)),
+            Some(4)
+        );
     }
 
     #[test]
@@ -230,10 +268,23 @@ mod tests {
         ]);
         let h = &files[0].hunks[0];
         // "+B" is new line 2.
-        assert_eq!(a.for_line(&files[0], &h.lines[3], None).map(|s| s.as_ref()), Some("2 comments"));
+        assert_eq!(
+            a.for_line(&files[0], &h.lines[3], None).map(|s| s.as_ref()),
+            Some("2 comments")
+        );
         // " a" has no new-side label but an old-side one.
-        assert_eq!(a.for_line(&files[0], &h.lines[0], None).map(|s| s.as_ref()), Some("old"));
-        assert_eq!(a.for_line(&files[0], &h.lines[0], Some(LineSide::New)), None);
-        assert!(Annotations::default().for_line(&files[0], &h.lines[0], None).is_none());
+        assert_eq!(
+            a.for_line(&files[0], &h.lines[0], None).map(|s| s.as_ref()),
+            Some("old")
+        );
+        assert_eq!(
+            a.for_line(&files[0], &h.lines[0], Some(LineSide::New)),
+            None
+        );
+        assert!(
+            Annotations::default()
+                .for_line(&files[0], &h.lines[0], None)
+                .is_none()
+        );
     }
 }

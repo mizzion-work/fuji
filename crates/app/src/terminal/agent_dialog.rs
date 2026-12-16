@@ -2,9 +2,9 @@
 //! repository or a new one (branch + base), and open a terminal tab there
 //! running the profile's command in the login shell.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::cell::Cell;
 
 use git_core::Worktree;
 use git_core::worktree::WorktreeTarget;
@@ -26,7 +26,10 @@ use crate::repo_view::{GitOp, RepoView};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AgentTarget {
     Existing(PathBuf),
-    NewWorktree { branch: String, base: Option<String> },
+    NewWorktree {
+        branch: String,
+        base: Option<String>,
+    },
 }
 
 /// What the dialog returns.
@@ -45,7 +48,13 @@ pub fn new_worktree_path(main_workdir: &Path, branch: &str) -> PathBuf {
         .unwrap_or_else(|| "repo".into());
     let slug: String = branch
         .chars()
-        .map(|c| if c == '/' || c.is_whitespace() { '-' } else { c })
+        .map(|c| {
+            if c == '/' || c.is_whitespace() {
+                '-'
+            } else {
+                c
+            }
+        })
         .collect();
     main_workdir
         .parent()
@@ -65,13 +74,7 @@ pub fn choice_from(
 ) -> Result<AgentChoice, &'static str> {
     let profile = profiles.get(profile).cloned().ok_or("Pick a profile.")?;
     let target = match target {
-        Some(i) => AgentTarget::Existing(
-            worktrees
-                .get(i)
-                .ok_or("Pick a worktree.")?
-                .path
-                .clone(),
-        ),
+        Some(i) => AgentTarget::Existing(worktrees.get(i).ok_or("Pick a worktree.")?.path.clone()),
         None => {
             let branch = branch.trim();
             if branch.is_empty() {
@@ -131,11 +134,7 @@ fn option_row(
         .rounded_sm()
         .cursor_pointer()
         .border_1()
-        .border_color(if selected {
-            theme.ring
-        } else {
-            theme.border
-        })
+        .border_color(if selected { theme.ring } else { theme.border })
         .when(selected, |d| d.bg(theme.secondary))
         .hover(|s| s.bg(theme.muted))
         .on_click(cx.listener(move |this, _, _, cx| {

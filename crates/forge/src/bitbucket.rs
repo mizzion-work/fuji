@@ -180,6 +180,14 @@ impl Forge for Bitbucket {
     fn list(&self, filter: PrFilter, limit: usize) -> Result<Vec<PullRequest>> {
         self.list_involving(filter, Involvement::Any, limit)
     }
+    fn list_query(&self, query: PrQuery, limit: usize) -> Result<Vec<PullRequest>> {
+        let involvement = match query {
+            PrQuery::Mine => Involvement::Authored,
+            PrQuery::ReviewRequested => Involvement::ReviewRequested,
+            PrQuery::Open | PrQuery::Closed | PrQuery::All => Involvement::Any,
+        };
+        self.list_involving(query.state_filter(), involvement, limit)
+    }
     fn detail(&self, number: u64) -> Result<PullRequestDetail> {
         let pr: BbPr = self.client.get(&self.pr_path(number))?;
         let statuses: Vec<BbStatus> = self.get_values(
@@ -384,7 +392,7 @@ impl Forge for Bitbucket {
         Ok(pr.into_pr(None))
     }
     fn fetch_spec(&self, pr: &PullRequest) -> FetchSpec {
-        let local_ref = format!("refs/remotes/{}/pr/{}", self.repo.remote, pr.number);
+        let local_ref = format!("refs/fuji/pr/{}", pr.number);
         FetchSpec {
             remote: pr
                 .head_repo_clone_url
@@ -1091,8 +1099,8 @@ mod tests {
         let mut pr = p.into_pr(None);
         let spec = b.fetch_spec(&pr);
         assert_eq!(spec.remote, "origin");
-        assert_eq!(spec.refspec, "+refs/heads/feat:refs/remotes/origin/pr/3");
-        assert_eq!(spec.local_ref, "refs/remotes/origin/pr/3");
+        assert_eq!(spec.refspec, "+refs/heads/feat:refs/fuji/pr/3");
+        assert_eq!(spec.local_ref, "refs/fuji/pr/3");
         pr.head_repo_clone_url = Some("https://bitbucket.org/fork/app.git".into());
         assert_eq!(
             b.fetch_spec(&pr).remote,

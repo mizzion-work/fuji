@@ -783,11 +783,10 @@ pub fn branches_containing(repo: &Repo, oid: &Oid) -> git_core::Result<Vec<Strin
     for line in out.lines().map(str::trim) {
         if let Some(b) = line.strip_prefix("refs/heads/") {
             locals.push(b.to_string());
-        } else if let Some(r) = line.strip_prefix("refs/remotes/") {
-            if !r.ends_with("/HEAD") {
+        } else if let Some(r) = line.strip_prefix("refs/remotes/")
+            && !r.ends_with("/HEAD") {
                 remotes.push(r.to_string());
             }
-        }
     }
     locals.sort();
     remotes.sort();
@@ -2445,12 +2444,10 @@ mod tests {
     #[test]
     fn multi_summary_contiguous_and_not() {
         // Graph order: d (row 0) -> c -> b -> a (root).
-        let commits = vec![
-            commit('d', Some('c'), "Ann", 40),
+        let commits = [commit('d', Some('c'), "Ann", 40),
             commit('c', Some('b'), "Bob", 30),
             commit('b', Some('a'), "Ann", 20),
-            commit('a', None, "Cid", 10),
-        ];
+            commit('a', None, "Cid", 10)];
         let lookup = |o: &Oid| {
             commits
                 .iter()

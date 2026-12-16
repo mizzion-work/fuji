@@ -310,6 +310,14 @@ impl Forge for GitLab {
     fn list(&self, filter: PrFilter, limit: usize) -> Result<Vec<PullRequest>> {
         self.list_involving(filter, Involvement::Any, limit)
     }
+    fn list_query(&self, query: PrQuery, limit: usize) -> Result<Vec<PullRequest>> {
+        let involvement = match query {
+            PrQuery::Mine => Involvement::Authored,
+            PrQuery::ReviewRequested => Involvement::ReviewRequested,
+            PrQuery::Open | PrQuery::Closed | PrQuery::All => Involvement::Any,
+        };
+        self.list_involving(query.state_filter(), involvement, limit)
+    }
     fn detail(&self, number: u64) -> Result<PullRequestDetail> {
         let mr: GlMr = self.client.get(&self.mr_path(number))?;
         let project: GlProject = self.client.get(&self.project())?;
@@ -538,7 +546,7 @@ impl Forge for GitLab {
         Ok(mr.into_pr(None, None))
     }
     fn fetch_spec(&self, pr: &PullRequest) -> FetchSpec {
-        let local_ref = format!("refs/remotes/{}/pr/{}", self.repo.remote, pr.number);
+        let local_ref = format!("refs/fuji/pr/{}", pr.number);
         FetchSpec {
             remote: self.repo.remote.clone(),
             refspec: format!("+refs/merge-requests/{}/head:{local_ref}", pr.number),
@@ -1361,11 +1369,8 @@ mod tests {
         let pr: GlMr = serde_json::from_value(pr).unwrap();
         let spec = g.fetch_spec(&pr.into_pr(None, None));
         assert_eq!(spec.remote, "origin");
-        assert_eq!(
-            spec.refspec,
-            "+refs/merge-requests/7/head:refs/remotes/origin/pr/7"
-        );
-        assert_eq!(spec.local_ref, "refs/remotes/origin/pr/7");
+        assert_eq!(spec.refspec, "+refs/merge-requests/7/head:refs/fuji/pr/7");
+        assert_eq!(spec.local_ref, "refs/fuji/pr/7");
         assert_eq!(g.kind(), ProviderKind::GitLab);
         assert_eq!(g.repo().owner, "grp/sub");
     }
