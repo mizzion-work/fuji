@@ -899,6 +899,12 @@ pub fn file_menu(menu: PopupMenu, repo: &Entity<RepoView>, t: &FileTarget) -> Po
             blame_view::open_file(r.clone(), tt.path.clone(), tt.rev.clone(), w, cx)
         }),
     );
+    let (r, p) = (repo.clone(), t.path.clone());
+    let edit = item(
+        "Open Working Copy in Editor",
+        true,
+        Box::new(move |w, cx| crate::editor::open_file(&r, p.clone().into(), None, w, cx)),
+    );
     let (r, tt) = (repo.clone(), t.clone());
     let checkout = item(
         "Checkout This Version…",
@@ -916,6 +922,7 @@ pub fn file_menu(menu: PopupMenu, repo: &Entity<RepoView>, t: &FileTarget) -> Po
         .item(history)
         .item(blame)
         .item(open)
+        .item(edit)
         .separator()
         .item(checkout)
         .item(save)

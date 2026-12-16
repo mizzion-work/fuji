@@ -605,6 +605,9 @@ impl ChangesPane {
                 .repo
                 .update(cx, |rv, cx| ops::ignore(rv, pattern, target, window, cx)),
             MenuCmd::Open(p) => ops::open_path(ops::OpenKind::Open, workdir.join(p), window, cx),
+            MenuCmd::OpenInEditor(p) => {
+                crate::editor::open_file(&self.repo, p.into(), None, window, cx)
+            }
             MenuCmd::Reveal(p) => {
                 ops::open_path(ops::OpenKind::Reveal, workdir.join(p), window, cx)
             }
