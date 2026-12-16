@@ -30,9 +30,16 @@
 //! * Keys (when focused): `]` / ⌥↓ next hunk, `[` / ⌥↑ previous hunk,
 //!   ⌘C copy selected lines (no `+`/`-`), ⌘A select all, Esc clear selection.
 //!
+//! * Line annotations (pull request review): `set_line_annotations` shows a
+//!   label at the end of given lines, `selected_line` tells which file line
+//!   the selection's head is on, and `reveal_line` scrolls to and selects a
+//!   line. See [`lines`].
+//!
 //! Pure logic lives in `rows` (row building, selection mapping, copy text,
-//! hunk navigation) and `load` (background loading); both are unit-tested.
+//! hunk navigation), `lines` (line references) and `load` (background
+//! loading); all are unit-tested.
 
+pub mod lines;
 pub mod load;
 pub mod rows;
 
@@ -62,6 +69,7 @@ use gpui_kit::{
 
 use crate::repo_view::{RepoEvent, RepoView, error_text};
 use crate::theme;
+use lines::{Annotations, LineRef, LineSide};
 use rows::{ContextLines, DiffPrefs, Layout, Row, RowSelection, Side};
 
 /// What a [`DiffView`] shows.
@@ -240,6 +248,7 @@ pub struct DiffView {
     dragging: bool,
     hunk_cursor: Option<usize>,
     image_mode: ImageMode,
+    annotations: Annotations,
     scroll: UniformListScrollHandle,
     list_state: ListState,
     focus_handle: FocusHandle,
@@ -282,6 +291,7 @@ impl DiffView {
             dragging: false,
             hunk_cursor: None,
             image_mode: ImageMode::SideBySide,
+            annotations: Annotations::default(),
             scroll: UniformListScrollHandle::new(),
             list_state: ListState::new(0, ListAlignment::Top, px(400.)),
             focus_handle: cx.focus_handle(),
@@ -319,6 +329,12 @@ impl DiffView {
         }
     }
 
+    /// Every file of the loaded diff (empty while loading).
+    #[allow(dead_code)] // shared API for the pane modules
+    pub fn files(&self) -> &[FileDiff] {
+        self.content.as_ref().map_or(&[], |c| &c.files)
+    }
+
     /// The rendered file: the only file, or (multi-file diffs) the file of
     /// the selection, if any.
     #[allow(dead_code)] // shared API for the pane modules
@@ -329,6 +345,47 @@ impl DiffView {
         }
         let sel = self.selection.as_ref()?;
         c.files.get(c.rows.get(sel.anchor)?.file())
+    }
+
+    // -------------------------------------------------------- annotations
+
+    /// Shows `label` at the end of each given line (replaces the previous set).
+    #[allow(dead_code)] // shared API for the pane modules
+    pub fn set_line_annotations(
+        &mut self,
+        items: Vec<(LineRef, SharedString)>,
+        cx: &mut Context<Self>,
+    ) {
+        let annotations = Annotations::new(items);
+        if annotations != self.annotations {
+            self.annotations = annotations;
+            cx.notify();
+        }
+    }
+
+    /// The file line under the selection's head row, if it is a line.
+    #[allow(dead_code)] // shared API for the pane modules
+    pub fn selected_line(&self) -> Option<LineRef> {
+        let (c, sel) = (self.content.as_ref()?, self.selection.as_ref()?);
+        lines::row_line(&c.files, &c.rows, sel.head, sel.side)
+    }
+
+    /// Scrolls to `target` and selects it. False when the diff doesn't show it.
+    #[allow(dead_code)] // shared API for the pane modules
+    pub fn reveal_line(&mut self, target: &LineRef, cx: &mut Context<Self>) -> bool {
+        let Some(c) = &self.content else { return false };
+        let Some(row) = lines::find_row(&c.files, &c.rows, target) else {
+            return false;
+        };
+        let side = match (self.prefs.layout, target.side) {
+            (Layout::Unified, _) => Side::Both,
+            (Layout::Split, LineSide::Old) => Side::Old,
+            (Layout::Split, LineSide::New) => Side::New,
+        };
+        self.selection = Some(RowSelection::single(row, side));
+        self.scroll_to_row(row.saturating_sub(3));
+        cx.notify();
+        true
     }
 
     // ------------------------------------------------------------ loading
@@ -824,6 +881,12 @@ impl DiffView {
                 l.old_no
             }));
         }
+        let only = match side {
+            Side::Both => None,
+            Side::Old => Some(LineSide::Old),
+            Side::New => Some(LineSide::New),
+        };
+        let note = self.annotations.for_line(&c.files[file], l, only).cloned();
         cell.child(
             div()
                 .flex_none()
@@ -839,6 +902,20 @@ impl DiffView {
                 .when(!wrap, |d| d.whitespace_nowrap())
                 .child(self.text_element(&l.text, &l.intra, word_bg)),
         )
+        .when_some(note, |d, note| {
+            d.child(
+                div()
+                    .flex_none()
+                    .mr_2()
+                    .px_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(col.marker)
+                    .text_color(col.marker)
+                    .whitespace_nowrap()
+                    .child(note),
+            )
+        })
     }
 
     fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {

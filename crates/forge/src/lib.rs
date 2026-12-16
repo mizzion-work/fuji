@@ -104,6 +104,49 @@ pub enum PrFilter {
     All,
 }
 
+/// What a list shows: [`PrFilter`] plus the per-user filters that need the
+/// signed-in user (added for the app's filter chips; see
+/// [`Forge::list_query`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum PrQuery {
+    #[default]
+    Open,
+    /// Closed and merged.
+    Closed,
+    All,
+    /// Open PRs authored by the signed-in user.
+    Mine,
+    /// Open PRs where the signed-in user's review is requested.
+    ReviewRequested,
+}
+
+impl PrQuery {
+    /// The state filter underneath.
+    pub fn state_filter(self) -> PrFilter {
+        match self {
+            PrQuery::Open | PrQuery::Mine | PrQuery::ReviewRequested => PrFilter::Open,
+            PrQuery::Closed => PrFilter::Closed,
+            PrQuery::All => PrFilter::All,
+        }
+    }
+}
+
+/// Combines individual check states: any failure fails, then any pending is
+/// pending, then any success passes; only neutral (skipped) checks are
+/// neutral. `None` when there are no checks.
+pub fn summarize_checks<'a>(states: impl IntoIterator<Item = &'a ChecksState>) -> Option<ChecksState> {
+    let mut out: Option<ChecksState> = None;
+    for s in states {
+        out = Some(match (out, *s) {
+            (_, ChecksState::Failure) | (Some(ChecksState::Failure), _) => ChecksState::Failure,
+            (_, ChecksState::Pending) | (Some(ChecksState::Pending), _) => ChecksState::Pending,
+            (_, ChecksState::Success) | (Some(ChecksState::Success), _) => ChecksState::Success,
+            _ => ChecksState::Neutral,
+        });
+    }
+    out
+}
+
 /// A user on the forge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct User {
@@ -262,6 +305,25 @@ pub trait Forge: Send + Sync {
     /// The signed-in user (validates credentials).
     fn current_user(&self) -> Result<User>;
     fn list(&self, filter: PrFilter, limit: usize) -> Result<Vec<PullRequest>>;
+    /// List with the richer [`PrQuery`]. The default implementation maps
+    /// `Open`/`Closed`/`All` to [`Forge::list`], filters `Mine` by
+    /// [`Forge::current_user`] and doesn't support `ReviewRequested`;
+    /// providers with a search API override it.
+    fn list_query(&self, query: PrQuery, limit: usize) -> Result<Vec<PullRequest>> {
+        match query {
+            PrQuery::Open | PrQuery::Closed | PrQuery::All => self.list(query.state_filter(), limit),
+            PrQuery::Mine => {
+                let me = self.current_user()?;
+                Ok(self
+                    .list(PrFilter::Open, limit.max(100))?
+                    .into_iter()
+                    .filter(|p| p.author.login == me.login)
+                    .take(limit)
+                    .collect())
+            }
+            PrQuery::ReviewRequested => Err(Error::Unsupported("the review-requested filter")),
+        }
+    }
     fn detail(&self, number: u64) -> Result<PullRequestDetail>;
     fn comments(&self, number: u64) -> Result<Vec<Comment>>;
     fn review_threads(&self, number: u64) -> Result<Vec<ReviewThread>>;
