@@ -47,6 +47,18 @@ pub fn op_state_text(state: &OpState) -> String {
     }
 }
 
+/// "Rebase paused at 1a2b3c4 for editing" when an interactive rebase
+/// stopped at a commit without conflicts (an `edit` stop).
+pub fn paused_text(state: &OpState, conflicts: usize) -> Option<String> {
+    match state {
+        OpState::Rebase(r) if r.interactive && conflicts == 0 => r
+            .stopped_at
+            .as_ref()
+            .map(|oid| format!("Rebase paused at {} for editing", oid.short())),
+        _ => None,
+    }
+}
+
 pub fn render(
     view: &RepoView,
     _window: &mut Window,
@@ -104,7 +116,10 @@ pub fn render(
                 .child(
                     div()
                         .text_color(theme::conflict(cx))
-                        .child(op_state_text(state)),
+                        .child(
+                            paused_text(state, conflicts)
+                                .unwrap_or_else(|| op_state_text(state)),
+                        ),
                 )
                 .when(conflicts > 0, |el| {
                     el.child(
@@ -201,5 +216,19 @@ mod tests {
         assert_eq!(op_state_text(&r), "Rebasing feature 2/5 onto 1234567");
         assert_eq!(op_state_text(&OpState::Merge { head: None }), "Merging");
         assert_eq!(op_state_text(&OpState::Bisect), "Bisecting");
+        assert_eq!(paused_text(&r, 0), None, "not interactive");
+        let paused = OpState::Rebase(RebaseState {
+            interactive: true,
+            step: 2,
+            total: 5,
+            head_name: Some("feature".into()),
+            onto: None,
+            stopped_at: Some(Oid("abcdef0123".into())),
+        });
+        assert_eq!(
+            paused_text(&paused, 0).as_deref(),
+            Some("Rebase paused at abcdef0 for editing")
+        );
+        assert_eq!(paused_text(&paused, 1), None, "conflicts are not an edit stop");
     }
 }
