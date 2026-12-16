@@ -248,8 +248,8 @@ impl ChangesPane {
             workdir: None,
             items: Default::default(),
             rows: Default::default(),
-            view: ViewMode::default(),
-            sort: SortMode::default(),
+            view: layout_from_prefs(&crate::state::ui_prefs(cx).changes).0,
+            sort: layout_from_prefs(&crate::state::ui_prefs(cx).changes).1,
             collapsed: HashSet::new(),
             collapsed_sections: HashSet::new(),
             selection: ListSelection::default(),
@@ -513,6 +513,7 @@ impl ChangesPane {
     fn set_view(&mut self, view: ViewMode, cx: &mut Context<Self>) {
         if self.view != view {
             self.view = view;
+            self.remember_layout(cx);
             self.relayout(cx);
         }
     }
@@ -520,8 +521,15 @@ impl ChangesPane {
     fn set_sort(&mut self, sort: SortMode, cx: &mut Context<Self>) {
         if self.sort != sort {
             self.sort = sort;
+            self.remember_layout(cx);
             self.relayout(cx);
         }
+    }
+
+    /// Persists list/tree and the sort order (`state::UiPrefs::changes`).
+    fn remember_layout(&self, cx: &mut Context<Self>) {
+        let prefs = layout_to_prefs(self.view, self.sort);
+        crate::state::update_ui_prefs(cx, |p| p.changes = prefs);
     }
 
     // ------------------------------------------------------------- actions
@@ -1455,4 +1463,53 @@ fn fill_menu(pane: WeakEntity<ChangesPane>, entries: Vec<MenuEntry>, menu: Popup
         };
     }
     menu
+}
+
+/// List/tree and sort order from the persisted preferences.
+fn layout_from_prefs(p: &crate::state::ChangesPrefs) -> (ViewMode, SortMode) {
+    use crate::state::ChangesSortPref as S;
+    let view = if p.tree {
+        ViewMode::Tree
+    } else {
+        ViewMode::List
+    };
+    let sort = match p.sort {
+        S::Path => SortMode::Path,
+        S::Name => SortMode::Name,
+        S::Status => SortMode::Status,
+    };
+    (view, sort)
+}
+
+fn layout_to_prefs(view: ViewMode, sort: SortMode) -> crate::state::ChangesPrefs {
+    use crate::state::ChangesSortPref as S;
+    crate::state::ChangesPrefs {
+        tree: view == ViewMode::Tree,
+        sort: match sort {
+            SortMode::Path => S::Path,
+            SortMode::Name => S::Name,
+            SortMode::Status => S::Status,
+        },
+    }
+}
+
+#[cfg(test)]
+mod layout_prefs_tests {
+    use super::*;
+
+    #[test]
+    fn layout_round_trips_through_prefs() {
+        assert_eq!(
+            layout_from_prefs(&Default::default()),
+            (ViewMode::default(), SortMode::default())
+        );
+        for view in [ViewMode::List, ViewMode::Tree] {
+            for sort in SortMode::ALL {
+                assert_eq!(
+                    layout_from_prefs(&layout_to_prefs(view, sort)),
+                    (view, sort)
+                );
+            }
+        }
+    }
 }

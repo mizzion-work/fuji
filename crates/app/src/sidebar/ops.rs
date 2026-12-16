@@ -3,18 +3,18 @@
 
 use std::path::PathBuf;
 
-use git_core::ops::MergeOptions;
 use git_core::remote::{FetchOptions, PushOptions};
 use git_core::worktree::WorktreeTarget;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::{App, Context, Entity, Window};
 
 use super::tree::{Row, RowKind, Section};
+use crate::branch_ops::{
+    Cx, Rv, checkout_branch as checkout, checkout_detached, checkout_remote, create_tag,
+    delete_branch, delete_tag, merge_into_current, rebase_current_onto,
+};
 use crate::dialogs::{self, Field};
 use crate::repo_view::{GitOp, RepoView, Selection, push_branch};
-
-type Rv<'a> = &'a mut RepoView;
-type Cx<'a, 'b> = &'a mut Context<'b, RepoView>;
 
 /// Double-click / Enter on a row.
 pub fn activate(repo: &Entity<RepoView>, row: &Row, window: &mut Window, cx: &mut App) {
@@ -329,41 +329,6 @@ fn weak(cx: &Context<RepoView>) -> gpui_kit::WeakEntity<RepoView> {
     cx.entity().downgrade()
 }
 
-pub fn checkout(rv: Rv, name: String, window: &mut Window, cx: Cx) {
-    rv.run_git_op(
-        GitOp::undoable(format!("Checkout {name}")),
-        move |ctx| Ok(git_core::branch::checkout_branch(&ctx.repo, &name)?),
-        window,
-        cx,
-    )
-    .detach();
-}
-
-pub fn checkout_remote(rv: Rv, short_name: String, window: &mut Window, cx: Cx) {
-    rv.run_git_op(
-        GitOp::undoable(format!("Checkout {short_name}")),
-        move |ctx| {
-            Ok(git_core::branch::checkout_remote_branch(
-                &ctx.repo,
-                &short_name,
-            )?)
-        },
-        window,
-        cx,
-    )
-    .detach();
-}
-
-pub fn checkout_detached(rv: Rv, rev: String, window: &mut Window, cx: Cx) {
-    rv.run_git_op(
-        GitOp::undoable(format!("Checkout {rev} (detached)")),
-        move |ctx| Ok(git_core::branch::checkout_detached(&ctx.repo, &rev)?),
-        window,
-        cx,
-    )
-    .detach();
-}
-
 pub fn new_branch_from(_rv: Rv, start: String, window: &mut Window, cx: Cx) {
     let this = weak(cx);
     let suggestion = if start == "HEAD" {
@@ -438,104 +403,6 @@ pub fn rename_branch(_rv: Rv, old: String, window: &mut Window, cx: Cx) {
     );
 }
 
-enum DeleteResult {
-    Deleted,
-    NotMerged,
-}
-
-pub fn delete_branch(_rv: Rv, name: String, window: &mut Window, cx: Cx) {
-    let this = weak(cx);
-    dialogs::confirm(
-        window,
-        cx,
-        format!("Delete branch {name}?"),
-        "The branch is deleted locally. You can undo this with ⌘Z.",
-        "Delete",
-        true,
-        move |window, cx| {
-            let name = name.clone();
-            let this2 = this.clone();
-            this.update(cx, |rv, cx| {
-                let n = name.clone();
-                rv.run_git_op_then(
-                    GitOp::undoable(format!("Delete branch {name}")),
-                    move |ctx| match git_core::branch::delete(&ctx.repo, &n, false) {
-                        Ok(()) => Ok(DeleteResult::Deleted),
-                        Err(e) if e.stderr().is_some_and(|s| s.contains("not fully merged")) => {
-                            Ok(DeleteResult::NotMerged)
-                        }
-                        Err(e) => Err(e.into()),
-                    },
-                    move |_, result, window, cx| {
-                        if let DeleteResult::NotMerged = result {
-                            force_delete_branch(this2.clone(), name.clone(), window, cx);
-                        }
-                    },
-                    window,
-                    cx,
-                )
-                .detach();
-            })
-            .ok();
-        },
-    );
-}
-
-fn force_delete_branch(
-    this: gpui_kit::WeakEntity<RepoView>,
-    name: String,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    dialogs::confirm(
-        window,
-        cx,
-        format!("{name} is not fully merged"),
-        "Its commits are not on any other branch. Delete it anyway? You can undo this with ⌘Z.",
-        "Force Delete",
-        true,
-        move |window, cx| {
-            let name = name.clone();
-            this.update(cx, |rv, cx| {
-                rv.run_git_op(
-                    GitOp::undoable(format!("Delete branch {name}")),
-                    move |ctx| Ok(git_core::branch::delete(&ctx.repo, &name, true)?),
-                    window,
-                    cx,
-                )
-                .detach();
-            })
-            .ok();
-        },
-    );
-}
-
-pub fn merge_into_current(rv: Rv, source: String, current: String, window: &mut Window, cx: Cx) {
-    rv.run_git_op_outcome(
-        GitOp::undoable(format!("Merge {source} into {current}")),
-        move |ctx| {
-            Ok(git_core::ops::merge(
-                &ctx.repo,
-                &source,
-                &MergeOptions::default(),
-            )?)
-        },
-        window,
-        cx,
-    )
-    .detach();
-}
-
-pub fn rebase_current_onto(rv: Rv, current: String, onto: String, window: &mut Window, cx: Cx) {
-    rv.run_git_op_outcome(
-        GitOp::undoable(format!("Rebase {current} onto {onto}")),
-        move |ctx| Ok(git_core::ops::rebase(&ctx.repo, &onto)?),
-        window,
-        cx,
-    )
-    .detach();
-}
-
 /// Pull the checked-out branch, or fast-forward another one to its upstream
 /// (fetching that remote first).
 pub fn pull_branch(rv: Rv, name: String, is_head: bool, window: &mut Window, cx: Cx) {
@@ -591,64 +458,6 @@ pub fn set_upstream(_rv: Rv, name: String, current: Option<String>, window: &mut
                 rv.run_git_op(
                     GitOp::new(format!("Set upstream of {name} to {up}")),
                     move |ctx| Ok(git_core::branch::set_upstream(&ctx.repo, &name, &up)?),
-                    window,
-                    cx,
-                )
-                .detach();
-            })
-            .ok();
-        },
-    );
-}
-
-pub fn create_tag(_rv: Rv, rev: String, window: &mut Window, cx: Cx) {
-    let this = weak(cx);
-    dialogs::prompt(
-        window,
-        cx,
-        format!("New tag at {rev}"),
-        vec![
-            Field::new("Name").placeholder("v1.0.0"),
-            Field::new("Message (optional, makes an annotated tag)"),
-        ],
-        "Create Tag",
-        move |v, window, cx| {
-            let (name, message, rev) = (v[0].clone(), v[1].clone(), rev.clone());
-            if name.is_empty() {
-                return;
-            }
-            this.update(cx, |rv, cx| {
-                rv.run_git_op(
-                    GitOp::undoable(format!("Create tag {name}")),
-                    move |ctx| {
-                        let msg = (!message.is_empty()).then_some(message.as_str());
-                        Ok(git_core::branch::create_tag(&ctx.repo, &name, &rev, msg)?)
-                    },
-                    window,
-                    cx,
-                )
-                .detach();
-            })
-            .ok();
-        },
-    );
-}
-
-pub fn delete_tag(_rv: Rv, name: String, window: &mut Window, cx: Cx) {
-    let this = weak(cx);
-    dialogs::confirm(
-        window,
-        cx,
-        format!("Delete tag {name}?"),
-        "Only the local tag is deleted.",
-        "Delete",
-        true,
-        move |window, cx| {
-            let name = name.clone();
-            this.update(cx, |rv, cx| {
-                rv.run_git_op(
-                    GitOp::undoable(format!("Delete tag {name}")),
-                    move |ctx| Ok(git_core::branch::delete_tag(&ctx.repo, &name)?),
                     window,
                     cx,
                 )

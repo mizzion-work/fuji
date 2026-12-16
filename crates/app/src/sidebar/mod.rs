@@ -4,7 +4,12 @@
 //! * click: select / reveal the commit in the graph (`RepoView::reveal`);
 //! * double-click or Enter: checkout / open the worktree in a new tab;
 //! * right-click: context menu (see `ops.rs`);
-//! * ↑/↓ move the selection, Enter activates.
+//! * ↑/↓ move the selection, Enter activates;
+//! * drag a branch / remote branch row onto another one (or onto a graph
+//!   pill or commit row): drag-to-merge / rebase / push menu at the drop
+//!   point (`branch_ops::drag`).
+//!
+//! Collapsed sections are remembered in `state::ui_prefs` (`UiPrefs::sidebar`).
 //!
 //! The row list is built by the pure `tree::build_rows`, so all filtering and
 //! tree logic is unit tested without a window.
@@ -26,6 +31,7 @@ use gpui_kit::{
 };
 
 use crate::actions::{Confirm, SelectNext, SelectPrevious};
+use crate::branch_ops::drag::{self, BranchDrag, DropMenu, DropTarget};
 use crate::repo_view::{RepoEvent, RepoView};
 use crate::theme;
 use tree::{Row, RowKind};
@@ -42,7 +48,43 @@ pub struct Sidebar {
     selected: Option<String>,
     scroll: UniformListScrollHandle,
     focus_handle: FocusHandle,
+    /// The menu of a branch dropped on a row.
+    drop_menu: Option<DropMenu>,
     _subs: Vec<Subscription>,
+}
+
+/// What dragging a row carries, and where dropping on it lands (branch and
+/// remote branch rows only).
+fn row_drag(row: &Row) -> Option<(BranchDrag, DropTarget)> {
+    let (name, oid, remote) = match &row.kind {
+        RowKind::Branch { name, oid, .. } => (name, oid, false),
+        RowKind::RemoteBranch {
+            short_name, oid, ..
+        } => (short_name, oid, true),
+        _ => return None,
+    };
+    let tip = Some(oid.clone());
+    let drag = if remote {
+        BranchDrag::remote(name.clone(), tip)
+    } else {
+        BranchDrag::local(name.clone(), tip)
+    };
+    Some((
+        drag,
+        DropTarget::Branch {
+            name: name.clone(),
+            remote,
+        },
+    ))
+}
+
+/// Section keys remembered as collapsed.
+fn remembered_sections(prefs: &crate::state::UiPrefs) -> HashSet<String> {
+    tree::Section::ALL
+        .iter()
+        .map(|s| s.key())
+        .filter(|k| prefs.section_collapsed(k))
+        .collect()
 }
 
 impl Focusable for Sidebar {
@@ -79,11 +121,12 @@ impl Sidebar {
             repo,
             filter,
             filter_text: String::new(),
-            collapsed: HashSet::new(),
+            collapsed: remembered_sections(&crate::state::ui_prefs(cx)),
             rows: Vec::new(),
             selected: None,
             scroll: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
+            drop_menu: None,
             _subs: subs,
         }
     }
@@ -110,8 +153,12 @@ impl Sidebar {
     }
 
     fn toggle(&mut self, key: &str, cx: &mut Context<Self>) {
-        if !self.collapsed.remove(key) {
+        let collapsed = !self.collapsed.remove(key);
+        if collapsed {
             self.collapsed.insert(key.to_string());
+        }
+        if tree::Section::ALL.iter().any(|s| s.key() == key) {
+            crate::state::update_ui_prefs(cx, |p| p.set_section_collapsed(key, collapsed));
         }
         self.rebuild(cx);
     }
@@ -274,6 +321,13 @@ impl Sidebar {
         };
         let hover = theme.list_hover;
         let active = theme.list_active;
+        let dnd = row_drag(row);
+        // While a branch is dragged, mark every row it could go to.
+        let candidate = match (&dnd, drag::active(cx)) {
+            (Some((_, target)), Some(dragged)) => drag::is_valid_target(&dragged, target),
+            _ => false,
+        };
+        let (drop_bg, ring) = (theme.drop_target, theme.ring);
         h_flex()
             .id(SharedString::from(row.key.clone()))
             .h(px(ROW_HEIGHT))
@@ -284,6 +338,23 @@ impl Sidebar {
             .text_sm()
             .when(selected, |d| d.bg(active))
             .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+            .when(candidate, |d| d.border_1().border_color(ring.opacity(0.5)))
+            .when_some(dnd, |d, (value, target)| {
+                d.on_drag(value, drag::drag_chip)
+                    .drag_over::<BranchDrag>(move |style, _, _, _| {
+                        style.bg(drop_bg).border_1().border_color(ring)
+                    })
+                    .on_drop(cx.listener(move |this, dragged: &BranchDrag, window, cx| {
+                        drag::drop_on(
+                            this.repo.clone(),
+                            dragged.clone(),
+                            target.clone(),
+                            |this: &mut Self| &mut this.drop_menu,
+                            window,
+                            cx,
+                        )
+                    }))
+            })
             .when_some(tooltip_text, |d, t| {
                 d.tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(t.clone()).build(window, cx)
@@ -320,6 +391,7 @@ impl Render for Sidebar {
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm(window, cx)))
+            .children(drag::render_drop_menu(&self.drop_menu))
             .child(
                 div()
                     .p_2()
@@ -349,5 +421,73 @@ impl Render for Sidebar {
                         )
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use git_core::Oid;
+
+    #[test]
+    fn branch_rows_drag_and_take_drops() {
+        let oid = Oid("b".repeat(40));
+        let branch = Row {
+            key: "branch:feature".into(),
+            depth: 1,
+            label: "feature".into(),
+            kind: RowKind::Branch {
+                name: "feature".into(),
+                oid: oid.clone(),
+                is_head: false,
+                upstream: None,
+                upstream_gone: false,
+                ahead: 0,
+                behind: 0,
+            },
+        };
+        let (d, t) = row_drag(&branch).unwrap();
+        assert_eq!(d, BranchDrag::local("feature", Some(oid.clone())));
+        assert_eq!(
+            t,
+            DropTarget::Branch {
+                name: "feature".into(),
+                remote: false
+            }
+        );
+        let remote = Row {
+            key: "rbranch:origin/feature".into(),
+            depth: 2,
+            label: "feature".into(),
+            kind: RowKind::RemoteBranch {
+                remote: "origin".into(),
+                branch: "feature".into(),
+                short_name: "origin/feature".into(),
+                oid: oid.clone(),
+            },
+        };
+        let (d, _) = row_drag(&remote).unwrap();
+        assert_eq!(d, BranchDrag::remote("origin/feature", Some(oid.clone())));
+        let tag = Row {
+            key: "tag:v1".into(),
+            depth: 1,
+            label: "v1".into(),
+            kind: RowKind::Tag {
+                name: "v1".into(),
+                oid,
+                annotated: false,
+            },
+        };
+        assert!(row_drag(&tag).is_none());
+    }
+
+    #[test]
+    fn remembers_only_section_keys() {
+        let mut p = crate::state::UiPrefs::default();
+        p.set_section_collapsed(&tree::Section::Tags.key(), true);
+        p.set_section_collapsed("folder:branches:feature", true);
+        let set = remembered_sections(&p);
+        assert_eq!(set.len(), 1);
+        assert!(set.contains(&tree::Section::Tags.key()));
     }
 }

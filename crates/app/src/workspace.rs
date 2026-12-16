@@ -90,6 +90,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        crate::state::init_ui_prefs(state.ui.clone(), cx);
         let (bridge, mut prompts, err) = AskpassBridge::start();
         if let Some(err) = err {
             eprintln!("fuji: askpass unavailable: {err}");
@@ -126,8 +127,9 @@ impl Workspace {
                     apply_theme(ThemePref::System, window, cx);
                 }
             }),
-            cx.on_app_quit(|this, _| {
-                this.save_now();
+            cx.observe_global::<crate::state::UiPrefsStore>(|this, cx| this.schedule_save(cx)),
+            cx.on_app_quit(|this, cx| {
+                this.save_now(cx);
                 async {}
             }),
         ];
@@ -320,8 +322,9 @@ impl Workspace {
 
     // ------------------------------------------------------------- state
 
-    fn snapshot(&self) -> AppState {
+    fn snapshot(&self, cx: &App) -> AppState {
         let mut s = self.state.clone();
+        s.ui = crate::state::ui_prefs(cx);
         s.open_repos = self.tabs.iter().map(|t| t.path.clone()).collect();
         s.active_tab = self.active;
         s
@@ -333,8 +336,8 @@ impl Workspace {
         }
         self._save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SAVE_DEBOUNCE).await;
-            let Ok(Some((state, path))) = this.update(cx, |this, _| {
-                this.state_path.clone().map(|p| (this.snapshot(), p))
+            let Ok(Some((state, path))) = this.update(cx, |this, cx| {
+                this.state_path.clone().map(|p| (this.snapshot(cx), p))
             }) else {
                 return;
             };
@@ -347,9 +350,9 @@ impl Workspace {
         }));
     }
 
-    fn save_now(&mut self) {
+    fn save_now(&mut self, cx: &App) {
         if let Some(path) = &self.state_path
-            && let Err(e) = self.snapshot().save_to(path)
+            && let Err(e) = self.snapshot(cx).save_to(path)
         {
             eprintln!("fuji: saving state failed: {e}");
         }

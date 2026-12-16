@@ -2,10 +2,19 @@
 //!
 //! Plain data, no GPUI: the workspace converts to and from it. Unknown or
 //! missing fields fall back to defaults so older files keep loading.
+//!
+//! Pane preferences ([`UiPrefs`]: graph toggles and columns, diff view
+//! settings, sidebar sections, changes pane layout, last tab per repository)
+//! live in `AppState::ui` on disk and in a GPUI global at runtime. Panes use
+//! [`ui_prefs`] / [`update_ui_prefs`]; the workspace seeds the global with
+//! [`init_ui_prefs`], observes [`UiPrefsStore`] to schedule a save, and copies
+//! [`ui_prefs`] into its snapshot.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use gpui_kit::{App, Global};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Recent repositories kept for the empty state.
 pub const MAX_RECENT: usize = 12;
@@ -56,6 +65,10 @@ pub struct AppState {
     pub sidebar_collapsed: bool,
     pub detail_width: f32,
     pub theme: ThemePref,
+    /// Pane preferences. A malformed value falls back to defaults on its own
+    /// without losing the rest of the file.
+    #[serde(deserialize_with = "lenient")]
+    pub ui: UiPrefs,
 }
 
 impl Default for AppState {
@@ -69,6 +82,7 @@ impl Default for AppState {
             sidebar_collapsed: false,
             detail_width: 480.0,
             theme: ThemePref::System,
+            ui: UiPrefs::default(),
         }
     }
 }
@@ -123,8 +137,236 @@ impl AppState {
         {
             self.window = None;
         }
+        self.ui = self.ui.sanitized();
         self
     }
+}
+
+/// Deserializes `T`, or gives its default when the value doesn't fit.
+fn lenient<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + serde::de::DeserializeOwned,
+{
+    let v = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(v).unwrap_or_default())
+}
+
+// ---------------------------------------------------------------------------
+// Pane preferences
+
+/// Most repositories whose last tab is remembered.
+pub const MAX_REPO_TABS: usize = 64;
+
+/// Every remembered pane preference. All fields default, so new fields keep
+/// old files loading.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiPrefs {
+    #[serde(deserialize_with = "lenient")]
+    pub graph: GraphPrefs,
+    #[serde(deserialize_with = "lenient")]
+    pub diff: DiffViewPrefs,
+    #[serde(deserialize_with = "lenient")]
+    pub sidebar: SidebarPrefs,
+    #[serde(deserialize_with = "lenient")]
+    pub changes: ChangesPrefs,
+    /// Last selected tab of each repository: workdir path → tab id (the id
+    /// is up to the pane that has tabs). See [`repo_tab`] / [`set_repo_tab`].
+    #[serde(deserialize_with = "lenient")]
+    pub repo_tabs: BTreeMap<String, String>,
+}
+
+/// Graph pane: toolbar toggles and column widths.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GraphPrefs {
+    pub show_remotes: bool,
+    pub show_tags: bool,
+    pub show_stashes: bool,
+    pub current_branch_only: bool,
+    /// `None`: fit the graph to its lanes.
+    pub graph_width: Option<f32>,
+    pub author_width: f32,
+    pub date_width: f32,
+    pub sha_width: f32,
+}
+
+impl Default for GraphPrefs {
+    fn default() -> Self {
+        Self {
+            show_remotes: true,
+            show_tags: true,
+            show_stashes: true,
+            current_branch_only: false,
+            graph_width: None,
+            author_width: 140.,
+            date_width: 110.,
+            sha_width: 72.,
+        }
+    }
+}
+
+/// Unified or side-by-side diff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiffLayoutPref {
+    #[default]
+    Unified,
+    Split,
+}
+
+/// Context lines around changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DiffContextPref {
+    #[default]
+    Three,
+    Ten,
+    /// The whole file.
+    All,
+}
+
+/// Diff view settings (shared by every diff view).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiffViewPrefs {
+    pub layout: DiffLayoutPref,
+    pub ignore_whitespace: bool,
+    pub context: DiffContextPref,
+    pub wrap: bool,
+}
+
+/// Sidebar: which sections are collapsed (section keys, `section:tags`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SidebarPrefs {
+    pub collapsed_sections: Vec<String>,
+}
+
+/// File order of the changes pane's list view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChangesSortPref {
+    #[default]
+    Path,
+    Name,
+    Status,
+}
+
+/// Changes pane: list or tree, and the list's order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChangesPrefs {
+    pub tree: bool,
+    pub sort: ChangesSortPref,
+}
+
+fn width_ok(w: f32, range: std::ops::RangeInclusive<f32>) -> bool {
+    w.is_finite() && range.contains(&w)
+}
+
+impl UiPrefs {
+    /// Clamps values that would break the layout.
+    pub fn sanitized(mut self) -> Self {
+        let d = GraphPrefs::default();
+        let g = &mut self.graph;
+        if let Some(w) = g.graph_width
+            && !width_ok(w, 24.0..=800.0)
+        {
+            g.graph_width = None;
+        }
+        if !width_ok(g.author_width, 50.0..=400.0) {
+            g.author_width = d.author_width;
+        }
+        if !width_ok(g.date_width, 60.0..=300.0) {
+            g.date_width = d.date_width;
+        }
+        if !width_ok(g.sha_width, 50.0..=200.0) {
+            g.sha_width = d.sha_width;
+        }
+        let s = &mut self.sidebar.collapsed_sections;
+        s.sort();
+        s.dedup();
+        while self.repo_tabs.len() > MAX_REPO_TABS {
+            let Some(k) = self.repo_tabs.keys().next().cloned() else {
+                break;
+            };
+            self.repo_tabs.remove(&k);
+        }
+        self
+    }
+
+    /// Whether a sidebar section key is remembered as collapsed.
+    pub fn section_collapsed(&self, key: &str) -> bool {
+        self.sidebar.collapsed_sections.iter().any(|k| k == key)
+    }
+
+    /// Records a sidebar section key as collapsed or expanded.
+    pub fn set_section_collapsed(&mut self, key: &str, collapsed: bool) {
+        let list = &mut self.sidebar.collapsed_sections;
+        list.retain(|k| k != key);
+        if collapsed {
+            list.push(key.to_string());
+            list.sort();
+        }
+    }
+}
+
+/// Runtime home of [`UiPrefs`]. The workspace observes it to save.
+#[derive(Debug, Default)]
+pub struct UiPrefsStore {
+    prefs: UiPrefs,
+}
+
+impl Global for UiPrefsStore {}
+
+/// Seeds the runtime preferences (the workspace, from the loaded state).
+pub fn init_ui_prefs(prefs: UiPrefs, cx: &mut App) {
+    cx.set_global(UiPrefsStore {
+        prefs: prefs.sanitized(),
+    });
+}
+
+/// The current preferences (defaults before [`init_ui_prefs`]).
+pub fn ui_prefs(cx: &App) -> UiPrefs {
+    cx.try_global::<UiPrefsStore>()
+        .map(|s| s.prefs.clone())
+        .unwrap_or_default()
+}
+
+/// Changes the preferences. Observers of [`UiPrefsStore`] (the workspace's
+/// save) are notified only when something actually changed.
+pub fn update_ui_prefs(cx: &mut App, f: impl FnOnce(&mut UiPrefs)) {
+    let mut next = ui_prefs(cx);
+    f(&mut next);
+    let next = next.sanitized();
+    let unchanged = cx
+        .try_global::<UiPrefsStore>()
+        .is_some_and(|s| s.prefs == next);
+    if !unchanged {
+        cx.set_global(UiPrefsStore { prefs: next });
+    }
+}
+
+fn repo_key(workdir: &Path) -> String {
+    workdir.display().to_string()
+}
+
+/// The last selected tab of the repository at `workdir`.
+#[allow(dead_code)] // shared API for panes with tabs
+pub fn repo_tab(cx: &App, workdir: &Path) -> Option<String> {
+    cx.try_global::<UiPrefsStore>()
+        .and_then(|s| s.prefs.repo_tabs.get(&repo_key(workdir)).cloned())
+}
+
+/// Remembers `tab` as the selected tab of the repository at `workdir`.
+#[allow(dead_code)] // shared API for panes with tabs
+pub fn set_repo_tab(cx: &mut App, workdir: &Path, tab: &str) {
+    let key = repo_key(workdir);
+    update_ui_prefs(cx, |p| {
+        p.repo_tabs.insert(key, tab.to_string());
+    });
 }
 
 #[cfg(test)]
@@ -178,6 +420,95 @@ mod tests {
         assert_eq!(s.active_tab, 0);
         assert_eq!(s.sidebar_width, AppState::default().sidebar_width);
         assert_eq!(s.theme, ThemePref::Light);
+    }
+
+    #[test]
+    fn ui_prefs_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let mut ui = UiPrefs {
+            graph: GraphPrefs {
+                show_remotes: false,
+                show_tags: false,
+                show_stashes: true,
+                current_branch_only: true,
+                graph_width: Some(120.),
+                author_width: 200.,
+                date_width: 90.,
+                sha_width: 60.,
+            },
+            diff: DiffViewPrefs {
+                layout: DiffLayoutPref::Split,
+                ignore_whitespace: true,
+                context: DiffContextPref::All,
+                wrap: true,
+            },
+            changes: ChangesPrefs {
+                tree: true,
+                sort: ChangesSortPref::Status,
+            },
+            ..Default::default()
+        };
+        ui.set_section_collapsed("section:tags", true);
+        ui.set_section_collapsed("section:remotes", true);
+        ui.set_section_collapsed("section:remotes", false);
+        ui.repo_tabs.insert("/a".into(), "history".into());
+        let s = AppState {
+            ui: ui.clone(),
+            ..Default::default()
+        };
+        s.save_to(&path).unwrap();
+        let back = AppState::load_from(&path);
+        assert_eq!(back.ui, ui);
+        assert!(back.ui.section_collapsed("section:tags"));
+        assert!(!back.ui.section_collapsed("section:remotes"));
+    }
+
+    #[test]
+    fn ui_prefs_defaults_for_old_and_partial_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        // A file written before `ui` existed.
+        std::fs::write(&path, br#"{"open_repos":["/x"],"theme":"dark"}"#).unwrap();
+        let s = AppState::load_from(&path);
+        assert_eq!(s.theme, ThemePref::Dark);
+        assert_eq!(s.ui, UiPrefs::default());
+        let g = GraphPrefs::default();
+        assert!(g.show_remotes && g.show_tags && g.show_stashes && !g.current_branch_only);
+        assert_eq!(s.ui.diff.layout, DiffLayoutPref::Unified);
+        assert_eq!(s.ui.diff.context, DiffContextPref::Three);
+
+        // Partial `ui`, a bad enum value and silly widths: the rest survives.
+        std::fs::write(
+            &path,
+            br#"{"theme":"light","ui":{"graph":{"show_tags":false,"sha_width":-3,"graph_width":9999},
+                "diff":{"layout":"diagonal"},"changes":{"tree":true},"future_field":1}}"#,
+        )
+        .unwrap();
+        let s = AppState::load_from(&path);
+        assert_eq!(s.theme, ThemePref::Light);
+        assert!(!s.ui.graph.show_tags);
+        assert!(s.ui.graph.show_remotes);
+        assert_eq!(s.ui.graph.sha_width, g.sha_width);
+        assert_eq!(s.ui.graph.graph_width, None);
+        assert_eq!(s.ui.diff, DiffViewPrefs::default());
+        assert!(s.ui.changes.tree);
+        assert_eq!(s.ui.changes.sort, ChangesSortPref::Path);
+
+        // `ui` of the wrong type altogether.
+        std::fs::write(&path, br#"{"theme":"light","ui":[1,2]}"#).unwrap();
+        let s = AppState::load_from(&path);
+        assert_eq!(s.theme, ThemePref::Light);
+        assert_eq!(s.ui, UiPrefs::default());
+    }
+
+    #[test]
+    fn repo_tabs_are_capped() {
+        let mut ui = UiPrefs::default();
+        for i in 0..(MAX_REPO_TABS + 10) {
+            ui.repo_tabs.insert(format!("/r{i:03}"), "t".into());
+        }
+        assert_eq!(ui.sanitized().repo_tabs.len(), MAX_REPO_TABS);
     }
 
     #[test]

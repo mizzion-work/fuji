@@ -59,7 +59,6 @@ use gpui_kit::{
     Styled as _, StyledImage as _, StyledText, Subscription, Task, UniformListScrollHandle, Window,
     div, img, list, px, uniform_list,
 };
-use parking_lot::Mutex;
 
 use crate::repo_view::{RepoEvent, RepoView, error_text};
 use crate::theme;
@@ -74,6 +73,14 @@ pub enum DiffSource {
     Commit { oid: Oid, path: Option<String> },
     /// A stash entry; `path: None` = whole stash.
     Stash { index: usize, path: Option<String> },
+    /// The combined changes of several commits: `from` (exclusive; `None` =
+    /// the empty tree, for ranges that start at a root commit) to `to`.
+    /// `path: None` = every file.
+    Range {
+        from: Option<Oid>,
+        to: Oid,
+        path: Option<String>,
+    },
 }
 
 /// Which side of the working copy the staging controls act on.
@@ -112,13 +119,41 @@ const ROW_H: Pixels = px(20.);
 const CHAR_W: f32 = 7.3;
 const FONT_SIZE: Pixels = px(12.);
 
-/// Preferences shared by every diff view of the process (in-memory).
-static PREFS: Mutex<DiffPrefs> = Mutex::new(DiffPrefs {
-    layout: Layout::Unified,
-    wrap: false,
-    ignore_whitespace: false,
-    context: ContextLines::Three,
-});
+/// Diff settings from the persisted preferences (`state::UiPrefs::diff`),
+/// shared by every diff view.
+fn prefs_from_state(p: &crate::state::DiffViewPrefs) -> DiffPrefs {
+    use crate::state::{DiffContextPref as C, DiffLayoutPref as L};
+    DiffPrefs {
+        layout: match p.layout {
+            L::Unified => Layout::Unified,
+            L::Split => Layout::Split,
+        },
+        wrap: p.wrap,
+        ignore_whitespace: p.ignore_whitespace,
+        context: match p.context {
+            C::Three => ContextLines::Three,
+            C::Ten => ContextLines::Ten,
+            C::All => ContextLines::WholeFile,
+        },
+    }
+}
+
+fn prefs_to_state(p: DiffPrefs) -> crate::state::DiffViewPrefs {
+    use crate::state::{DiffContextPref as C, DiffLayoutPref as L};
+    crate::state::DiffViewPrefs {
+        layout: match p.layout {
+            Layout::Unified => L::Unified,
+            Layout::Split => L::Split,
+        },
+        ignore_whitespace: p.ignore_whitespace,
+        context: match p.context {
+            ContextLines::Three => C::Three,
+            ContextLines::Ten => C::Ten,
+            ContextLines::WholeFile => C::All,
+        },
+        wrap: p.wrap,
+    }
+}
 
 /// Image comparison style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,7 +271,7 @@ impl DiffView {
             repo,
             window: window.window_handle(),
             source: None,
-            prefs: *PREFS.lock(),
+            prefs: prefs_from_state(&crate::state::ui_prefs(cx).diff),
             show_large: false,
             staging: None,
             content: None,
@@ -398,10 +433,11 @@ impl DiffView {
     fn update_prefs(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut DiffPrefs)) {
         let before = self.prefs;
         f(&mut self.prefs);
-        *PREFS.lock() = self.prefs;
         if before == self.prefs {
             return;
         }
+        let stored = prefs_to_state(self.prefs);
+        crate::state::update_ui_prefs(cx, |p| p.diff = stored);
         if before.context != self.prefs.context
             || before.ignore_whitespace != self.prefs.ignore_whitespace
         {
@@ -1482,6 +1518,10 @@ fn source_title(source: Option<&DiffSource>) -> String {
         Some(DiffSource::Stash { index, path }) => {
             path.clone().unwrap_or_else(|| format!("stash@{{{index}}}"))
         }
+        Some(DiffSource::Range { from, to, path }) => path.clone().unwrap_or_else(|| match from {
+            Some(f) => format!("{}..{}", f.short(), to.short()),
+            None => format!("root..{}", to.short()),
+        }),
     }
 }
 
@@ -1505,6 +1545,26 @@ mod tests {
             Some(ImageFormat::Svg)
         );
         assert_eq!(sniff_format(b"\0garbage"), None);
+    }
+
+    #[test]
+    fn prefs_round_trip_through_state() {
+        assert_eq!(prefs_from_state(&Default::default()), DiffPrefs::default());
+        for layout in [Layout::Unified, Layout::Split] {
+            for context in [
+                ContextLines::Three,
+                ContextLines::Ten,
+                ContextLines::WholeFile,
+            ] {
+                let p = DiffPrefs {
+                    layout,
+                    wrap: true,
+                    ignore_whitespace: true,
+                    context,
+                };
+                assert_eq!(prefs_from_state(&prefs_to_state(p)), p);
+            }
+        }
     }
 
     #[test]
