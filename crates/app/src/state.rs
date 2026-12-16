@@ -69,6 +69,76 @@ pub struct AppState {
     /// without losing the rest of the file.
     #[serde(deserialize_with = "lenient")]
     pub ui: UiPrefs,
+    /// Tab groups, each with its member tabs (workdir paths).
+    #[serde(deserialize_with = "lenient")]
+    pub tab_groups: Vec<TabGroupState>,
+    /// Settings dialog values.
+    #[serde(deserialize_with = "lenient")]
+    pub settings: Settings,
+}
+
+/// A persisted tab group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TabGroupState {
+    pub name: String,
+    /// Index into the lane palette.
+    pub color: usize,
+    pub collapsed: bool,
+    /// Member tabs (workdir paths), in tab order.
+    pub tabs: Vec<PathBuf>,
+}
+
+impl Default for TabGroupState {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            color: 0,
+            collapsed: false,
+            tabs: Vec::new(),
+        }
+    }
+}
+
+/// Default background fetch interval in minutes.
+pub const DEFAULT_FETCH_MINUTES: u32 = 5;
+/// Longest accepted background fetch interval (one day).
+pub const MAX_FETCH_MINUTES: u32 = 24 * 60;
+
+/// Values of the Settings dialog (appearance is `AppState::theme`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Background fetch interval in minutes; 0 turns it off.
+    pub fetch_interval_minutes: u32,
+    /// Where Clone Repository… puts new clones (`None`: home directory).
+    pub clone_dir: Option<PathBuf>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            fetch_interval_minutes: DEFAULT_FETCH_MINUTES,
+            clone_dir: None,
+        }
+    }
+}
+
+impl Settings {
+    /// The clone directory to offer: the setting, else `~/Developer` on
+    /// macOS / `~/src` elsewhere, else the home directory.
+    pub fn effective_clone_dir(&self) -> PathBuf {
+        if let Some(d) = &self.clone_dir {
+            return d.clone();
+        }
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let sub = if cfg!(target_os = "macos") {
+            "Developer"
+        } else {
+            "src"
+        };
+        home.join(sub)
+    }
 }
 
 impl Default for AppState {
@@ -83,6 +153,8 @@ impl Default for AppState {
             detail_width: 480.0,
             theme: ThemePref::System,
             ui: UiPrefs::default(),
+            tab_groups: Vec::new(),
+            settings: Settings::default(),
         }
     }
 }
@@ -138,6 +210,29 @@ impl AppState {
             self.window = None;
         }
         self.ui = self.ui.sanitized();
+        self.settings.fetch_interval_minutes =
+            self.settings.fetch_interval_minutes.min(MAX_FETCH_MINUTES);
+        if self
+            .settings
+            .clone_dir
+            .as_ref()
+            .is_some_and(|d| d.as_os_str().is_empty())
+        {
+            self.settings.clone_dir = None;
+        }
+        // Groups: drop empty ones and tabs claimed by an earlier group.
+        let mut seen: Vec<PathBuf> = Vec::new();
+        for g in &mut self.tab_groups {
+            g.tabs.retain(|p| {
+                let new = !seen.contains(p);
+                if new {
+                    seen.push(p.clone());
+                }
+                new
+            });
+            g.color %= crate::theme::LANE_COUNT;
+        }
+        self.tab_groups.retain(|g| !g.tabs.is_empty());
         self
     }
 }
@@ -500,6 +595,83 @@ mod tests {
         let s = AppState::load_from(&path);
         assert_eq!(s.theme, ThemePref::Light);
         assert_eq!(s.ui, UiPrefs::default());
+    }
+
+    #[test]
+    fn groups_and_settings_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let s = AppState {
+            open_repos: vec!["/a".into(), "/b".into(), "/c".into()],
+            tab_groups: vec![TabGroupState {
+                name: "Work".into(),
+                color: 3,
+                collapsed: true,
+                tabs: vec!["/a".into(), "/b".into()],
+            }],
+            settings: Settings {
+                fetch_interval_minutes: 15,
+                clone_dir: Some("/code".into()),
+            },
+            ..Default::default()
+        };
+        s.save_to(&path).unwrap();
+        assert_eq!(AppState::load_from(&path), s);
+    }
+
+    #[test]
+    fn old_files_without_groups_or_settings_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        // The shape written by earlier versions (before groups and settings).
+        std::fs::write(
+            &path,
+            br#"{"open_repos":["/x","/y"],"active_tab":1,"recent_repos":["/x"],
+                "window":{"x":1.0,"y":2.0,"width":900.0,"height":700.0},
+                "sidebar_width":250.0,"sidebar_collapsed":false,"detail_width":400.0,
+                "theme":"dark","ui":{}}"#,
+        )
+        .unwrap();
+        let s = AppState::load_from(&path);
+        assert_eq!(s.open_repos.len(), 2);
+        assert_eq!(s.active_tab, 1);
+        assert_eq!(s.theme, ThemePref::Dark);
+        assert!(s.tab_groups.is_empty());
+        assert_eq!(s.settings, Settings::default());
+        assert_eq!(s.settings.fetch_interval_minutes, DEFAULT_FETCH_MINUTES);
+    }
+
+    #[test]
+    fn bad_groups_and_settings_are_sanitized() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        std::fs::write(
+            &path,
+            br#"{"open_repos":["/x"],"theme":"light",
+                "tab_groups":[{"name":"A","color":11,"tabs":["/x","/y"]},
+                              {"name":"Empty","tabs":[]},
+                              {"name":"Dup","tabs":["/x"]}],
+                "settings":{"fetch_interval_minutes":999999,"clone_dir":""}}"#,
+        )
+        .unwrap();
+        let s = AppState::load_from(&path);
+        assert_eq!(s.theme, ThemePref::Light);
+        assert_eq!(s.tab_groups.len(), 1);
+        assert_eq!(s.tab_groups[0].color, 11 % crate::theme::LANE_COUNT);
+        assert!(!s.tab_groups[0].collapsed);
+        assert_eq!(s.settings.fetch_interval_minutes, MAX_FETCH_MINUTES);
+        assert_eq!(s.settings.clone_dir, None);
+
+        // Wrong types fall back on their own.
+        std::fs::write(
+            &path,
+            br#"{"theme":"dark","tab_groups":"nope","settings":"fast"}"#,
+        )
+        .unwrap();
+        let s = AppState::load_from(&path);
+        assert_eq!(s.theme, ThemePref::Dark);
+        assert!(s.tab_groups.is_empty());
+        assert_eq!(s.settings, Settings::default());
     }
 
     #[test]

@@ -187,6 +187,8 @@ pub struct RepoView {
     loading: bool,
     load_error: Option<SharedString>,
     queued_scope: RefreshScope,
+    /// Last quiet background fetch (see `background_fetch.rs`).
+    pub(crate) background_fetch: crate::background_fetch::FetchStatus,
     _refresh_task: Option<Task<()>>,
     _watcher: Option<RepoWatcher>,
     _watch_task: Task<()>,
@@ -258,6 +260,7 @@ impl RepoView {
             loading: false,
             load_error: None,
             queued_scope: RefreshScope::NONE,
+            background_fetch: Default::default(),
             _refresh_task: None,
             _watcher: watcher,
             _watch_task: watch_task,

@@ -1,13 +1,18 @@
-//! fuji: a Git client. Entry point: askpass client mode, app start, key
-//! bindings, menus and the main window.
+//! fuji: a Git client. Entry point: askpass client mode, command line,
+//! single instance, app start, key bindings, menus and the main window.
 //!
-//! Usage: `fuji [REPO_PATH]`. See `docs/app-architecture.md`.
+//! Usage: `fuji [--new-window] [PATH…]` (see [`cli::USAGE`]). When Fuji is
+//! already running, the paths go to it over `<config>/fuji/instance.sock`
+//! and this process exits. See `docs/app-architecture.md`.
 
 mod actions;
 mod askpass;
+mod background_fetch;
 mod blame_view;
 mod branch_ops;
 mod changes_pane;
+mod cli;
+mod clone;
 mod commit_details;
 mod conflict_view;
 mod dialogs;
@@ -15,14 +20,17 @@ mod diff_view;
 mod editor;
 mod file_history;
 mod graph_pane;
+mod instance;
 mod model;
 mod palette;
 mod pr;
 mod rebase_view;
 mod repo_view;
+mod settings;
 mod sidebar;
 mod state;
 mod status_bar;
+mod tab_groups;
 mod terminal;
 mod theme;
 mod watcher;
@@ -33,11 +41,14 @@ mod testutil;
 
 use std::path::PathBuf;
 
+use futures::StreamExt as _;
 use gpui_kit::{
-    App, AppContext as _, Bounds, TaskExt as _, TitlebarOptions, WindowBounds, WindowOptions,
-    point, px, size,
+    App, AppContext as _, Bounds, Global, TaskExt as _, TitlebarOptions, WindowBounds,
+    WindowOptions, point, px, size,
 };
 
+use crate::cli::Command;
+use crate::instance::{InstanceServer, Request, Sent};
 use crate::state::AppState;
 use crate::workspace::Workspace;
 
@@ -48,20 +59,77 @@ fn main() {
         std::process::exit(code);
     }
 
-    let cli_paths: Vec<PathBuf> = std::env::args_os()
-        .skip(1)
-        .filter(|a| !a.to_string_lossy().starts_with('-'))
-        .map(|a| {
-            let p = PathBuf::from(a);
-            std::fs::canonicalize(&p).unwrap_or(p)
-        })
-        .collect();
+    let args = match cli::parse(std::env::args_os().skip(1)) {
+        Ok(Command::Run(args)) => args,
+        Ok(Command::Help) => {
+            println!("{}", cli::USAGE);
+            std::process::exit(0);
+        }
+        Ok(Command::Version) => {
+            println!("fuji {}", env!("CARGO_PKG_VERSION"));
+            std::process::exit(0);
+        }
+        Err(e) => {
+            eprintln!("fuji: {e}\n\n{}", cli::USAGE);
+            std::process::exit(2);
+        }
+    };
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    let (cli_paths, errors) = cli::resolve_all(&args, &cwd);
+    for e in &errors {
+        eprintln!("fuji: {e}");
+    }
+    if !args.paths.is_empty() && cli_paths.is_empty() {
+        std::process::exit(1);
+    }
+
+    // Single instance: hand the paths to the running Fuji.
+    let socket = instance::default_socket_path();
+    if let Some(sock) = &socket {
+        let req = Request {
+            paths: cli_paths.clone(),
+            new_window: args.new_window,
+        };
+        match instance::send(sock, &req) {
+            Ok(Sent::Delivered) => std::process::exit(0),
+            Ok(Sent::NoInstance) => {}
+            Err(e) => eprintln!("fuji: the running instance didn't answer ({e}); starting"),
+        }
+    }
+
+    // Started from the `fuji` launcher in a terminal: run the app detached
+    // so the shell gets its prompt back.
+    if std::env::var_os(cli::DETACH_ENV).is_some() {
+        let spawned = std::env::current_exe().and_then(|exe| {
+            std::process::Command::new(exe)
+                .args(std::env::args_os().skip(1))
+                .env_remove(cli::DETACH_ENV)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+        });
+        match spawned {
+            Ok(_) => std::process::exit(0),
+            Err(e) => eprintln!("fuji: couldn't start in the background ({e})"),
+        }
+    }
 
     let state_path = AppState::default_path();
     let state = state_path
         .as_deref()
         .map(AppState::load_from)
         .unwrap_or_default();
+
+    // Listen for later `fuji` invocations.
+    let (req_tx, mut req_rx) = futures::channel::mpsc::unbounded::<Request>();
+    let server = socket.as_deref().and_then(|sock| {
+        InstanceServer::bind(sock, move |req| {
+            let _ = req_tx.unbounded_send(req);
+        })
+        .map_err(|e| eprintln!("fuji: single-instance socket unavailable: {e}"))
+        .ok()
+    });
 
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -70,7 +138,7 @@ fn main() {
             actions::bind_keys(cx);
             cx.on_action(|_: &actions::Quit, cx| cx.quit());
             cx.set_menus(actions::menus());
-            // One window: closing it quits (state is saved on quit).
+            // Closing the last window quits (state is saved on quit).
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     cx.quit();
@@ -78,24 +146,85 @@ fn main() {
             })
             .detach();
 
-            let bounds = match state.window {
-                Some(g) if g.width >= 400.0 && g.height >= 300.0 => WindowBounds::Windowed(
-                    Bounds::new(point(px(g.x), px(g.y)), size(px(g.width), px(g.height))),
-                ),
-                _ => WindowBounds::centered(None, size(px(1280.), px(820.)), cx),
-            };
-            let options = WindowOptions {
-                window_bounds: Some(bounds),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Fuji".into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            };
-            gpui_kit::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| Workspace::new(state, state_path, cli_paths, window, cx))
+            if let Some(server) = server {
+                cx.set_global(InstanceGlobal(Some(server)));
+                cx.on_app_quit(|cx| {
+                    // Drop the server: removes the socket file.
+                    if cx.has_global::<InstanceGlobal>() {
+                        cx.global_mut::<InstanceGlobal>().0.take();
+                    }
+                    async {}
+                })
+                .detach();
+            }
+            cx.spawn(async move |cx| {
+                while let Some(req) = req_rx.next().await {
+                    cx.update(|cx| handle_instance_request(req, cx));
+                }
             })
-            .detach_and_log_err(cx);
+            .detach();
+
+            open_workspace_window(state, state_path, cli_paths, true, cx);
             cx.activate(true);
         });
+}
+
+/// Keeps the single-instance listener alive while the app runs.
+struct InstanceGlobal(Option<InstanceServer>);
+
+impl Global for InstanceGlobal {}
+
+/// Opens a window with a [`Workspace`]. The primary window restores and
+/// saves `state`; other windows (`fuji --new-window`) start with only
+/// `paths` and don't persist their tabs.
+pub fn open_workspace_window(
+    state: AppState,
+    state_path: Option<PathBuf>,
+    paths: Vec<PathBuf>,
+    primary: bool,
+    cx: &mut App,
+) {
+    let offset = if primary { 0.0 } else { 32.0 };
+    let bounds = match state.window {
+        Some(g) if g.width >= 400.0 && g.height >= 300.0 => WindowBounds::Windowed(Bounds::new(
+            point(px(g.x + offset), px(g.y + offset)),
+            size(px(g.width), px(g.height)),
+        )),
+        _ => WindowBounds::centered(None, size(px(1280.), px(820.)), cx),
+    };
+    let options = WindowOptions {
+        window_bounds: Some(bounds),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Fuji".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    gpui_kit::open_window(options, cx, move |window, cx| {
+        cx.new(|cx| Workspace::new(state, state_path, paths, primary, window, cx))
+    })
+    .detach_and_log_err(cx);
+}
+
+/// A later `fuji [path…]`: open/activate the tabs in the primary window
+/// (or a new window) and bring it to the front.
+fn handle_instance_request(req: Request, cx: &mut App) {
+    if !req.new_window && workspace::open_in_primary(req.paths.clone(), cx) {
+        cx.activate(true);
+        return;
+    }
+    let primary = !workspace::has_primary(cx);
+    let state_path = AppState::default_path();
+    let mut state = state_path
+        .as_deref()
+        .map(AppState::load_from)
+        .unwrap_or_default();
+    if !primary {
+        state.open_repos.clear();
+        state.tab_groups.clear();
+        state.active_tab = 0;
+    }
+    let path = if primary { state_path } else { None };
+    open_workspace_window(state, path, req.paths, primary, cx);
+    cx.activate(true);
 }

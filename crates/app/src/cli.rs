@@ -1,0 +1,421 @@
+//! Command line: `fuji [--new-window] [path…]`, path resolution, and the
+//! `fuji` shell launcher installed by "Fuji ▸ Install 'fuji' Command…".
+//!
+//! Paths are resolved against the current directory; a path inside a
+//! repository opens the repository root (the nearest ancestor with a `.git`
+//! entry, so worktrees and submodules open themselves).
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+pub const USAGE: &str = "\
+Usage: fuji [--new-window] [PATH…]
+
+Opens each PATH (a repository or any directory inside one) in a tab of the
+running Fuji, or starts Fuji.
+
+Options:
+  -n, --new-window   open the paths in a new window
+  -h, --help         show this help
+  -V, --version      show the version";
+
+/// Set by the launcher script: start the GUI detached from the terminal.
+pub const DETACH_ENV: &str = "FUJI_DETACH";
+
+/// Parsed command line.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CliArgs {
+    /// Raw path arguments, in order.
+    pub paths: Vec<OsString>,
+    pub new_window: bool,
+}
+
+/// What `main` should do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    Run(CliArgs),
+    Help,
+    Version,
+}
+
+/// Parses arguments (without the program name). `--` ends options.
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
+    let mut out = CliArgs::default();
+    let mut options = true;
+    for arg in args {
+        if options && let Some(s) = arg.to_str() {
+            match s {
+                "--" => {
+                    options = false;
+                    continue;
+                }
+                "-h" | "--help" => return Ok(Command::Help),
+                "-V" | "--version" => return Ok(Command::Version),
+                "-n" | "--new-window" => {
+                    out.new_window = true;
+                    continue;
+                }
+                // macOS passes this when launched from Finder.
+                s if s.starts_with("-psn_") => continue,
+                s if s.starts_with('-') && s.len() > 1 => {
+                    return Err(format!("unknown option '{s}'"));
+                }
+                _ => {}
+            }
+        }
+        out.paths.push(arg);
+    }
+    Ok(Command::Run(out))
+}
+
+/// Absolute, canonical path for `arg` (relative to `cwd`), moved up to the
+/// repository root when it is inside one. Errors if it doesn't exist.
+pub fn resolve(arg: &Path, cwd: &Path) -> Result<PathBuf, String> {
+    let abs = if arg.is_absolute() {
+        arg.to_path_buf()
+    } else {
+        cwd.join(arg)
+    };
+    let canon = std::fs::canonicalize(&abs)
+        .map_err(|e| format!("{}: {}", abs.display(), e.to_string().to_lowercase()))?;
+    let dir = if canon.is_dir() {
+        canon
+    } else {
+        canon.parent().map(Path::to_path_buf).unwrap_or(canon)
+    };
+    Ok(repo_root(&dir).unwrap_or(dir))
+}
+
+/// The nearest ancestor of `dir` (itself included) that has a `.git` entry
+/// (a directory, or a file for worktrees and submodules).
+pub fn repo_root(dir: &Path) -> Option<PathBuf> {
+    dir.ancestors()
+        .find(|d| d.join(".git").exists())
+        .map(Path::to_path_buf)
+}
+
+/// Resolves every path; failures are returned as messages (the rest open).
+pub fn resolve_all(args: &CliArgs, cwd: &Path) -> (Vec<PathBuf>, Vec<String>) {
+    let mut ok: Vec<PathBuf> = Vec::new();
+    let mut errors = Vec::new();
+    for a in &args.paths {
+        match resolve(Path::new(a), cwd) {
+            Ok(p) => {
+                if !ok.contains(&p) {
+                    ok.push(p)
+                }
+            }
+            Err(e) => errors.push(e),
+        }
+    }
+    (ok, errors)
+}
+
+// ---------------------------------------------------------------------------
+// The `fuji` launcher
+
+/// First line after the shebang; marks a file as our launcher (so we only
+/// ever overwrite our own).
+pub const LAUNCHER_MARKER: &str = "# fuji command line launcher (installed by Fuji)";
+
+/// Quotes `s` for a POSIX shell (single quotes).
+pub fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+/// The launcher script for the executable at `exe`.
+pub fn launcher_script(exe: &Path) -> String {
+    let exe = sh_quote(&exe.display().to_string());
+    format!(
+        "#!/bin/sh\n\
+         {LAUNCHER_MARKER}\n\
+         # Opens repositories in the running Fuji, or starts it.\n\
+         FUJI={exe}\n\
+         if [ ! -x \"$FUJI\" ]; then\n\
+         \x20 echo \"fuji: $FUJI is missing; reinstall the command from Fuji's menu.\" >&2\n\
+         \x20 exit 1\n\
+         fi\n\
+         {DETACH_ENV}=1 exec \"$FUJI\" \"$@\"\n"
+    )
+}
+
+/// Where the launcher goes: `/usr/local/bin/fuji` on macOS,
+/// `~/.local/bin/fuji` elsewhere.
+pub fn launcher_target() -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        Some(PathBuf::from("/usr/local/bin/fuji"))
+    } else {
+        dirs::home_dir().map(|h| h.join(".local").join("bin").join("fuji"))
+    }
+}
+
+/// Outcome of [`install_launcher`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Install {
+    /// Written (or already identical).
+    Installed(PathBuf),
+    /// The target directory isn't writable: the script was written to the
+    /// temp file and needs an administrator copy (macOS: [`admin_install_command`]).
+    NeedsAdmin { temp: PathBuf, target: PathBuf },
+}
+
+/// Writes the launcher to `target` (creating its directory). A file that
+/// is not our launcher is never overwritten. `temp_dir` holds the script
+/// when the target needs administrator rights.
+pub fn install_launcher(exe: &Path, target: &Path, temp_dir: &Path) -> Result<Install, String> {
+    let script = launcher_script(exe);
+    if let Ok(existing) = std::fs::read_to_string(target) {
+        if existing == script {
+            return Ok(Install::Installed(target.to_path_buf()));
+        }
+        if !existing.contains(LAUNCHER_MARKER) {
+            return Err(format!(
+                "{} exists and is not Fuji's launcher; remove it first.",
+                target.display()
+            ));
+        }
+    } else if target.symlink_metadata().is_ok() {
+        return Err(format!(
+            "{} exists and is not Fuji's launcher; remove it first.",
+            target.display()
+        ));
+    }
+    let direct = (|| -> std::io::Result<()> {
+        if let Some(dir) = target.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = target.with_extension("fuji-tmp");
+        std::fs::write(&tmp, &script)?;
+        set_executable(&tmp)?;
+        std::fs::rename(&tmp, target)
+    })();
+    match direct {
+        Ok(()) => Ok(Install::Installed(target.to_path_buf())),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            let temp = temp_dir.join(format!("fuji-launcher-{}", std::process::id()));
+            std::fs::write(&temp, &script).map_err(|e| e.to_string())?;
+            set_executable(&temp).map_err(|e| e.to_string())?;
+            Ok(Install::NeedsAdmin {
+                temp,
+                target: target.to_path_buf(),
+            })
+        }
+        Err(e) => Err(format!("{}: {e}", target.display())),
+    }
+}
+
+#[cfg(unix)]
+fn set_executable(p: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755))
+}
+
+#[cfg(not(unix))]
+fn set_executable(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Quotes `s` as an AppleScript string literal.
+fn applescript_quote(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// The `osascript -e` argument that copies `temp` to `target` with
+/// administrator privileges (macOS shows its password prompt).
+pub fn admin_install_command(temp: &Path, target: &Path) -> String {
+    let dir = target.parent().unwrap_or(Path::new("/"));
+    let sh = format!(
+        "mkdir -p {} && cp {} {} && chmod 755 {}",
+        sh_quote(&dir.display().to_string()),
+        sh_quote(&temp.display().to_string()),
+        sh_quote(&target.display().to_string()),
+        sh_quote(&target.display().to_string()),
+    );
+    format!(
+        "do shell script {} with administrator privileges",
+        applescript_quote(&sh)
+    )
+}
+
+/// Installs the launcher for `exe` at `target`. If that needs
+/// administrator rights, macOS asks for the password (`osascript … with
+/// administrator privileges`); elsewhere it fails. Blocking: call it on a
+/// background thread, and only from the user's click.
+pub fn install_with_admin_fallback(exe: &Path, target: &Path) -> Result<PathBuf, String> {
+    match install_launcher(exe, target, &std::env::temp_dir())? {
+        Install::Installed(p) => Ok(p),
+        Install::NeedsAdmin { temp, target } => {
+            let result = if cfg!(target_os = "macos") {
+                std::process::Command::new("osascript")
+                    .arg("-e")
+                    .arg(admin_install_command(&temp, &target))
+                    .output()
+                    .map_err(|e| format!("osascript: {e}"))
+                    .and_then(|out| {
+                        if out.status.success() {
+                            Ok(target.clone())
+                        } else {
+                            let err = String::from_utf8_lossy(&out.stderr);
+                            Err(if err.contains("-128") || err.contains("User canceled") {
+                                "Cancelled.".to_string()
+                            } else {
+                                format!("Couldn't install {}: {}", target.display(), err.trim())
+                            })
+                        }
+                    })
+            } else {
+                Err(format!(
+                    "{} isn't writable.",
+                    target.parent().unwrap_or(&target).display()
+                ))
+            };
+            let _ = std::fs::remove_file(&temp);
+            result
+        }
+    }
+}
+
+/// Whether `dir` is on `PATH`.
+pub fn on_path(dir: &Path) -> bool {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|d| d == dir))
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(a: &[&str]) -> Vec<OsString> {
+        a.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn parses_arguments() {
+        assert_eq!(parse(args(&[])), Ok(Command::Run(CliArgs::default())));
+        assert_eq!(
+            parse(args(&["a", "--new-window", "../b"])),
+            Ok(Command::Run(CliArgs {
+                paths: args(&["a", "../b"]),
+                new_window: true
+            }))
+        );
+        assert_eq!(parse(args(&["-n"])).map(|c| c != Command::Help), Ok(true));
+        assert_eq!(parse(args(&["x", "--help"])), Ok(Command::Help));
+        assert_eq!(parse(args(&["-V"])), Ok(Command::Version));
+        assert!(parse(args(&["--bogus"])).unwrap_err().contains("--bogus"));
+        assert_eq!(
+            parse(args(&["--", "-weird", "--help"])),
+            Ok(Command::Run(CliArgs {
+                paths: args(&["-weird", "--help"]),
+                new_window: false
+            }))
+        );
+        assert_eq!(
+            parse(args(&["-psn_0_12345", "-"])),
+            Ok(Command::Run(CliArgs {
+                paths: args(&["-"]),
+                new_window: false
+            }))
+        );
+    }
+
+    #[test]
+    fn resolves_paths_to_repo_roots() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let repo = root.join("proj");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(repo.join("src/deep")).unwrap();
+        std::fs::write(repo.join("src/deep/f.rs"), "").unwrap();
+        // A worktree: `.git` is a file.
+        let wt = root.join("proj-wt");
+        std::fs::create_dir_all(wt.join("sub")).unwrap();
+        std::fs::write(wt.join(".git"), "gitdir: /elsewhere\n").unwrap();
+        let plain = root.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+
+        assert_eq!(resolve(Path::new("."), &repo), Ok(repo.clone()));
+        assert_eq!(resolve(Path::new("src/deep"), &repo), Ok(repo.clone()));
+        assert_eq!(
+            resolve(Path::new("../../proj/src/deep/f.rs"), &repo.join("src")),
+            Ok(repo.clone())
+        );
+        assert_eq!(resolve(&repo.join("src"), Path::new("/")), Ok(repo.clone()));
+        assert_eq!(resolve(Path::new("proj-wt/sub"), &root), Ok(wt.clone()));
+        if repo_root(&root).is_none() {
+            // Not inside some outer checkout: a plain dir stays itself.
+            assert_eq!(resolve(Path::new("plain"), &root), Ok(plain.clone()));
+        }
+        assert!(resolve(Path::new("missing"), &root).is_err());
+
+        let (ok, errors) = resolve_all(
+            &CliArgs {
+                paths: args(&["proj", "proj/src", "missing"]),
+                new_window: false,
+            },
+            &root,
+        );
+        assert_eq!(ok, vec![repo]);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("missing"));
+    }
+
+    #[test]
+    fn launcher_script_content() {
+        let s = launcher_script(Path::new("/Applications/Fuji.app/Contents/MacOS/fuji"));
+        assert!(s.starts_with("#!/bin/sh\n"));
+        assert!(s.contains(LAUNCHER_MARKER));
+        assert!(s.contains("FUJI='/Applications/Fuji.app/Contents/MacOS/fuji'\n"));
+        assert!(s.contains("FUJI_DETACH=1 exec \"$FUJI\" \"$@\"\n"));
+        // Quotes in the path are escaped for sh.
+        let s = launcher_script(Path::new("/opt/it's here/fuji"));
+        assert!(s.contains(r"FUJI='/opt/it'\''s here/fuji'"));
+        assert_eq!(sh_quote("a'b"), r"'a'\''b'");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launcher_script_runs() {
+        // The script execs the target with all arguments and the env flag.
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = tmp.path().join("fake fuji");
+        std::fs::write(&fake, "#!/bin/sh\necho \"$FUJI_DETACH|$#|$1|$2\"\n").unwrap();
+        set_executable(&fake).unwrap();
+        let target = tmp.path().join("bin").join("fuji");
+        assert_eq!(
+            install_launcher(&fake, &target, tmp.path()),
+            Ok(Install::Installed(target.clone()))
+        );
+        let out = std::process::Command::new(&target)
+            .args(["a b", "c"])
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "1|2|a b|c\n");
+        // Reinstalling over our own launcher works; a foreign file is kept.
+        assert!(install_launcher(Path::new("/x/fuji"), &target, tmp.path()).is_ok());
+        let foreign = tmp.path().join("bin").join("other");
+        std::fs::write(&foreign, "#!/bin/sh\necho hi\n").unwrap();
+        assert!(install_launcher(&fake, &foreign, tmp.path()).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&foreign).unwrap(),
+            "#!/bin/sh\necho hi\n"
+        );
+    }
+
+    #[test]
+    fn admin_command_quoting() {
+        let c = admin_install_command(
+            Path::new("/tmp/fuji-launcher-1"),
+            Path::new("/usr/local/bin/fuji"),
+        );
+        assert_eq!(
+            c,
+            "do shell script \"mkdir -p '/usr/local/bin' && cp '/tmp/fuji-launcher-1' \
+             '/usr/local/bin/fuji' && chmod 755 '/usr/local/bin/fuji'\" \
+             with administrator privileges"
+        );
+        let c = admin_install_command(Path::new("/tmp/a\"b\\c"), Path::new("/usr/local/bin/fuji"));
+        assert!(c.contains(r#"cp '/tmp/a\"b\\c'"#), "{c}");
+    }
+}

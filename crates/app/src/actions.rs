@@ -12,8 +12,12 @@ use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem};
 gpui_kit::actions!(
     fuji,
     [
+        // Fuji (application menu)
+        OpenSettings,
+        InstallCommand,
         // File
         OpenRepository,
+        CloneRepository,
         CloseTab,
         Quit,
         // View
@@ -61,6 +65,7 @@ gpui_kit::actions!(
 /// Binds every shortcut.
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
+        KeyBinding::new("cmd-,", OpenSettings, None),
         KeyBinding::new("cmd-o", OpenRepository, None),
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("cmd-q", Quit, None),
@@ -103,9 +108,15 @@ pub fn bind_keys(cx: &mut App) {
 /// The native menu bar. The first menu is the macOS application menu.
 pub fn menus() -> Vec<Menu> {
     vec![
-        Menu::new("Fuji").items([MenuItem::action("Quit Fuji", Quit)]),
+        Menu::new("Fuji").items([
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::action("Install 'fuji' Command…", InstallCommand),
+            MenuItem::separator(),
+            MenuItem::action("Quit Fuji", Quit),
+        ]),
         Menu::new("File").items([
             MenuItem::action("Open Repository…", OpenRepository),
+            MenuItem::action("Clone Repository…", CloneRepository),
             MenuItem::action("Close Tab", CloseTab),
             MenuItem::separator(),
             MenuItem::action("Quit", Quit),
@@ -176,6 +187,11 @@ pub fn all_commands() -> Vec<CommandEntry> {
     }
     let mut list = vec![
         e("File", "Open Repository…", || Box::new(OpenRepository)),
+        e("File", "Clone Repository…", || Box::new(CloneRepository)),
+        e("Fuji", "Settings…", || Box::new(OpenSettings)),
+        e("Fuji", "Install 'fuji' Command…", || {
+            Box::new(InstallCommand)
+        }),
         e("File", "Close Tab", || Box::new(CloseTab)),
         e("File", "Quit", || Box::new(Quit)),
         e("View", "Refresh", || Box::new(Refresh)),

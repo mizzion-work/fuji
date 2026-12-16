@@ -1,16 +1,21 @@
 //! Bottom status bar of a repository tab: branch, ahead/behind, operation in
-//! progress (Continue / Skip / Abort), running git operations, undo hint.
+//! progress (Continue / Skip / Abort), running git operations, background
+//! fetch state ("Fetched 3 min ago" / "⚠ fetch failed" with the error on
+//! hover), undo hint.
 
 use git_core::ops::OpState;
 use git_core::refs::HeadState;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px,
+    Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
+use crate::background_fetch::FetchBadge;
 use crate::repo_view::{RepoView, op_state_name};
 use crate::theme;
 
@@ -216,6 +221,25 @@ pub fn render(
                 .child(Spinner::new().xsmall())
                 .child(div().text_color(muted).child("Refreshing")),
         );
+    }
+    match view.background_fetch.badge(std::time::Instant::now()) {
+        Some(FetchBadge::Fetched(text)) => {
+            bar = bar.child(div().text_color(muted).child(text));
+        }
+        Some(FetchBadge::Failed { text, error }) => {
+            let tip: SharedString = format!("Background fetch failed:\n{error}").into();
+            bar = bar.child(
+                div()
+                    .id("fetch-failed")
+                    .text_color(theme::modified(cx))
+                    .child(text)
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+            );
+        }
+        None => {}
+    }
+    if view.background_fetch.running && view.running_ops().is_empty() {
+        bar = bar.child(div().text_color(muted).child("Fetching…"));
     }
     if let Some(label) = &model.undo.undo_label {
         bar = bar.child(
