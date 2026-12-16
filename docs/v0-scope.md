@@ -1,4 +1,4 @@
-# git-tool v0: scope และ architecture
+# fuji: scope และ architecture
 
 เป้าหมาย v0: เปิด repo เดียว แล้ว review และ merge worktree ที่ agent แต่ละตัวทำไว้ จบในแอปเดียว ไม่ต้องสลับไป terminal
 
@@ -19,8 +19,7 @@
 | เรื่อง | เลือก | เหตุผล |
 |---|---|---|
 | UI | gpui 0.3.0 + gpui-kit 1.0 (เริ่มใช้ตอนทำ staging/commit) | ได้ text input, resizable panel, virtual list ไม่ต้องเขียนเอง |
-| Git reads | `gix` สำหรับ log, graph, status, diff | เร็ว ไม่ต้อง spawn process ต่อ commit |
-| Git writes | system `git` CLI | hooks, SSH, credential helper, GPG signing ทำงานเหมือน terminal |
+| Git engine | system `git` CLI ทั้ง read และ write (เปลี่ยนจาก gix สำหรับ read, 2026-12-16) | output ตรงกับ terminal 100%, hooks/SSH/credential/GPG ทำงานเหมือนเดิม, log 50k commit ยังเร็วพอเพราะอ่านเป็น stream ครั้งเดียว |
 | Worktree list | `git worktree list --porcelain` (มีใน skeleton แล้ว) | output นิ่ง มี locked/prunable ครบ |
 | Lock | ทุก read ใส่ `GIT_OPTIONAL_LOCKS=0` | ไม่แย่ง `index.lock` กับ agent ที่กำลัง commit |
 | สี | ไม่ใช้คู่แดง/เขียว, สถานะมี label เป็นตัวหนังสือเสมอ | diff ใช้ น้ำเงิน (เพิ่ม) / ส้ม (ลบ) |
@@ -63,9 +62,4 @@ crates/
 
 ## Milestones
 
-1. ✅ Skeleton: window + worktree list (ไฟล์นี้)
-2. ย้ายไป gpui-kit layout (resizable 3 panes) + file watcher
-3. git-core: status + diff ด้วย gix → diff view
-4. Staging + commit
-5. Commit list + graph
-6. Merge flow
+ดู [roadmap.md](roadmap.md)

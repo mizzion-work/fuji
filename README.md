@@ -1,4 +1,4 @@
-# git-tool
+# fuji
 
 Git client สำหรับ macOS เขียนด้วย Rust + [GPUI](https://github.com/zed-industries/gpui) เน้น review และ merge worktree ที่ agent ทำไว้
 
@@ -17,10 +17,10 @@ xcrun -sdk macosx metal --version   # ถ้า error ให้ติดตั�
 xcodebuild -downloadComponent MetalToolchain
 
 # 3. รัน กับ repo ไหนก็ได้
-cargo run -p git-tool -- ~/path/to/repo
+cargo run -p fuji -- ~/path/to/repo
 ```
 
-ถ้าไม่อยากลง Xcode เต็ม: `cargo run -p git-tool --features runtime_shaders -- ~/path/to/repo` (compile shader ตอนเปิดแอปแทน)
+ถ้าไม่อยากลง Xcode เต็ม: `cargo run -p fuji --features runtime_shaders -- ~/path/to/repo` (compile shader ตอนเปิดแอปแทน)
 
 Shortcuts: ⌘O เปิด repo, ⌘R refresh, ⌘Q ออก
 
@@ -32,5 +32,5 @@ cargo test -p git-core
 
 ## โครงสร้าง
 
-- `crates/git-core` อ่าน/เขียน git ไม่มี UI
-- `crates/app` แอป GPUI (binary `git-tool`)
+- `crates/git-core` engine เรียก `git` CLI: refs, log, graph, status, diff, staging ระดับบรรทัด, commit/amend/reword, branch, merge/rebase, interactive rebase, conflict, stash, remote, worktree, undo/redo, askpass
+- `crates/app` แอป GPUI (binary `fuji`)
