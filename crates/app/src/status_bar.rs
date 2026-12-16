@@ -1,0 +1,205 @@
+//! Bottom status bar of a repository tab: branch, ahead/behind, operation in
+//! progress (Continue / Skip / Abort), running git operations, undo hint.
+
+use git_core::ops::OpState;
+use git_core::refs::HeadState;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    Context, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div, px,
+};
+
+use crate::repo_view::{RepoView, op_state_name};
+use crate::theme;
+
+/// Text describing the operation in progress ("Rebasing 2/5 onto 1a2b3c4").
+pub fn op_state_text(state: &OpState) -> String {
+    match state {
+        OpState::Rebase(r) => {
+            let mut s = String::from("Rebasing");
+            if let Some(b) = &r.head_name {
+                s.push(' ');
+                s.push_str(b);
+            }
+            if r.total > 0 {
+                s.push_str(&format!(" {}/{}", r.step, r.total));
+            }
+            if let Some(onto) = &r.onto {
+                s.push_str(&format!(" onto {}", onto.short()));
+            }
+            s
+        }
+        OpState::Merge { head } => match head {
+            Some(h) => format!("Merging {}", h.short()),
+            None => "Merging".into(),
+        },
+        OpState::CherryPick { head } => match head {
+            Some(h) => format!("Cherry-picking {}", h.short()),
+            None => "Cherry-picking".into(),
+        },
+        OpState::Revert { head } => match head {
+            Some(h) => format!("Reverting {}", h.short()),
+            None => "Reverting".into(),
+        },
+        OpState::Bisect => "Bisecting".into(),
+    }
+}
+
+pub fn render(
+    view: &RepoView,
+    _window: &mut Window,
+    cx: &mut Context<RepoView>,
+) -> impl IntoElement {
+    let model = view.model();
+    let muted = cx.theme().muted_foreground;
+    let head: SharedString = match model.refs.as_ref().map(|r| &r.head) {
+        Some(HeadState::Branch(b)) => format!("⎇ {b}").into(),
+        Some(HeadState::Detached(oid)) => format!("⎇ detached at {}", oid.short()).into(),
+        Some(HeadState::Unborn(b)) => format!("⎇ {b} (no commits yet)").into(),
+        None => "Loading…".into(),
+    };
+    let ab = model
+        .refs
+        .as_ref()
+        .and_then(|r| r.head_branch())
+        .and_then(|b| b.ahead_behind);
+    let conflicts = model.status.conflicted().len();
+    let changes = model.status.entries.len();
+
+    let mut bar = h_flex()
+        .h(px(26.))
+        .px_2()
+        .gap_3()
+        .flex_none()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .bg(cx.theme().status_bar)
+        .text_xs()
+        .child(div().child(head))
+        .when_some(ab.filter(|ab| ab.ahead > 0), |el, ab| {
+            el.child(
+                div()
+                    .text_color(theme::ahead(cx))
+                    .child(format!("↑{} ahead", ab.ahead)),
+            )
+        })
+        .when_some(ab.filter(|ab| ab.behind > 0), |el, ab| {
+            el.child(
+                div()
+                    .text_color(theme::behind(cx))
+                    .child(format!("↓{} behind", ab.behind)),
+            )
+        })
+        .when(changes > 0, |el| {
+            el.child(div().text_color(muted).child(format!("{changes} changed")))
+        });
+
+    if let Some(state) = &model.op_state {
+        let name = op_state_name(Some(state));
+        bar = bar.child(
+            h_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_color(theme::conflict(cx))
+                        .child(op_state_text(state)),
+                )
+                .when(conflicts > 0, |el| {
+                    el.child(
+                        div()
+                            .text_color(theme::conflict(cx))
+                            .child(format!("· {conflicts} conflicted")),
+                    )
+                })
+                .when(!matches!(state, OpState::Bisect), |el| {
+                    el.child(
+                        Button::new("op-continue")
+                            .xsmall()
+                            .primary()
+                            .label("Continue")
+                            .on_click(cx.listener(|this, _, w, cx| this.continue_operation(w, cx))),
+                    )
+                })
+                .when(
+                    matches!(state, OpState::Rebase(_) | OpState::CherryPick { .. }),
+                    |el| {
+                        el.child(
+                            Button::new("op-skip")
+                                .xsmall()
+                                .label("Skip")
+                                .on_click(cx.listener(|this, _, w, cx| this.skip_operation(w, cx))),
+                        )
+                    },
+                )
+                .child(
+                    Button::new("op-abort")
+                        .xsmall()
+                        .danger()
+                        .label(format!("Abort {name}"))
+                        .on_click(cx.listener(|this, _, w, cx| this.abort_operation(w, cx))),
+                ),
+        );
+    }
+
+    bar = bar.child(div().flex_1());
+
+    if let Some(err) = view.load_error() {
+        bar = bar.child(
+            div()
+                .text_color(theme::removed(cx))
+                .child(format!("⚠ {err}")),
+        );
+    }
+    for op in view.running_ops() {
+        let text = match &op.progress {
+            Some(p) => format!("{} — {p}", op.label),
+            None => format!("{}…", op.label),
+        };
+        bar = bar.child(
+            h_flex()
+                .gap_1()
+                .child(Spinner::new().xsmall())
+                .child(div().child(text)),
+        );
+    }
+    if view.is_loading() && view.running_ops().is_empty() {
+        bar = bar.child(
+            h_flex()
+                .gap_1()
+                .child(Spinner::new().xsmall())
+                .child(div().text_color(muted).child("Refreshing")),
+        );
+    }
+    if let Some(label) = &model.undo.undo_label {
+        bar = bar.child(
+            div()
+                .text_color(muted)
+                .child(format!("⌘Z undoes “{label}”")),
+        );
+    }
+    bar
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use git_core::Oid;
+    use git_core::ops::RebaseState;
+
+    #[test]
+    fn describes_operations() {
+        let r = OpState::Rebase(RebaseState {
+            interactive: false,
+            step: 2,
+            total: 5,
+            head_name: Some("feature".into()),
+            onto: Some(Oid("1234567890".into())),
+            stopped_at: None,
+        });
+        assert_eq!(op_state_text(&r), "Rebasing feature 2/5 onto 1234567");
+        assert_eq!(op_state_text(&OpState::Merge { head: None }), "Merging");
+        assert_eq!(op_state_text(&OpState::Bisect), "Bisecting");
+    }
+}

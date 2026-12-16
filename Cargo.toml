@@ -9,7 +9,7 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 git-core = { path = "crates/git-core" }
-gpui = "=0.3.0"
+gpui-kit = "=1.0.0"
 gpui_platform = "=0.3.0"
 anyhow = "1"
 

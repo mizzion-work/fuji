@@ -1,0 +1,896 @@
+//! `RepoView`: one repository tab. Owns the [`RepoModel`], the panes, the
+//! file watcher and every git write ([`RepoView::run_git_op`]).
+//!
+//! Panes talk to it through:
+//! * reading: `repo_view.read(cx).model()`;
+//! * changing the selection: `RepoView::select` / `RepoView::reveal`;
+//! * running git: `RepoView::run_git_op` (and `_outcome` / `_then`);
+//! * reacting: `cx.subscribe(&repo_view, |this, rv, ev: &RepoEvent, cx| ..)`.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use futures::StreamExt as _;
+use futures::channel::mpsc;
+use git_core::ops::{OpOutcome, OpState};
+use git_core::remote::{FetchOptions, NetOptions, Progress, PullMode, PushOptions};
+use git_core::{Oid, Repo};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{
+    ActiveTheme as _, ResizableState, WindowExt as _, h_resizable, resizable_panel, v_flex,
+};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Task, Window, div, px,
+};
+
+use crate::actions::*;
+use crate::changes_pane::ChangesPane;
+use crate::commit_details::CommitDetails;
+use crate::dialogs::{self, Field};
+use crate::graph_pane::GraphPane;
+use crate::model::{self, DetailKind, RepoModel};
+use crate::sidebar::Sidebar;
+use crate::watcher::{self, RepoWatcher, WatchRoots};
+
+pub use crate::model::{FileOrigin, RefreshScope, Selection};
+
+/// Events a `RepoView` emits; panes and the workspace subscribe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RepoEvent {
+    /// The model was (partly) reloaded: refs, status, commits or worktrees.
+    ModelChanged,
+    /// `model().selection` changed.
+    SelectionChanged,
+    /// The centre pane should scroll to (and highlight) this commit.
+    Reveal(Oid),
+    /// The workspace should open this path in a new tab (worktrees, submodules).
+    OpenRepository(PathBuf),
+    /// A pane was resized; the workspace persists `pane_sizes`.
+    LayoutChanged,
+    /// A git operation started or finished (status bar, disabled buttons).
+    OperationsChanged,
+}
+
+/// Describes a write operation for [`RepoView::run_git_op`].
+#[derive(Debug, Clone)]
+pub struct GitOp {
+    /// Shown in the status bar and the undo menu ("Checkout main").
+    pub label: String,
+    /// Record it in the undo journal (begin before, finish after).
+    pub undoable: bool,
+    /// What to reload afterwards.
+    pub refresh: RefreshScope,
+}
+
+impl GitOp {
+    /// A non-undoable operation (network ops, undo/redo themselves, ...).
+    pub fn new(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            undoable: false,
+            refresh: RefreshScope::FULL,
+        }
+    }
+    /// An operation recorded in the undo journal.
+    pub fn undoable(label: impl Into<String>) -> Self {
+        Self {
+            undoable: true,
+            ..Self::new(label)
+        }
+    }
+    /// Changes what is reloaded afterwards (default: everything).
+    #[allow(dead_code)] // shared API for the pane modules
+    pub fn refresh(mut self, scope: RefreshScope) -> Self {
+        self.refresh = scope;
+        self
+    }
+}
+
+/// What an operation closure gets (on a background thread).
+pub struct OpContext {
+    pub repo: Repo,
+    /// Askpass environment: pass to every fetch/pull/push/clone.
+    pub net: Arc<NetOptions>,
+    progress: mpsc::UnboundedSender<String>,
+}
+
+impl OpContext {
+    /// Reports progress text for the status bar.
+    #[allow(dead_code)] // shared API for the pane modules
+    pub fn report(&self, text: impl Into<String>) {
+        let _ = self.progress.unbounded_send(text.into());
+    }
+    /// A `&mut dyn FnMut(Progress)` sink for git-core's network functions.
+    pub fn progress_sink(&self) -> impl FnMut(Progress) + use<> {
+        let tx = self.progress.clone();
+        move |p: Progress| {
+            let text = match p.percent {
+                Some(pc) => format!("{} {pc}%", p.phase),
+                None => p.phase,
+            };
+            let _ = tx.unbounded_send(text);
+        }
+    }
+}
+
+/// An operation in flight (status bar).
+#[derive(Debug, Clone)]
+pub struct RunningOp {
+    pub id: u64,
+    pub label: SharedString,
+    pub progress: Option<SharedString>,
+}
+
+/// Pane sizes for persistence.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PaneSizes {
+    /// `None` while the sidebar is collapsed.
+    pub sidebar: Option<f32>,
+    pub detail: Option<f32>,
+}
+
+/// Initial layout handed in by the workspace.
+#[derive(Debug, Clone, Copy)]
+pub struct PaneLayout {
+    pub sidebar_width: f32,
+    pub detail_width: f32,
+    pub sidebar_visible: bool,
+}
+
+pub struct RepoView {
+    model: RepoModel,
+    net: Arc<NetOptions>,
+    focus_handle: FocusHandle,
+    layout: Entity<ResizableState>,
+    initial: PaneLayout,
+    sidebar_visible: bool,
+    sidebar: Entity<Sidebar>,
+    graph: Entity<GraphPane>,
+    changes: Entity<ChangesPane>,
+    details: Entity<CommitDetails>,
+    running: Vec<RunningOp>,
+    next_op_id: u64,
+    loading: bool,
+    load_error: Option<SharedString>,
+    queued_scope: RefreshScope,
+    _refresh_task: Option<Task<()>>,
+    _watcher: Option<RepoWatcher>,
+    _watch_task: Task<()>,
+}
+
+impl EventEmitter<RepoEvent> for RepoView {}
+
+impl Focusable for RepoView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl RepoView {
+    /// Creates the tab for an opened repository and starts loading it.
+    pub fn new(
+        repo: Repo,
+        net: Arc<NetOptions>,
+        layout: PaneLayout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let this = cx.entity();
+        let sidebar = cx.new(|cx| Sidebar::new(this.clone(), window, cx));
+        let graph = cx.new(|cx| GraphPane::new(this.clone(), window, cx));
+        let changes = cx.new(|cx| ChangesPane::new(this.clone(), window, cx));
+        let details = cx.new(|cx| CommitDetails::new(this.clone(), window, cx));
+
+        // File watching, debounced.
+        let (tx, mut rx) = mpsc::unbounded::<RefreshScope>();
+        let watcher = RepoWatcher::start(WatchRoots::from_repo(&repo), tx).ok();
+        let watch_task = cx.spawn(async move |this, cx| {
+            while let Some(first) = rx.next().await {
+                let mut scope = first;
+                cx.background_executor().timer(watcher::DEBOUNCE).await;
+                while let Ok(more) = rx.try_recv() {
+                    scope = scope.merge(more);
+                }
+                if this
+                    .update(cx, |this, cx| this.on_fs_change(scope, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let mut view = Self {
+            model: RepoModel::empty(repo),
+            net,
+            focus_handle: cx.focus_handle(),
+            layout: cx.new(|_| ResizableState::default()),
+            initial: layout,
+            sidebar_visible: layout.sidebar_visible,
+            sidebar,
+            graph,
+            changes,
+            details,
+            running: Vec::new(),
+            next_op_id: 1,
+            loading: false,
+            load_error: None,
+            queued_scope: RefreshScope::NONE,
+            _refresh_task: None,
+            _watcher: watcher,
+            _watch_task: watch_task,
+        };
+        view.refresh(RefreshScope::FULL, cx);
+        view
+    }
+
+    // ----------------------------------------------------------- accessors
+
+    /// The repository model (read-only; reload via `refresh`).
+    pub fn model(&self) -> &RepoModel {
+        &self.model
+    }
+
+    pub fn repo(&self) -> &Repo {
+        &self.model.repo
+    }
+
+    /// Current selection (shortcut for `model().selection`).
+    pub fn selection(&self) -> &Selection {
+        &self.model.selection
+    }
+
+    /// Askpass environment for network operations.
+    #[allow(dead_code)] // shared API for the pane modules
+    pub fn net_options(&self) -> Arc<NetOptions> {
+        self.net.clone()
+    }
+
+    /// Operations in flight.
+    pub fn running_ops(&self) -> &[RunningOp] {
+        &self.running
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.loading
+    }
+
+    /// Last refresh error, if the last refresh failed.
+    pub fn load_error(&self) -> Option<&SharedString> {
+        self.load_error.as_ref()
+    }
+
+    pub fn title(&self) -> String {
+        self.model.display_name()
+    }
+
+    #[allow(dead_code)] // shared API for the pane modules
+    pub fn sidebar(&self) -> &Entity<Sidebar> {
+        &self.sidebar
+    }
+
+    #[allow(dead_code)] // shared API for the pane modules
+    pub fn graph_pane(&self) -> &Entity<GraphPane> {
+        &self.graph
+    }
+
+    /// Current pane sizes (for persistence).
+    pub fn pane_sizes(&self, cx: &App) -> PaneSizes {
+        let sizes = self.layout.read(cx).sizes();
+        let get = |i: usize| sizes.get(i).map(|p| f32::from(*p)).filter(|w| *w > 0.0);
+        if self.sidebar_visible {
+            PaneSizes {
+                sidebar: get(0),
+                detail: get(2),
+            }
+        } else {
+            PaneSizes {
+                sidebar: None,
+                detail: get(2),
+            }
+        }
+    }
+
+    pub fn set_sidebar_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.sidebar_visible = visible;
+        cx.notify();
+    }
+
+    // ----------------------------------------------------------- selection
+
+    /// Changes the selection; emits `SelectionChanged` when it differs.
+    pub fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        if self.model.selection != selection {
+            self.model.selection = selection;
+            cx.emit(RepoEvent::SelectionChanged);
+            cx.notify();
+        }
+    }
+
+    /// Selects `oid` and asks the centre pane to scroll to it.
+    pub fn reveal(&mut self, oid: Oid, cx: &mut Context<Self>) {
+        self.select(Selection::Commit(oid.clone()), cx);
+        cx.emit(RepoEvent::Reveal(oid));
+    }
+
+    /// Asks the workspace to open `path` in a new tab.
+    pub fn open_repository(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        cx.emit(RepoEvent::OpenRepository(path));
+    }
+
+    // ----------------------------------------------------------- loading
+
+    /// Reloads `scope` in the background. Calls while a load runs are merged
+    /// into one follow-up load.
+    pub fn refresh(&mut self, scope: RefreshScope, cx: &mut Context<Self>) {
+        if scope.is_empty() {
+            return;
+        }
+        if self.loading {
+            self.queued_scope = self.queued_scope.merge(scope);
+            return;
+        }
+        self.loading = true;
+        let repo = self.model.repo.clone();
+        let limit = self.model.commit_limit;
+        let first_load = self.model.refs.is_none();
+        self._refresh_task = Some(cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move { model::load(&repo, scope, limit) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.loading = false;
+                match result {
+                    Ok(loaded) => {
+                        let before = this.model.selection.clone();
+                        this.model.apply(loaded);
+                        if first_load {
+                            this.model.selection = Selection::initial(&this.model);
+                        }
+                        this.load_error = None;
+                        cx.emit(RepoEvent::ModelChanged);
+                        if this.model.selection != before {
+                            cx.emit(RepoEvent::SelectionChanged);
+                        }
+                    }
+                    Err(e) => this.load_error = Some(error_text_core(&e).into()),
+                }
+                cx.notify();
+                let queued = std::mem::take(&mut this.queued_scope);
+                if !queued.is_empty() && this.running.is_empty() {
+                    this.refresh(queued, cx);
+                } else {
+                    this.queued_scope = queued;
+                }
+            })
+            .ok();
+        }));
+    }
+
+    /// Loads another page of history for the graph.
+    pub fn load_more_commits(&mut self, cx: &mut Context<Self>) {
+        if self.loading || self.model.history_complete() {
+            return;
+        }
+        self.model.commit_limit += model::DEFAULT_COMMIT_LIMIT;
+        self.refresh(
+            RefreshScope {
+                commits: true,
+                ..RefreshScope::NONE
+            },
+            cx,
+        );
+    }
+
+    fn on_fs_change(&mut self, scope: RefreshScope, cx: &mut Context<Self>) {
+        if self.running.is_empty() {
+            self.refresh(scope, cx);
+        } else {
+            // The operation refreshes when done; don't show half-states.
+            self.queued_scope = self.queued_scope.merge(scope);
+        }
+    }
+
+    /// Called by the workspace when the window regains focus.
+    pub fn on_window_activated(&mut self, cx: &mut Context<Self>) {
+        self.on_fs_change(RefreshScope::REFS, cx);
+    }
+
+    // ----------------------------------------------------------- git ops
+
+    /// Runs `f` on the background executor as one user-visible operation:
+    /// spinner + progress in the status bar, undo journal for undoable ops,
+    /// errors as notifications, then a refresh of `op.refresh`. Resolves to
+    /// `Some(value)` on success.
+    pub fn run_git_op<T, F>(
+        &mut self,
+        op: GitOp,
+        f: F,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<T>>
+    where
+        T: Send + 'static,
+        F: FnOnce(&OpContext) -> anyhow::Result<T> + Send + 'static,
+    {
+        self.run_git_op_then(op, f, |_, value, _, _| value, window, cx)
+    }
+
+    /// Like [`Self::run_git_op`], then runs `then` on the UI thread with the
+    /// result (before the refresh finishes).
+    pub fn run_git_op_then<T, R, F, G>(
+        &mut self,
+        op: GitOp,
+        f: F,
+        then: G,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<R>>
+    where
+        T: Send + 'static,
+        R: 'static,
+        F: FnOnce(&OpContext) -> anyhow::Result<T> + Send + 'static,
+        G: FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) -> R + 'static,
+    {
+        let id = self.next_op_id;
+        self.next_op_id += 1;
+        let label: SharedString = op.label.clone().into();
+        self.running.push(RunningOp {
+            id,
+            label: label.clone(),
+            progress: None,
+        });
+        cx.emit(RepoEvent::OperationsChanged);
+        cx.notify();
+
+        let (ptx, mut prx) = mpsc::unbounded::<String>();
+        let progress_task = cx.spawn(async move |this, cx| {
+            while let Some(text) = prx.next().await {
+                let ok = this
+                    .update(cx, |this, cx| {
+                        if let Some(r) = this.running.iter_mut().find(|r| r.id == id) {
+                            r.progress = Some(text.into());
+                            cx.notify();
+                        }
+                    })
+                    .is_ok();
+                if !ok {
+                    break;
+                }
+            }
+        });
+
+        let ctx = OpContext {
+            repo: self.model.repo.clone(),
+            net: self.net.clone(),
+            progress: ptx,
+        };
+        let undoable = op.undoable;
+        let journal_label = op.label.clone();
+        let work = cx.background_spawn(async move {
+            let pending = if undoable {
+                git_core::undo::Journal::open(&ctx.repo)
+                    .and_then(|j| j.begin(&ctx.repo, &journal_label))
+                    .ok()
+            } else {
+                None
+            };
+            let result = f(&ctx);
+            if let Some(p) = pending {
+                // Records only if something changed and nothing is half-done.
+                let _ = p.finish(&ctx.repo);
+            }
+            result
+        });
+
+        let refresh = op.refresh;
+        cx.spawn_in(window, async move |this, cx| {
+            let result = work.await;
+            drop(progress_task);
+            this.update_in(cx, |this, window, cx| {
+                this.running.retain(|r| r.id != id);
+                cx.emit(RepoEvent::OperationsChanged);
+                let out = match result {
+                    Ok(value) => Some(then(this, value, window, cx)),
+                    Err(e) => {
+                        window.push_notification(
+                            Notification::error(error_text(&e)).title(label.clone()),
+                            cx,
+                        );
+                        None
+                    }
+                };
+                let scope = refresh.merge(std::mem::take(&mut this.queued_scope));
+                this.refresh(scope, cx);
+                cx.notify();
+                out
+            })
+            .ok()
+            .flatten()
+        })
+    }
+
+    /// [`Self::run_git_op`] for operations that can stop half-way: shows a
+    /// notice on conflicts / stops and selects the working copy.
+    pub fn run_git_op_outcome<F>(
+        &mut self,
+        op: GitOp,
+        f: F,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<OpOutcome>>
+    where
+        F: FnOnce(&OpContext) -> anyhow::Result<OpOutcome> + Send + 'static,
+    {
+        let label = op.label.clone();
+        self.run_git_op_then(
+            op,
+            f,
+            move |this, outcome, window, cx| {
+                match &outcome {
+                    OpOutcome::Completed => {}
+                    OpOutcome::Conflicts(paths) => {
+                        window.push_notification(
+                            Notification::warning(format!(
+                                "Stopped with conflicts in {} file(s). Resolve them, then Continue or Abort.",
+                                paths.len()
+                            ))
+                            .title(label),
+                            cx,
+                        );
+                        this.select(Selection::WorkingCopy, cx);
+                    }
+                    OpOutcome::Stopped { reason } => {
+                        window.push_notification(Notification::info(reason.clone()).title(label), cx);
+                        this.select(Selection::WorkingCopy, cx);
+                    }
+                }
+                outcome
+            },
+            window,
+            cx,
+        )
+    }
+
+    // ----------------------------------------------------------- actions
+
+    fn fetch(&mut self, _: &Fetch, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_git_op(
+            GitOp::new("Fetch"),
+            |ctx| {
+                let opts = FetchOptions {
+                    remote: None,
+                    prune: true,
+                    tags: false,
+                };
+                git_core::remote::fetch(&ctx.repo, &opts, &ctx.net, &mut ctx.progress_sink())?;
+                Ok(())
+            },
+            window,
+            cx,
+        )
+        .detach();
+    }
+
+    fn pull(&mut self, _: &Pull, window: &mut Window, cx: &mut Context<Self>) {
+        let label = match self.model.current_branch() {
+            Some(b) => format!("Pull {b}"),
+            None => "Pull".into(),
+        };
+        self.run_git_op(
+            GitOp::undoable(label),
+            |ctx| {
+                let mode = pull_mode(&ctx.repo);
+                git_core::remote::pull(&ctx.repo, mode, &ctx.net, &mut ctx.progress_sink())?;
+                Ok(())
+            },
+            window,
+            cx,
+        )
+        .detach();
+    }
+
+    fn push(&mut self, _: &Push, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(branch) = self.model.current_branch().map(str::to_string) else {
+            window.push_notification(
+                Notification::warning("HEAD is detached: check out a branch to push."),
+                cx,
+            );
+            return;
+        };
+        push_branch(self, branch, window, cx);
+    }
+
+    fn stash(&mut self, _: &Stash, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_git_op_then(
+            GitOp::undoable("Stash changes"),
+            |ctx| Ok(git_core::stash::save(&ctx.repo, None, true, false, &[])?),
+            |_, oid, window, cx| {
+                if oid.is_none() {
+                    window.push_notification(
+                        Notification::info("There are no local changes to stash."),
+                        cx,
+                    );
+                }
+            },
+            window,
+            cx,
+        )
+        .detach();
+    }
+
+    fn new_branch(&mut self, _: &NewBranch, window: &mut Window, cx: &mut Context<Self>) {
+        let start = self.model.selection.commit().cloned();
+        let at = start
+            .as_ref()
+            .map(|o| o.short().to_string())
+            .unwrap_or_else(|| "HEAD".into());
+        let this = cx.entity().downgrade();
+        dialogs::prompt(
+            window,
+            cx,
+            format!("New branch at {at}"),
+            vec![Field::new("Name").placeholder("feature/name")],
+            "Create & Checkout",
+            move |values, window, cx| {
+                let name = values[0].clone();
+                if name.is_empty() {
+                    return;
+                }
+                let start = start.clone();
+                this.update(cx, |this, cx| {
+                    this.run_git_op(
+                        GitOp::undoable(format!("Create branch {name}")),
+                        move |ctx| {
+                            git_core::branch::validate_branch_name(&ctx.repo, &name)?;
+                            let start = start.as_ref().map(|o| o.as_str());
+                            git_core::branch::create(&ctx.repo, &name, start, true)?;
+                            Ok(())
+                        },
+                        window,
+                        cx,
+                    )
+                    .detach();
+                })
+                .ok();
+            },
+        );
+    }
+
+    fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(label) = self.model.undo.undo_label.clone() else {
+            window.push_notification(Notification::info("Nothing to undo."), cx);
+            return;
+        };
+        self.run_git_op_then(
+            GitOp::new(format!("Undo {label}")),
+            |ctx| Ok(git_core::undo::Journal::open(&ctx.repo)?.undo(&ctx.repo)?),
+            |_, label, window, cx| {
+                window.push_notification(Notification::info(format!("Undid: {label}")), cx)
+            },
+            window,
+            cx,
+        )
+        .detach();
+    }
+
+    fn redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(label) = self.model.undo.redo_label.clone() else {
+            window.push_notification(Notification::info("Nothing to redo."), cx);
+            return;
+        };
+        self.run_git_op_then(
+            GitOp::new(format!("Redo {label}")),
+            |ctx| Ok(git_core::undo::Journal::open(&ctx.repo)?.redo(&ctx.repo)?),
+            |_, label, window, cx| {
+                window.push_notification(Notification::info(format!("Redid: {label}")), cx)
+            },
+            window,
+            cx,
+        )
+        .detach();
+    }
+
+    /// Continue the merge/rebase/cherry-pick in progress.
+    pub fn continue_operation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let label = format!("Continue {}", op_state_name(self.model.op_state.as_ref()));
+        self.run_git_op_outcome(
+            GitOp::new(label),
+            |ctx| Ok(git_core::ops::continue_op(&ctx.repo)?),
+            window,
+            cx,
+        )
+        .detach();
+    }
+
+    /// Skip the current commit of the rebase/cherry-pick in progress.
+    pub fn skip_operation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.run_git_op_outcome(
+            GitOp::new("Skip commit"),
+            |ctx| Ok(git_core::ops::skip_op(&ctx.repo)?),
+            window,
+            cx,
+        )
+        .detach();
+    }
+
+    /// Abort the operation in progress.
+    pub fn abort_operation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = op_state_name(self.model.op_state.as_ref());
+        let this = cx.entity().downgrade();
+        dialogs::confirm(
+            window,
+            cx,
+            format!("Abort {name}?"),
+            "The repository returns to where it was before the operation started.",
+            "Abort",
+            true,
+            move |window, cx| {
+                this.update(cx, |this, cx| {
+                    this.run_git_op_outcome(
+                        GitOp::new(format!("Abort {name}")),
+                        |ctx| Ok(git_core::ops::abort_op(&ctx.repo)?),
+                        window,
+                        cx,
+                    )
+                    .detach();
+                })
+                .ok();
+            },
+        );
+    }
+
+    fn render_detail(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        match self.model.selection.detail() {
+            DetailKind::Changes { .. } => self.changes.clone().into_any_element(),
+            DetailKind::Commit { .. } => self.details.clone().into_any_element(),
+            DetailKind::MultipleCommits(oids) => {
+                placeholder(format!("{} commits selected", oids.len()), cx)
+            }
+            DetailKind::Empty => placeholder("Select a commit or the working copy.", cx),
+        }
+    }
+}
+
+fn placeholder(text: impl Into<SharedString>, cx: &App) -> gpui_kit::AnyElement {
+    div()
+        .size_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+        .into_any_element()
+}
+
+/// Push `branch`, setting the upstream when it has none.
+pub fn push_branch(
+    view: &mut RepoView,
+    branch: String,
+    window: &mut Window,
+    cx: &mut Context<RepoView>,
+) {
+    view.run_git_op(
+        GitOp::new(format!("Push {branch}")),
+        move |ctx| {
+            let has_upstream = ctx
+                .repo
+                .config_get(&format!("branch.{branch}.remote"))?
+                .is_some();
+            let opts = PushOptions {
+                local_branch: Some(branch),
+                set_upstream: !has_upstream,
+                ..Default::default()
+            };
+            git_core::remote::push(&ctx.repo, &opts, &ctx.net, &mut ctx.progress_sink())?;
+            Ok(())
+        },
+        window,
+        cx,
+    )
+    .detach();
+}
+
+/// `pull.rebase` / `pull.ff` decide how to integrate, like `git pull`.
+fn pull_mode(repo: &Repo) -> PullMode {
+    let rebase = repo.config_get("pull.rebase").ok().flatten();
+    if matches!(
+        rebase.as_deref(),
+        Some("true" | "merges" | "interactive" | "i" | "m")
+    ) {
+        return PullMode::Rebase;
+    }
+    if repo.config_get("pull.ff").ok().flatten().as_deref() == Some("only") {
+        return PullMode::FfOnly;
+    }
+    PullMode::Merge
+}
+
+/// Human name of an operation in progress.
+pub fn op_state_name(state: Option<&OpState>) -> &'static str {
+    match state {
+        Some(OpState::Merge { .. }) => "merge",
+        Some(OpState::Rebase(_)) => "rebase",
+        Some(OpState::CherryPick { .. }) => "cherry-pick",
+        Some(OpState::Revert { .. }) => "revert",
+        Some(OpState::Bisect) => "bisect",
+        None => "operation",
+    }
+}
+
+/// The text to show for an error: git's stderr when there is one.
+pub fn error_text(e: &anyhow::Error) -> String {
+    if let Some(core) = e.downcast_ref::<git_core::Error>() {
+        return error_text_core(core);
+    }
+    if let Some(net) = e.downcast_ref::<git_core::remote::NetworkError>() {
+        return net.to_string();
+    }
+    format!("{e:#}")
+}
+
+fn error_text_core(e: &git_core::Error) -> String {
+    match e.stderr() {
+        Some(s) if !s.trim().is_empty() => s.trim().to_string(),
+        _ => e.to_string(),
+    }
+}
+
+impl Render for RepoView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let weak = cx.entity().downgrade();
+        let detail = self.render_detail(cx);
+        let panes = h_resizable("repo-panes")
+            .with_state(&self.layout)
+            .on_resize(move |_, _, cx| {
+                weak.update(cx, |_, cx| cx.emit(RepoEvent::LayoutChanged))
+                    .ok();
+            })
+            .child(
+                resizable_panel()
+                    .size(px(self.initial.sidebar_width))
+                    .size_range(px(160.)..px(640.))
+                    .fixed()
+                    .visible(self.sidebar_visible)
+                    .child(self.sidebar.clone()),
+            )
+            .child(
+                resizable_panel()
+                    .size_range(px(240.)..gpui_kit::Pixels::MAX)
+                    .child(self.graph.clone()),
+            )
+            .child(
+                resizable_panel()
+                    .size(px(self.initial.detail_width))
+                    .size_range(px(280.)..px(1600.))
+                    .fixed()
+                    .child(detail),
+            );
+
+        v_flex()
+            .key_context("RepoView")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.refresh(RefreshScope::FULL, cx)))
+            .on_action(cx.listener(Self::fetch))
+            .on_action(cx.listener(Self::pull))
+            .on_action(cx.listener(Self::push))
+            .on_action(cx.listener(Self::stash))
+            .on_action(cx.listener(Self::new_branch))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .on_action(
+                cx.listener(|this, _: &ContinueOperation, w, cx| this.continue_operation(w, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SkipOperation, w, cx| this.skip_operation(w, cx)))
+            .on_action(cx.listener(|this, _: &AbortOperation, w, cx| this.abort_operation(w, cx)))
+            .on_action(cx.listener(|_, _: &CommandPalette, w, cx| {
+                crate::palette::open(cx.entity(), w, cx);
+            }))
+            .child(div().flex_1().min_h_0().child(panes))
+            .child(crate::status_bar::render(self, window, cx))
+    }
+}

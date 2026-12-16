@@ -1,0 +1,678 @@
+//! Sidebar rows: the flattened, filtered tree of refs. Pure and tested.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+
+use git_core::Oid;
+use git_core::refs::{BranchFolder, FolderEntry, branch_folders};
+
+use crate::model::RepoModel;
+
+/// Top-level sidebar sections, in display order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Section {
+    Branches,
+    Remotes,
+    Tags,
+    Stashes,
+    Worktrees,
+    Submodules,
+}
+
+impl Section {
+    #[allow(dead_code)] // shared API for the pane modules
+    pub const ALL: [Section; 6] = [
+        Section::Branches,
+        Section::Remotes,
+        Section::Tags,
+        Section::Stashes,
+        Section::Worktrees,
+        Section::Submodules,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Section::Branches => "BRANCHES",
+            Section::Remotes => "REMOTES",
+            Section::Tags => "TAGS",
+            Section::Stashes => "STASHES",
+            Section::Worktrees => "WORKTREES",
+            Section::Submodules => "SUBMODULES",
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Section::Branches => "branches",
+            Section::Remotes => "remotes",
+            Section::Tags => "tags",
+            Section::Stashes => "stashes",
+            Section::Worktrees => "worktrees",
+            Section::Submodules => "submodules",
+        }
+    }
+
+    /// Collapse key of the section header.
+    pub fn key(self) -> String {
+        format!("section:{}", self.id())
+    }
+}
+
+/// What a sidebar row shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RowKind {
+    Section {
+        section: Section,
+        count: usize,
+        expanded: bool,
+    },
+    /// A `/` folder of branches, remote branches or tags.
+    Folder {
+        name: String,
+        count: usize,
+        expanded: bool,
+    },
+    Branch {
+        /// Full short name (`feature/login`).
+        name: String,
+        oid: Oid,
+        is_head: bool,
+        /// `origin/feature/login`.
+        upstream: Option<String>,
+        upstream_gone: bool,
+        ahead: u32,
+        behind: u32,
+    },
+    Remote {
+        name: String,
+        count: usize,
+        expanded: bool,
+    },
+    RemoteBranch {
+        remote: String,
+        /// Branch name on the remote (`feature/login`).
+        branch: String,
+        /// `origin/feature/login`.
+        short_name: String,
+        oid: Oid,
+    },
+    Tag {
+        name: String,
+        oid: Oid,
+        annotated: bool,
+    },
+    Stash {
+        index: usize,
+        oid: Oid,
+        message: String,
+    },
+    Worktree {
+        path: PathBuf,
+        title: String,
+        branch: Option<String>,
+        changed: Option<usize>,
+        locked: bool,
+        prunable: bool,
+        is_main: bool,
+        /// The worktree this tab shows.
+        is_current: bool,
+    },
+    Submodule {
+        path: String,
+        initialized: bool,
+    },
+}
+
+/// One visible row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    /// Stable key (collapse state and keyboard selection).
+    pub key: String,
+    /// Indent level (sections are 0).
+    pub depth: usize,
+    /// Last path segment or the item's label.
+    pub label: String,
+    pub kind: RowKind,
+}
+
+impl Row {
+    /// The commit this row points at, if any.
+    pub fn oid(&self) -> Option<&Oid> {
+        match &self.kind {
+            RowKind::Branch { oid, .. }
+            | RowKind::RemoteBranch { oid, .. }
+            | RowKind::Tag { oid, .. }
+            | RowKind::Stash { oid, .. } => Some(oid),
+            _ => None,
+        }
+    }
+
+    /// Whether clicking it toggles collapse.
+    pub fn is_group(&self) -> bool {
+        matches!(
+            self.kind,
+            RowKind::Section { .. } | RowKind::Folder { .. } | RowKind::Remote { .. }
+        )
+    }
+}
+
+/// Case-insensitive substring filter; empty matches everything.
+pub struct Filter {
+    needle: String,
+}
+
+impl Filter {
+    pub fn new(text: &str) -> Self {
+        Self {
+            needle: text.trim().to_lowercase(),
+        }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.needle.is_empty()
+    }
+    pub fn matches(&self, hay: &str) -> bool {
+        self.needle.is_empty() || hay.to_lowercase().contains(&self.needle)
+    }
+}
+
+struct Builder<'a> {
+    rows: Vec<Row>,
+    collapsed: &'a HashSet<String>,
+    /// Filtering expands everything so matches are visible.
+    force_open: bool,
+}
+
+impl Builder<'_> {
+    fn expanded(&self, key: &str) -> bool {
+        self.force_open || !self.collapsed.contains(key)
+    }
+
+    fn section(&mut self, section: Section, count: usize) -> bool {
+        let key = section.key();
+        let expanded = self.expanded(&key);
+        self.rows.push(Row {
+            key,
+            depth: 0,
+            label: section.title().to_string(),
+            kind: RowKind::Section {
+                section,
+                count,
+                expanded,
+            },
+        });
+        expanded
+    }
+
+    /// Emits a folder tree; `leaf` builds the row of one full name.
+    fn folders(
+        &mut self,
+        folder: &BranchFolder,
+        prefix: &str,
+        depth: usize,
+        leaf: &mut dyn FnMut(&str, usize) -> Row,
+    ) {
+        for child in &folder.children {
+            match child {
+                FolderEntry::Folder(f) => {
+                    let key = format!("folder:{prefix}:{}", f.path);
+                    let expanded = self.expanded(&key);
+                    self.rows.push(Row {
+                        key,
+                        depth,
+                        label: f.name.clone(),
+                        kind: RowKind::Folder {
+                            name: f.name.clone(),
+                            count: f.leaf_count(),
+                            expanded,
+                        },
+                    });
+                    if expanded {
+                        self.folders(f, prefix, depth + 1, leaf);
+                    }
+                }
+                FolderEntry::Leaf { full_name, .. } => {
+                    let row = leaf(full_name, depth);
+                    self.rows.push(row);
+                }
+            }
+        }
+    }
+}
+
+fn last_segment(name: &str) -> String {
+    name.rsplit('/').next().unwrap_or(name).to_string()
+}
+
+/// Builds the visible rows for `model`. Sections without (matching) items
+/// are hidden, except Branches when nothing is filtered.
+pub fn build_rows(model: &RepoModel, filter: &str, collapsed: &HashSet<String>) -> Vec<Row> {
+    let filter = Filter::new(filter);
+    let mut b = Builder {
+        rows: Vec::new(),
+        collapsed,
+        force_open: !filter.is_empty(),
+    };
+    let Some(refs) = model.refs.as_ref() else {
+        return b.rows;
+    };
+
+    // Branches
+    let branches: HashMap<&str, _> = refs
+        .branches
+        .iter()
+        .map(|br| (br.name.as_str(), br))
+        .collect();
+    let names: Vec<&str> = refs
+        .branches
+        .iter()
+        .map(|br| br.name.as_str())
+        .filter(|n| filter.matches(n))
+        .collect();
+    if !names.is_empty() || filter.is_empty() {
+        if b.section(Section::Branches, names.len()) {
+            let tree = branch_folders(&names);
+            b.folders(&tree, "branches", 1, &mut |full, depth| {
+                let br = branches[full];
+                let (ahead, behind) = br
+                    .ahead_behind
+                    .map(|ab| (ab.ahead, ab.behind))
+                    .unwrap_or((0, 0));
+                Row {
+                    key: format!("branch:{full}"),
+                    depth,
+                    label: last_segment(full),
+                    kind: RowKind::Branch {
+                        name: full.to_string(),
+                        oid: br.oid.clone(),
+                        is_head: br.is_head,
+                        upstream: br.upstream.as_ref().map(|u| u.short_name.clone()),
+                        upstream_gone: br.upstream_gone,
+                        ahead,
+                        behind,
+                    },
+                }
+            });
+        }
+    }
+
+    // Remotes
+    let remotes: Vec<_> = refs
+        .remotes
+        .iter()
+        .map(|r| {
+            let matching: Vec<_> = r
+                .branches
+                .iter()
+                .filter(|rb| filter.matches(&rb.short_name()) || filter.matches(&r.name))
+                .collect();
+            (r, matching)
+        })
+        .filter(|(_, m)| !m.is_empty() || filter.is_empty())
+        .collect();
+    if !remotes.is_empty() {
+        let total = remotes.iter().map(|(_, m)| m.len()).sum();
+        if b.section(Section::Remotes, total) {
+            for (remote, matching) in remotes {
+                let key = format!("remote:{}", remote.name);
+                let expanded = b.expanded(&key);
+                b.rows.push(Row {
+                    key,
+                    depth: 1,
+                    label: remote.name.clone(),
+                    kind: RowKind::Remote {
+                        name: remote.name.clone(),
+                        count: matching.len(),
+                        expanded,
+                    },
+                });
+                if expanded {
+                    let by_name: HashMap<&str, _> =
+                        matching.iter().map(|rb| (rb.name.as_str(), *rb)).collect();
+                    let names: Vec<&str> = matching.iter().map(|rb| rb.name.as_str()).collect();
+                    let tree = branch_folders(&names);
+                    let prefix = format!("remote/{}", remote.name);
+                    b.folders(&tree, &prefix, 2, &mut |full, depth| {
+                        let rb = by_name[full];
+                        Row {
+                            key: format!("rbranch:{}/{full}", rb.remote),
+                            depth,
+                            label: last_segment(full),
+                            kind: RowKind::RemoteBranch {
+                                remote: rb.remote.clone(),
+                                branch: full.to_string(),
+                                short_name: rb.short_name(),
+                                oid: rb.oid.clone(),
+                            },
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    // Tags
+    let tags: HashMap<&str, _> = refs.tags.iter().map(|t| (t.name.as_str(), t)).collect();
+    let tag_names: Vec<&str> = refs
+        .tags
+        .iter()
+        .map(|t| t.name.as_str())
+        .filter(|n| filter.matches(n))
+        .collect();
+    if !tag_names.is_empty() && b.section(Section::Tags, tag_names.len()) {
+        let tree = branch_folders(&tag_names);
+        b.folders(&tree, "tags", 1, &mut |full, depth| {
+            let t = tags[full];
+            Row {
+                key: format!("tag:{full}"),
+                depth,
+                label: last_segment(full),
+                kind: RowKind::Tag {
+                    name: full.to_string(),
+                    oid: t.target.clone(),
+                    annotated: t.annotated,
+                },
+            }
+        });
+    }
+
+    // Stashes
+    let stashes: Vec<_> = refs
+        .stashes
+        .iter()
+        .filter(|s| filter.matches(&s.message))
+        .collect();
+    if !stashes.is_empty() && b.section(Section::Stashes, stashes.len()) {
+        for s in stashes {
+            b.rows.push(Row {
+                key: format!("stash:{}", s.oid),
+                depth: 1,
+                label: s.message.clone(),
+                kind: RowKind::Stash {
+                    index: s.index,
+                    oid: s.oid.clone(),
+                    message: s.message.clone(),
+                },
+            });
+        }
+    }
+
+    // Worktrees (only interesting when there is more than the main one)
+    let worktrees: Vec<_> = model
+        .worktrees
+        .iter()
+        .filter(|w| {
+            filter.matches(&w.display_name())
+                || w.branch.as_deref().is_some_and(|br| filter.matches(br))
+                || filter.matches(&w.path.to_string_lossy())
+        })
+        .collect();
+    if (model.worktrees.len() > 1 || !filter.is_empty())
+        && !worktrees.is_empty()
+        && b.section(Section::Worktrees, worktrees.len())
+    {
+        let current = std::fs::canonicalize(&model.repo.workdir)
+            .unwrap_or_else(|_| model.repo.workdir.clone());
+        for w in worktrees {
+            let path = std::fs::canonicalize(&w.path).unwrap_or_else(|_| w.path.clone());
+            b.rows.push(Row {
+                key: format!("wt:{}", w.path.display()),
+                depth: 1,
+                label: w.display_name(),
+                kind: RowKind::Worktree {
+                    path: w.path.clone(),
+                    title: w.display_name(),
+                    branch: w.branch.clone(),
+                    changed: w.changed_files,
+                    locked: w.locked.is_some(),
+                    prunable: w.prunable.is_some(),
+                    is_main: w.is_main,
+                    is_current: path == current,
+                },
+            });
+        }
+    }
+
+    // Submodules
+    let subs: Vec<_> = refs
+        .submodules
+        .iter()
+        .filter(|s| filter.matches(&s.path))
+        .collect();
+    if !subs.is_empty() && b.section(Section::Submodules, subs.len()) {
+        for s in subs {
+            b.rows.push(Row {
+                key: format!("sub:{}", s.path),
+                depth: 1,
+                label: s.path.clone(),
+                kind: RowKind::Submodule {
+                    path: s.path.clone(),
+                    initialized: s.initialized,
+                },
+            });
+        }
+    }
+
+    b.rows
+}
+
+/// Moves a keyboard selection by `delta` rows, clamped; starts at the first
+/// row when nothing is selected.
+pub fn step_selection(rows: &[Row], current: Option<&str>, delta: isize) -> Option<String> {
+    if rows.is_empty() {
+        return None;
+    }
+    let ix = match current.and_then(|k| rows.iter().position(|r| r.key == k)) {
+        Some(i) => (i as isize + delta).clamp(0, rows.len() as isize - 1) as usize,
+        None => 0,
+    };
+    Some(rows[ix].key.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::TestRepo;
+
+    fn model_with_refs() -> (TestRepo, RepoModel) {
+        let t = TestRepo::new();
+        let first = t.commit("first", &[("a", "1")]);
+        t.commit("second", &[("a", "2")]);
+        for b in ["feature/login", "feature/ui/button", "bugfix", "release"] {
+            t.git(&["branch", b, &first]);
+        }
+        t.git(&["tag", "v1.0", &first]);
+        t.git(&["tag", "-a", "-m", "rel", "releases/v2"]);
+        t.add_bare_origin();
+        t.git(&["push", "-q", "-u", "origin", "main", "feature/login"]);
+        t.write("a", "dirty");
+        t.git(&["stash", "push", "-q", "-m", "wip parser"]);
+        let m = RepoModel::open(t.path()).unwrap();
+        (t, m)
+    }
+
+    fn labels(rows: &[Row]) -> Vec<String> {
+        rows.iter()
+            .map(|r| format!("{}{}", "  ".repeat(r.depth), r.label))
+            .collect()
+    }
+
+    #[test]
+    fn builds_folder_tree() {
+        let (_t, m) = model_with_refs();
+        let rows = build_rows(&m, "", &HashSet::new());
+        let l = labels(&rows);
+        let expected_start = [
+            "BRANCHES",
+            "  bugfix",
+            "  feature",
+            "    login",
+            "    ui",
+            "      button",
+            "  main",
+            "  release",
+            "REMOTES",
+            "  origin",
+            "    feature",
+            "      login",
+            "    main",
+            "TAGS",
+            "  releases",
+            "    v2",
+            "  v1.0",
+            "STASHES",
+        ];
+        assert_eq!(&l[..expected_start.len()], &expected_start, "{l:#?}");
+        // Single worktree: no Worktrees section; no submodules either.
+        assert!(!rows.iter().any(|r| matches!(
+            r.kind,
+            RowKind::Section {
+                section: Section::Worktrees,
+                ..
+            }
+        )));
+        let head = rows.iter().find(|r| r.key == "branch:main").unwrap();
+        assert!(matches!(head.kind, RowKind::Branch { is_head: true, .. }));
+        let login = rows
+            .iter()
+            .find(|r| r.key == "branch:feature/login")
+            .unwrap();
+        assert!(
+            matches!(&login.kind, RowKind::Branch { upstream: Some(u), .. } if u == "origin/feature/login")
+        );
+        assert!(
+            rows.iter()
+                .find(|r| r.key == "tag:releases/v2")
+                .unwrap()
+                .oid()
+                .is_some()
+        );
+        let stash = rows
+            .iter()
+            .find(|r| matches!(r.kind, RowKind::Stash { .. }))
+            .unwrap();
+        assert!(stash.label.contains("wip parser"));
+    }
+
+    #[test]
+    fn collapsing_hides_children() {
+        let (_t, m) = model_with_refs();
+        let mut collapsed = HashSet::new();
+        collapsed.insert("folder:branches:feature".to_string());
+        collapsed.insert(Section::Tags.key());
+        collapsed.insert("remote:origin".to_string());
+        let rows = build_rows(&m, "", &collapsed);
+        let l = labels(&rows);
+        assert!(l.contains(&"  feature".to_string()));
+        assert!(!l.contains(&"    login".to_string()));
+        assert!(!rows.iter().any(|r| matches!(r.kind, RowKind::Tag { .. })));
+        assert!(
+            !rows
+                .iter()
+                .any(|r| matches!(r.kind, RowKind::RemoteBranch { .. }))
+        );
+        let feature = rows
+            .iter()
+            .find(|r| r.key == "folder:branches:feature")
+            .unwrap();
+        assert!(matches!(
+            feature.kind,
+            RowKind::Folder {
+                count: 2,
+                expanded: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn filtering_keeps_matches_and_their_folders() {
+        let (_t, m) = model_with_refs();
+        let mut collapsed = HashSet::new();
+        collapsed.insert("folder:branches:feature".to_string()); // ignored while filtering
+        let rows = build_rows(&m, "LOGIN", &collapsed);
+        let l = labels(&rows);
+        assert_eq!(
+            l,
+            vec![
+                "BRANCHES",
+                "  feature",
+                "    login",
+                "REMOTES",
+                "  origin",
+                "    feature",
+                "      login"
+            ]
+        );
+        assert!(matches!(rows[0].kind, RowKind::Section { count: 1, .. }));
+
+        let rows = build_rows(&m, "v2", &HashSet::new());
+        assert_eq!(labels(&rows), vec!["TAGS", "  releases", "    v2"]);
+
+        let rows = build_rows(&m, "parser", &HashSet::new());
+        assert_eq!(rows.len(), 2);
+        assert!(matches!(rows[1].kind, RowKind::Stash { index: 0, .. }));
+
+        assert!(build_rows(&m, "no-such-thing", &HashSet::new()).is_empty());
+    }
+
+    #[test]
+    fn worktrees_section_appears_with_linked_worktree() {
+        let (t, _) = model_with_refs();
+        let wt = t.dir.path().join("wt-release");
+        t.git(&["worktree", "add", "-q", wt.to_str().unwrap(), "release"]);
+        let m = RepoModel::open(t.path()).unwrap();
+        let rows = build_rows(&m, "", &HashSet::new());
+        let wts: Vec<_> = rows
+            .iter()
+            .filter(|r| matches!(r.kind, RowKind::Worktree { .. }))
+            .collect();
+        assert_eq!(wts.len(), 2);
+        assert!(wts.iter().any(|r| matches!(
+            &r.kind,
+            RowKind::Worktree {
+                is_current: true,
+                is_main: true,
+                ..
+            }
+        )));
+        assert!(wts.iter().any(|r| matches!(&r.kind,
+            RowKind::Worktree { is_current: false, branch: Some(b), .. } if b == "release")));
+        // Filtering by branch finds the worktree too.
+        let rows = build_rows(&m, "release", &HashSet::new());
+        assert!(
+            rows.iter()
+                .any(|r| matches!(r.kind, RowKind::Worktree { .. }))
+        );
+    }
+
+    #[test]
+    fn keyboard_steps_are_clamped() {
+        let (_t, m) = model_with_refs();
+        let rows = build_rows(&m, "", &HashSet::new());
+        assert_eq!(
+            step_selection(&rows, None, 1).as_deref(),
+            Some(rows[0].key.as_str())
+        );
+        assert_eq!(
+            step_selection(&rows, Some(&rows[0].key), -1).as_deref(),
+            Some(rows[0].key.as_str())
+        );
+        assert_eq!(
+            step_selection(&rows, Some(&rows[0].key), 2).as_deref(),
+            Some(rows[2].key.as_str())
+        );
+        let last = &rows[rows.len() - 1].key;
+        assert_eq!(
+            step_selection(&rows, Some(last), 5).as_deref(),
+            Some(last.as_str())
+        );
+        assert_eq!(step_selection(&[], None, 1), None);
+    }
+
+    #[test]
+    fn empty_model_has_no_rows() {
+        let t = TestRepo::new();
+        let m = RepoModel::empty(t.repo.clone());
+        assert!(build_rows(&m, "", &HashSet::new()).is_empty());
+    }
+}

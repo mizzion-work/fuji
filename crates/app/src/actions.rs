@@ -1,0 +1,192 @@
+//! Every app-level action, its key binding and its menu entry.
+//!
+//! Handlers live where the state lives: `Workspace` handles File/View/tab
+//! actions, `RepoView` handles Repository/Edit actions. Key contexts:
+//! `Workspace` (window root), `RepoView` (one repository tab), `Sidebar`.
+//! Bindings scoped to `RepoView` lose to text inputs (deeper context), so ⌘Z
+//! in a text field still undoes typing.
+
+use gpui_kit::component::input;
+use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem};
+
+gpui_kit::actions!(
+    fuji,
+    [
+        // File
+        OpenRepository,
+        CloseTab,
+        Quit,
+        // View
+        Refresh,
+        CommandPalette,
+        ToggleSidebar,
+        ToggleAppearance,
+        NextTab,
+        PreviousTab,
+        ActivateTab1,
+        ActivateTab2,
+        ActivateTab3,
+        ActivateTab4,
+        ActivateTab5,
+        ActivateTab6,
+        ActivateTab7,
+        ActivateTab8,
+        ActivateTab9,
+        // Repository
+        Fetch,
+        Pull,
+        Push,
+        Stash,
+        NewBranch,
+        ContinueOperation,
+        SkipOperation,
+        AbortOperation,
+        // Edit
+        Undo,
+        Redo,
+        // List navigation (sidebar and other lists)
+        SelectPrevious,
+        SelectNext,
+        Confirm,
+    ]
+);
+
+/// Binds every shortcut.
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-o", OpenRepository, None),
+        KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-r", Refresh, None),
+        KeyBinding::new("cmd-k", CommandPalette, None),
+        KeyBinding::new("cmd-shift-p", CommandPalette, None),
+        KeyBinding::new("cmd-0", ToggleSidebar, None),
+        KeyBinding::new("cmd-shift-]", NextTab, None),
+        KeyBinding::new("cmd-shift-[", PreviousTab, None),
+        KeyBinding::new("cmd-1", ActivateTab1, None),
+        KeyBinding::new("cmd-2", ActivateTab2, None),
+        KeyBinding::new("cmd-3", ActivateTab3, None),
+        KeyBinding::new("cmd-4", ActivateTab4, None),
+        KeyBinding::new("cmd-5", ActivateTab5, None),
+        KeyBinding::new("cmd-6", ActivateTab6, None),
+        KeyBinding::new("cmd-7", ActivateTab7, None),
+        KeyBinding::new("cmd-8", ActivateTab8, None),
+        KeyBinding::new("cmd-9", ActivateTab9, None),
+        KeyBinding::new("cmd-shift-f", Fetch, Some("RepoView")),
+        KeyBinding::new("cmd-shift-l", Pull, Some("RepoView")),
+        KeyBinding::new("cmd-shift-u", Push, Some("RepoView")),
+        KeyBinding::new("cmd-shift-n", NewBranch, Some("RepoView")),
+        KeyBinding::new("cmd-z", Undo, Some("RepoView")),
+        KeyBinding::new("cmd-shift-z", Redo, Some("RepoView")),
+        KeyBinding::new("up", SelectPrevious, Some("Sidebar")),
+        KeyBinding::new("down", SelectNext, Some("Sidebar")),
+        KeyBinding::new("enter", Confirm, Some("Sidebar")),
+        KeyBinding::new("up", SelectPrevious, Some("GraphPane")),
+        KeyBinding::new("down", SelectNext, Some("GraphPane")),
+    ]);
+}
+
+/// The native menu bar. The first menu is the macOS application menu.
+pub fn menus() -> Vec<Menu> {
+    vec![
+        Menu::new("Fuji").items([MenuItem::action("Quit Fuji", Quit)]),
+        Menu::new("File").items([
+            MenuItem::action("Open Repository…", OpenRepository),
+            MenuItem::action("Close Tab", CloseTab),
+            MenuItem::separator(),
+            MenuItem::action("Quit", Quit),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::action("Undo", Undo),
+            MenuItem::action("Redo", Redo),
+            MenuItem::separator(),
+            MenuItem::action("Cut", input::Cut),
+            MenuItem::action("Copy", input::Copy),
+            MenuItem::action("Paste", input::Paste),
+            MenuItem::action("Select All", input::SelectAll),
+        ]),
+        Menu::new("View").items([
+            MenuItem::action("Refresh", Refresh),
+            MenuItem::action("Command Palette…", CommandPalette),
+            MenuItem::action("Toggle Sidebar", ToggleSidebar),
+            MenuItem::action("Toggle Appearance", ToggleAppearance),
+            MenuItem::separator(),
+            MenuItem::action("Next Tab", NextTab),
+            MenuItem::action("Previous Tab", PreviousTab),
+        ]),
+        Menu::new("Repository").items([
+            MenuItem::action("Fetch", Fetch),
+            MenuItem::action("Pull", Pull),
+            MenuItem::action("Push", Push),
+            MenuItem::separator(),
+            MenuItem::action("Stash Changes", Stash),
+            MenuItem::action("New Branch…", NewBranch),
+            MenuItem::separator(),
+            MenuItem::action("Continue Operation", ContinueOperation),
+            MenuItem::action("Skip Commit", SkipOperation),
+            MenuItem::action("Abort Operation", AbortOperation),
+        ]),
+    ]
+}
+
+/// One entry of the command palette.
+pub struct CommandEntry {
+    /// Menu-style group (`File`, `View`, `Repository`, `Edit`).
+    pub category: &'static str,
+    /// Human name shown in the palette.
+    pub name: &'static str,
+    /// Builds the action to dispatch (`window.dispatch_action(..)`).
+    pub action: fn() -> Box<dyn Action>,
+}
+
+/// Every command the palette can run. Key bindings for display come from
+/// `window.bindings_for_action(&*(entry.action)())`.
+pub fn all_commands() -> Vec<CommandEntry> {
+    fn e(
+        category: &'static str,
+        name: &'static str,
+        action: fn() -> Box<dyn Action>,
+    ) -> CommandEntry {
+        CommandEntry {
+            category,
+            name,
+            action,
+        }
+    }
+    vec![
+        e("File", "Open Repository…", || Box::new(OpenRepository)),
+        e("File", "Close Tab", || Box::new(CloseTab)),
+        e("File", "Quit", || Box::new(Quit)),
+        e("View", "Refresh", || Box::new(Refresh)),
+        e("View", "Toggle Sidebar", || Box::new(ToggleSidebar)),
+        e("View", "Toggle Appearance", || Box::new(ToggleAppearance)),
+        e("View", "Next Tab", || Box::new(NextTab)),
+        e("View", "Previous Tab", || Box::new(PreviousTab)),
+        e("Repository", "Fetch", || Box::new(Fetch)),
+        e("Repository", "Pull", || Box::new(Pull)),
+        e("Repository", "Push", || Box::new(Push)),
+        e("Repository", "Stash Changes", || Box::new(Stash)),
+        e("Repository", "New Branch…", || Box::new(NewBranch)),
+        e("Repository", "Continue Operation", || {
+            Box::new(ContinueOperation)
+        }),
+        e("Repository", "Skip Commit", || Box::new(SkipOperation)),
+        e("Repository", "Abort Operation", || Box::new(AbortOperation)),
+        e("Edit", "Undo", || Box::new(Undo)),
+        e("Edit", "Redo", || Box::new(Redo)),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn command_names_are_unique() {
+        let cmds = all_commands();
+        let mut names: Vec<_> = cmds.iter().map(|c| c.name).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), cmds.len());
+    }
+}
