@@ -746,9 +746,7 @@ impl RepoView {
         match self.model.selection.detail() {
             DetailKind::Changes { .. } => self.changes.clone().into_any_element(),
             DetailKind::Commit { .. } => self.details.clone().into_any_element(),
-            DetailKind::MultipleCommits(oids) => {
-                placeholder(format!("{} commits selected", oids.len()), cx)
-            }
+            DetailKind::MultipleCommits(_) => self.details.clone().into_any_element(),
             DetailKind::Empty => placeholder("Select a commit or the working copy.", cx),
         }
     }
@@ -887,6 +885,9 @@ impl Render for RepoView {
             )
             .on_action(cx.listener(|this, _: &SkipOperation, w, cx| this.skip_operation(w, cx)))
             .on_action(cx.listener(|this, _: &AbortOperation, w, cx| this.abort_operation(w, cx)))
+            .on_action(cx.listener(|_, _: &FileHistory, w, cx| {
+                crate::file_history::open_for_selection(cx.entity(), w, cx);
+            }))
             .on_action(cx.listener(|_, _: &CommandPalette, w, cx| {
                 crate::palette::open(cx.entity(), w, cx);
             }))

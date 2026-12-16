@@ -1,115 +1,2562 @@
 //! CONTRACT: `CommitDetails` is the right-hand detail pane when the selection
 //! is a commit or stash (`Selection::Commit(oid)`, `Selection::Stash { .. }`
-//! or `Selection::File { origin: FileOrigin::Commit(_) | FileOrigin::Stash { .. }, .. }`):
+//! or `Selection::File { origin: FileOrigin::Commit(_) | FileOrigin::Stash { .. }, .. }`),
+//! and the summary pane for several commits (`Selection::Commits`, len ≥ 2):
 //! header (subject, message, author, dates, parents, refs), changed files and
 //! the diff of the selected file.
 //!
 //! * Construction: `CommitDetails::new(repo: Entity<RepoView>, window, cx)`,
 //!   called while `RepoView` is still being built: do not read `repo` in
 //!   `new`. It owns a [`DiffView`] created in `new`.
-//! * Data: `repo.read(cx).selection().detail()` gives
-//!   `DetailKind::Commit { oid, file }`. Load the full commit in the
-//!   background with `git_core::log::commit_details(repo, oid.as_str())`
-//!   (`cx.background_spawn`, apply with `entity.update`); cheap fields are in
-//!   `model().commit(&oid)`.
-//! * Events: `RepoEvent::SelectionChanged` (reload when the oid changed,
-//!   update the `DiffView` when only the file changed),
-//!   `RepoEvent::ModelChanged` (refs labels may change).
-//! * Selection: clicking a file selects
-//!   `sel.with_file(path, false)`; clicking a parent oid calls
-//!   `RepoView::reveal(parent)`.
-//! * Writes (cherry-pick, revert, checkout file from commit, …) go through
+//! * Data: loaded in the background from the selection
+//!   ([`load_key`] → [`load_commit`] / [`load_stash`] / [`load_range`]),
+//!   applied with `entity.update`; refs pills come from `model().commit(oid)`
+//!   at render time, so `RepoEvent::ModelChanged` only re-renders.
+//! * Selection: clicking a file selects `sel.with_file(path, false)`;
+//!   clicking a parent oid calls `RepoView::reveal(parent)`. With several
+//!   commits selected the file selection is local (no `Selection` holds it).
+//! * Writes (checkout file version, stash apply/pop/drop/branch) go through
 //!   `RepoView::run_git_op*`.
-//! * Colours: change letters via `theme::change_status(status, cx)` with
-//!   `ChangeStatus::letter()`.
+//! * Shared helpers other modules use: [`relative_time`], [`absolute_time`],
+//!   [`initials`], [`FileTarget`] + [`file_menu`] (the per-file context menu),
+//!   [`checkout_file_version`].
 //!
-//! The current body is a placeholder showing the subject only.
+//! Pure, unit-tested parts: [`HeaderModel`], [`MultiSummary`],
+//! [`filter_files`], [`tree_rows`] / [`list_rows`], [`step_file`],
+//! [`body_to_markdown`] / [`find_urls`], time formatting.
 
-use gpui_kit::component::{ActiveTheme as _, v_flex};
+use std::collections::{BTreeMap, HashSet};
+use std::ops::Range;
+use std::path::PathBuf;
+
+use git_core::diff::{BlobSpec, ChangeKind, DiffOptions, FileDiff};
+use git_core::log::{
+    ChangeStatus, ChangedFile, Commit, CommitDetails as CoreDetails, RefKind, RefLabel,
+};
+use git_core::{Oid, Repo};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::resizable::{ResizableState, resizable_panel, v_resizable};
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex,
+    v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _,
-    Subscription, Window, div,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
+    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
 use crate::diff_view::{DiffSource, DiffView};
 use crate::model::DetailKind;
-use crate::repo_view::{FileOrigin, RepoEvent, RepoView, Selection};
+use crate::repo_view::{FileOrigin, GitOp, RefreshScope, RepoEvent, RepoView, Selection};
+use crate::{blame_view, dialogs, file_history, theme};
+
+/// The object id of git's empty tree (diffs against "nothing").
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const FILE_ROW_HEIGHT: f32 = 24.;
+const TREE_INDENT: f32 = 14.;
+
+// ===========================================================================
+// Time and people (shared with file_history and blame_view)
+
+/// Seconds since the Unix epoch, now.
+pub fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// "just now", "5 minutes ago", "yesterday", "3 weeks ago", "2 years ago".
+pub fn relative_time(then: i64, now: i64) -> String {
+    let d = now - then;
+    if d < -60 {
+        return "in the future".into();
+    }
+    let d = d.max(0);
+    let plural = |n: i64, unit: &str| {
+        if n == 1 {
+            format!("1 {unit} ago")
+        } else {
+            format!("{n} {unit}s ago")
+        }
+    };
+    const MIN: i64 = 60;
+    const HOUR: i64 = 60 * MIN;
+    const DAY: i64 = 24 * HOUR;
+    if d < 45 {
+        "just now".into()
+    } else if d < 90 {
+        plural(1, "minute")
+    } else if d < 45 * MIN {
+        plural((d + MIN / 2) / MIN, "minute")
+    } else if d < 90 * MIN {
+        plural(1, "hour")
+    } else if d < 22 * HOUR {
+        plural((d + HOUR / 2) / HOUR, "hour")
+    } else if d < 36 * HOUR {
+        "yesterday".into()
+    } else if d < 7 * DAY {
+        plural((d + DAY / 2) / DAY, "day")
+    } else if d < 30 * DAY {
+        plural(d / (7 * DAY), "week")
+    } else if d < 365 * DAY {
+        plural((d / (30 * DAY)).max(1), "month")
+    } else {
+        plural(d / (365 * DAY), "year")
+    }
+}
+
+/// `2026-01-01 09:30 +07:00` in the given time zone.
+pub fn absolute_time_in<Tz: chrono::TimeZone>(ts: i64, tz: &Tz) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    match tz.timestamp_opt(ts, 0).single() {
+        Some(t) => t.format("%Y-%m-%d %H:%M %:z").to_string(),
+        None => ts.to_string(),
+    }
+}
+
+/// [`absolute_time_in`] the local time zone.
+pub fn absolute_time(ts: i64) -> String {
+    absolute_time_in(ts, &chrono::Local)
+}
+
+/// Up to two initials for an avatar: first and last word of the name, else
+/// the email's first letter, else `?`.
+pub fn initials(name: &str, email: &str) -> String {
+    let words: Vec<&str> = name
+        .split(|c: char| c.is_whitespace() || c == '.' || c == '_' || c == '-')
+        .filter(|w| w.chars().next().is_some_and(char::is_alphanumeric))
+        .collect();
+    let first = |w: &str| w.chars().next().map(|c| c.to_uppercase().to_string());
+    match words.as_slice() {
+        [] => email
+            .chars()
+            .find(|c| c.is_alphanumeric())
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "?".into()),
+        [one] => first(one).unwrap_or_default(),
+        [a, .., b] => format!(
+            "{}{}",
+            first(a).unwrap_or_default(),
+            first(b).unwrap_or_default()
+        ),
+    }
+}
+
+/// Stable avatar colour slot (graph lane palette) for an identity.
+pub fn avatar_slot(email: &str, name: &str) -> usize {
+    let key = if email.is_empty() { name } else { email };
+    // FNV-1a: stable across runs and platforms.
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in key.to_lowercase().bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    (h % theme::LANE_COUNT as u64) as usize
+}
+
+// ===========================================================================
+// Header model
+
+/// A person line of the header.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Person {
+    pub name: String,
+    pub email: String,
+    pub initials: String,
+    pub slot: usize,
+}
+
+impl Person {
+    fn new(name: &str, email: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            email: email.to_string(),
+            initials: initials(name, email),
+            slot: avatar_slot(email, name),
+        }
+    }
+}
+
+/// A date shown both ways.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TimeLabel {
+    pub relative: String,
+    pub absolute: String,
+}
+
+/// A ref pointing at the commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefPill {
+    pub kind: RefKind,
+    pub name: String,
+    pub is_head: bool,
+}
+
+/// Pills for the refs of a commit: HEAD, local, remote, tags, stash; the
+/// local branch HEAD is on is marked.
+pub fn ref_pills(refs: &[RefLabel]) -> Vec<RefPill> {
+    let mut out: Vec<RefPill> = refs
+        .iter()
+        .map(|r| RefPill {
+            kind: r.kind,
+            name: r.name.clone(),
+            is_head: r.is_head,
+        })
+        .collect();
+    out.sort_by(|a, b| (a.kind, &a.name).cmp(&(b.kind, &b.name)));
+    out
+}
+
+/// Everything the header shows for one commit, ready to render.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeaderModel {
+    pub oid: Oid,
+    pub subject: String,
+    /// Message after the subject paragraph (may be empty).
+    pub body: String,
+    /// `body` as escaped Markdown with clickable URLs and kept line breaks.
+    pub body_markdown: String,
+    pub author: Person,
+    pub authored: TimeLabel,
+    /// Set when the committer is someone else than the author.
+    pub committer: Option<Person>,
+    /// Set when the commit date differs from the author date.
+    pub committed: Option<TimeLabel>,
+    pub parents: Vec<Oid>,
+}
+
+impl HeaderModel {
+    /// Builds the header from loaded details; `abs` formats absolute dates.
+    pub fn build(d: &CoreDetails, now: i64, abs: &dyn Fn(i64) -> String) -> Self {
+        let label = |t: i64| TimeLabel {
+            relative: relative_time(t, now),
+            absolute: abs(t),
+        };
+        let same_person = d.author.name == d.committer.name && d.author.email == d.committer.email;
+        Self {
+            oid: d.oid.clone(),
+            subject: d.subject.clone(),
+            body: d.body.clone(),
+            body_markdown: body_to_markdown(&d.body),
+            author: Person::new(&d.author.name, &d.author.email),
+            authored: label(d.author.time),
+            committer: (!same_person).then(|| Person::new(&d.committer.name, &d.committer.email)),
+            committed: (d.committer.time != d.author.time || !same_person)
+                .then(|| label(d.committer.time)),
+            parents: d.parents.clone(),
+        }
+    }
+}
+
+/// Byte ranges of `http://` / `https://` URLs in `line`. Trailing sentence
+/// punctuation and unbalanced closing brackets are not part of the URL.
+pub fn find_urls(line: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while from < line.len() {
+        let rest = &line[from..];
+        let hit = ["https://", "http://"]
+            .iter()
+            .filter_map(|p| rest.find(p))
+            .min();
+        let Some(rel) = hit else { break };
+        let start = from + rel;
+        // Must start a word.
+        let boundary = line[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let mut end = start;
+        for (i, c) in line[start..].char_indices() {
+            if c.is_whitespace() || matches!(c, '<' | '>' | '"' | '`') {
+                break;
+            }
+            end = start + i + c.len_utf8();
+        }
+        // Trim trailing punctuation and unbalanced closers.
+        loop {
+            let s = &line[start..end];
+            let Some(last) = s.chars().next_back() else {
+                break;
+            };
+            let trim = match last {
+                '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '*' | '_' => true,
+                ')' => s.matches('(').count() < s.matches(')').count(),
+                ']' => s.matches('[').count() < s.matches(']').count(),
+                '}' => s.matches('{').count() < s.matches('}').count(),
+                _ => false,
+            };
+            if !trim {
+                break;
+            }
+            end -= last.len_utf8();
+        }
+        let scheme_len = if line[start..].starts_with("https://") {
+            8
+        } else {
+            7
+        };
+        if boundary && end > start + scheme_len {
+            out.push(start..end);
+            from = end;
+        } else {
+            from = start + scheme_len;
+        }
+    }
+    out
+}
+
+fn escape_markdown(text: &str, out: &mut String) {
+    for c in text.chars() {
+        if c.is_ascii_punctuation() {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+}
+
+/// Turns a plain commit body into Markdown that renders as the same text:
+/// punctuation escaped, line breaks kept (hard breaks), blank lines kept as
+/// paragraph breaks, leading indentation kept, URLs as clickable autolinks.
+pub fn body_to_markdown(body: &str) -> String {
+    let mut out = String::new();
+    let mut in_para = false;
+    for raw in body.lines() {
+        let line = raw.trim_end();
+        if line.trim().is_empty() {
+            if in_para {
+                out.push_str("\n\n");
+                in_para = false;
+            }
+            continue;
+        }
+        if in_para {
+            out.push_str("\\\n");
+        }
+        in_para = true;
+        let indent = line.len() - line.trim_start().len();
+        for c in line[..indent].chars() {
+            // Keep indentation without starting a code block.
+            out.push_str(if c == '\t' {
+                "\u{a0}\u{a0}\u{a0}\u{a0}"
+            } else {
+                "\u{a0}"
+            });
+        }
+        let line = &line[indent..];
+        let mut at = 0;
+        for r in find_urls(line) {
+            escape_markdown(&line[at..r.start], &mut out);
+            out.push('<');
+            out.push_str(&line[r.clone()]);
+            out.push('>');
+            at = r.end;
+        }
+        escape_markdown(&line[at..], &mut out);
+    }
+    out
+}
+
+// ===========================================================================
+// Changed files
+
+/// A file in the changed-files list (commit, stash or commit range).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileEntry {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: ChangeStatus,
+    pub additions: u32,
+    pub deletions: u32,
+    pub binary: bool,
+    /// A stash's untracked file (lives in the stash's third parent).
+    pub untracked: bool,
+}
+
+impl FileEntry {
+    pub fn from_changed(f: &ChangedFile) -> Self {
+        Self {
+            path: f.path.clone(),
+            old_path: f.old_path.clone(),
+            status: f.status,
+            additions: f.additions,
+            deletions: f.deletions,
+            binary: f.binary,
+            untracked: false,
+        }
+    }
+
+    pub fn from_diff(f: &FileDiff) -> Self {
+        let status = match f.change {
+            ChangeKind::Added => ChangeStatus::Added,
+            ChangeKind::Deleted => ChangeStatus::Deleted,
+            ChangeKind::Modified => ChangeStatus::Modified,
+            ChangeKind::Renamed { similarity } => ChangeStatus::Renamed(similarity),
+            ChangeKind::Copied { similarity } => ChangeStatus::Copied(similarity),
+            ChangeKind::TypeChanged => ChangeStatus::TypeChanged,
+        };
+        let (a, d) = f.stats();
+        let two = matches!(status, ChangeStatus::Renamed(_) | ChangeStatus::Copied(_));
+        Self {
+            path: f.path().to_string(),
+            old_path: two.then(|| f.old_path.clone()),
+            status,
+            additions: a as u32,
+            deletions: d as u32,
+            binary: f.binary,
+            untracked: false,
+        }
+    }
+
+    /// The last path component.
+    pub fn file_name(&self) -> &str {
+        self.path.rsplit('/').next().unwrap_or(&self.path)
+    }
+
+    /// The file does not exist after the change.
+    pub fn is_deleted(&self) -> bool {
+        self.status == ChangeStatus::Deleted
+    }
+
+    /// `+12 −3`, `binary`, or empty for pure renames.
+    pub fn stats_label(&self) -> String {
+        if self.binary {
+            "binary".into()
+        } else if self.additions == 0 && self.deletions == 0 {
+            String::new()
+        } else {
+            format!("+{} −{}", self.additions, self.deletions)
+        }
+    }
+}
+
+/// Indices of `files` matching every whitespace-separated term of `query`
+/// (case-insensitive substring of the path or the old path).
+pub fn filter_files(files: &[FileEntry], query: &str) -> Vec<usize> {
+    let terms: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| {
+            let path = f.path.to_lowercase();
+            let old = f.old_path.as_deref().unwrap_or("").to_lowercase();
+            terms.iter().all(|t| path.contains(t) || old.contains(t))
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// One row of the file list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileRowKind {
+    /// A folder (tree mode). `path` is its full path, `label` the shown
+    /// (possibly compacted, `a/b/c`) name, `files` the file count below it.
+    Dir {
+        path: String,
+        label: String,
+        collapsed: bool,
+        files: usize,
+    },
+    /// Index into the file entries.
+    File(usize),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileRow {
+    pub depth: usize,
+    pub kind: FileRowKind,
+}
+
+/// Flat list mode: the visible files in order.
+pub fn list_rows(visible: &[usize]) -> Vec<FileRow> {
+    visible
+        .iter()
+        .map(|&i| FileRow {
+            depth: 0,
+            kind: FileRowKind::File(i),
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct DirNode {
+    dirs: BTreeMap<String, DirNode>,
+    files: Vec<usize>,
+}
+
+impl DirNode {
+    fn count(&self) -> usize {
+        self.files.len() + self.dirs.values().map(DirNode::count).sum::<usize>()
+    }
+}
+
+/// Tree mode: folders first (chains of single folders compacted into one
+/// `a/b/c` row), then files by name; children of `collapsed` folders hidden.
+pub fn tree_rows(
+    files: &[FileEntry],
+    visible: &[usize],
+    collapsed: &HashSet<String>,
+) -> Vec<FileRow> {
+    let mut root = DirNode::default();
+    for &i in visible {
+        let mut node = &mut root;
+        let parts: Vec<&str> = files[i].path.split('/').collect();
+        for dir in &parts[..parts.len() - 1] {
+            node = node.dirs.entry((*dir).to_string()).or_default();
+        }
+        node.files.push(i);
+    }
+    let mut out = Vec::new();
+    emit(&root, "", 0, files, collapsed, &mut out);
+    out
+}
+
+fn emit(
+    node: &DirNode,
+    prefix: &str,
+    depth: usize,
+    files: &[FileEntry],
+    collapsed: &HashSet<String>,
+    out: &mut Vec<FileRow>,
+) {
+    for (name, child) in &node.dirs {
+        let mut label = name.clone();
+        let mut child = child;
+        while child.files.is_empty() && child.dirs.len() == 1 {
+            let (n, c) = child.dirs.iter().next().unwrap_or_else(|| unreachable!());
+            label = format!("{label}/{n}");
+            child = c;
+        }
+        let path = if prefix.is_empty() {
+            label.clone()
+        } else {
+            format!("{prefix}/{label}")
+        };
+        let is_collapsed = collapsed.contains(&path);
+        out.push(FileRow {
+            depth,
+            kind: FileRowKind::Dir {
+                path: path.clone(),
+                label,
+                collapsed: is_collapsed,
+                files: child.count(),
+            },
+        });
+        if !is_collapsed {
+            emit(child, &path, depth + 1, files, collapsed, out);
+        }
+    }
+    let mut fs = node.files.clone();
+    fs.sort_by(|a, b| files[*a].file_name().cmp(files[*b].file_name()));
+    out.extend(fs.into_iter().map(|i| FileRow {
+        depth,
+        kind: FileRowKind::File(i),
+    }));
+}
+
+/// The file `delta` file-rows away from `current` (row positions of file
+/// rows only; folders are skipped). With nothing selected, ↓ picks the first
+/// file and ↑ the last. Returns (row index, file index).
+pub fn step_file(rows: &[FileRow], current: Option<usize>, delta: isize) -> Option<(usize, usize)> {
+    let files: Vec<(usize, usize)> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(r, row)| match row.kind {
+            FileRowKind::File(i) => Some((r, i)),
+            _ => None,
+        })
+        .collect();
+    if files.is_empty() {
+        return None;
+    }
+    let pos = current.and_then(|c| files.iter().position(|(_, i)| *i == c));
+    let next = match pos {
+        Some(p) => (p as isize + delta).clamp(0, files.len() as isize - 1) as usize,
+        None if delta < 0 => files.len() - 1,
+        None => 0,
+    };
+    Some(files[next])
+}
+
+// ===========================================================================
+// Several commits
+
+/// Summary of a multi-commit selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MultiSummary {
+    pub count: usize,
+    /// Newest and oldest loaded commits (graph order).
+    pub newest: Option<Oid>,
+    pub oldest: Option<Oid>,
+    /// Authors with commit counts, most commits first.
+    pub authors: Vec<(String, usize)>,
+    /// The commits form one first-parent chain.
+    pub contiguous: bool,
+    /// First parent of the oldest commit, when contiguous (None for a root).
+    pub base: Option<Oid>,
+    /// Selected commits not in the loaded history page.
+    pub missing: usize,
+    /// Author dates of the oldest and newest commit.
+    pub time_span: Option<(i64, i64)>,
+}
+
+impl MultiSummary {
+    /// `lookup` returns the graph row and commit for an oid when loaded.
+    pub fn build<'a>(oids: &[Oid], lookup: impl Fn(&Oid) -> Option<(usize, &'a Commit)>) -> Self {
+        let mut found: Vec<(usize, &Commit)> = oids.iter().filter_map(&lookup).collect();
+        found.sort_by_key(|(row, _)| *row);
+        found.dedup_by_key(|(row, _)| *row);
+        let missing = oids.len() - found.len();
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for (_, c) in &found {
+            *counts.entry(c.author.name.as_str()).or_default() += 1;
+        }
+        let mut authors: Vec<(String, usize)> = counts
+            .into_iter()
+            .map(|(n, c)| (n.to_string(), c))
+            .collect();
+        authors.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let contiguous = missing == 0
+            && found.len() >= 2
+            && found
+                .windows(2)
+                .all(|w| w[0].1.parents.first() == Some(&w[1].1.oid));
+        let oldest = found.last().map(|(_, c)| *c);
+        let newest = found.first().map(|(_, c)| *c);
+        Self {
+            count: oids.len(),
+            newest: newest.map(|c| c.oid.clone()),
+            oldest: oldest.map(|c| c.oid.clone()),
+            authors,
+            contiguous,
+            base: if contiguous {
+                oldest.and_then(|c| c.parents.first().cloned())
+            } else {
+                None
+            },
+            missing,
+            time_span: oldest
+                .zip(newest)
+                .map(|(o, n)| (o.author.time, n.author.time)),
+        }
+    }
+
+    /// `abc1234..def5678` (contiguous, exclusive base) or `abc1234 … def5678`.
+    pub fn range_label(&self) -> String {
+        match (&self.oldest, &self.newest) {
+            (Some(o), Some(n)) if self.contiguous => match &self.base {
+                Some(b) => format!("{}..{}", b.short(), n.short()),
+                None => format!("{} (root) … {}", o.short(), n.short()),
+            },
+            (Some(o), Some(n)) => format!("{} … {}", o.short(), n.short()),
+            _ => String::new(),
+        }
+    }
+}
+
+// ===========================================================================
+// Loading (blocking; call from a background thread)
+
+/// What the pane shows for a selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadKey {
+    Commit(Oid),
+    Stash { index: usize, oid: Oid },
+    Multi(Vec<Oid>),
+}
+
+/// The [`LoadKey`] for a selection (None: not this pane's).
+pub fn load_key(sel: &Selection) -> Option<LoadKey> {
+    match sel {
+        Selection::Stash { index, oid }
+        | Selection::File {
+            origin: FileOrigin::Stash { index, oid },
+            ..
+        } => Some(LoadKey::Stash {
+            index: *index,
+            oid: oid.clone(),
+        }),
+        _ => match sel.detail() {
+            DetailKind::Commit { oid, .. } => Some(LoadKey::Commit(oid)),
+            DetailKind::MultipleCommits(oids) => Some(LoadKey::Multi(oids)),
+            _ => None,
+        },
+    }
+}
+
+/// Commit details and its changed files.
+pub fn load_commit(repo: &Repo, oid: &Oid) -> git_core::Result<(CoreDetails, Vec<FileEntry>)> {
+    let d = git_core::log::commit_details(repo, oid.as_str())?;
+    let files = d.files.iter().map(FileEntry::from_changed).collect();
+    Ok((d, files))
+}
+
+/// Stash commit details and the stash's files (untracked ones marked).
+pub fn load_stash(repo: &Repo, index: usize) -> git_core::Result<(CoreDetails, Vec<FileEntry>)> {
+    let rev = format!("stash@{{{index}}}");
+    let d = git_core::log::commit_details(repo, &rev)?;
+    let opts = DiffOptions {
+        context: 0,
+        ..Default::default()
+    };
+    let diffs = git_core::diff::diff_stash(repo, index, &opts)?;
+    let untracked: HashSet<String> = git_core::stash::changed_files(repo, index)?
+        .into_iter()
+        .filter(|f| f.untracked)
+        .map(|f| f.path)
+        .collect();
+    let tracked_count = diffs.len() - untracked.len().min(diffs.len());
+    let files = diffs
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let mut e = FileEntry::from_diff(f);
+            // diff_stash lists untracked files last.
+            e.untracked = i >= tracked_count && untracked.contains(&e.path);
+            e
+        })
+        .collect();
+    Ok((d, files))
+}
+
+/// Files changed between `base` (None: the empty tree) and `newest`.
+pub fn load_range(
+    repo: &Repo,
+    base: Option<&Oid>,
+    newest: &Oid,
+) -> git_core::Result<Vec<FileEntry>> {
+    let opts = DiffOptions {
+        context: 0,
+        ..Default::default()
+    };
+    let diffs = match base {
+        Some(b) => git_core::diff::diff_range(repo, b.as_str(), newest.as_str(), &[], &opts)?,
+        None => {
+            let raw = repo
+                .read()
+                .args([
+                    "diff",
+                    "--no-color",
+                    "--no-ext-diff",
+                    "-M",
+                    "-U0",
+                    EMPTY_TREE,
+                ])
+                .arg(newest.as_str())
+                .run_bytes()?;
+            git_core::diff::parse_unified(&raw)?
+        }
+    };
+    Ok(diffs.iter().map(FileEntry::from_diff).collect())
+}
+
+/// The user's part of a stash reflog message: `On main: fix` → `fix`;
+/// `WIP on main: abc subject` is kept whole.
+pub fn stash_message(reflog: &str) -> String {
+    match reflog.strip_prefix("On ").and_then(|r| r.split_once(": ")) {
+        Some((_, msg)) if !msg.is_empty() => msg.to_string(),
+        _ => reflog.to_string(),
+    }
+}
+
+/// Local and remote branches containing `oid` (`git branch -a --contains`),
+/// locals first; `<remote>/HEAD` skipped.
+pub fn branches_containing(repo: &Repo, oid: &Oid) -> git_core::Result<Vec<String>> {
+    let out = repo
+        .read()
+        .args(["branch", "-a", "--format=%(refname)", "--contains"])
+        .arg(oid.as_str())
+        .run()?;
+    let mut locals = Vec::new();
+    let mut remotes = Vec::new();
+    for line in out.lines().map(str::trim) {
+        if let Some(b) = line.strip_prefix("refs/heads/") {
+            locals.push(b.to_string());
+        } else if let Some(r) = line.strip_prefix("refs/remotes/") {
+            if !r.ends_with("/HEAD") {
+                remotes.push(r.to_string());
+            }
+        }
+    }
+    locals.sort();
+    remotes.sort();
+    locals.extend(remotes);
+    Ok(locals)
+}
+
+/// `git checkout <rev> -- <path>`: overwrites the working file and the index
+/// entry with the version at `rev`.
+pub fn checkout_file_version(repo: &Repo, rev: &str, path: &str) -> git_core::Result<()> {
+    repo.git()
+        .args(["--literal-pathspecs", "checkout", rev, "--"])
+        .arg(path)
+        .run()?;
+    Ok(())
+}
+
+/// Writes the file `path` at `rev` to `dest`.
+pub fn save_file_version(
+    repo: &Repo,
+    rev: &str,
+    path: &str,
+    dest: &std::path::Path,
+) -> anyhow::Result<()> {
+    let bytes = git_core::diff::read_blob(
+        repo,
+        &BlobSpec::Commit(Oid(rev.to_string()), path.to_string()),
+    )?
+    .ok_or_else(|| anyhow::anyhow!("{path} does not exist at {rev}"))?;
+    std::fs::write(dest, bytes)?;
+    Ok(())
+}
+
+// ===========================================================================
+// Per-file actions (shared with file_history)
+
+/// A file version that the context-menu actions act on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileTarget {
+    /// Revision holding this version (`<oid>`, `<stash oid>^3` for a
+    /// stash's untracked file).
+    pub rev: String,
+    /// Short label for titles (`abc1234`, `stash@{0}`).
+    pub rev_label: String,
+    pub path: String,
+    /// False when the change deleted the file (nothing to blame / open).
+    pub exists: bool,
+}
+
+impl FileTarget {
+    /// The version of `f` after commit `oid`.
+    pub fn commit(oid: &Oid, f: &FileEntry) -> Self {
+        Self {
+            rev: oid.to_string(),
+            rev_label: oid.short().to_string(),
+            path: f.path.clone(),
+            exists: !f.is_deleted(),
+        }
+    }
+
+    /// The version of `f` stored in stash `index` (commit `oid`).
+    pub fn stash(index: usize, oid: &Oid, f: &FileEntry) -> Self {
+        Self {
+            rev: if f.untracked {
+                format!("{oid}^3")
+            } else {
+                oid.to_string()
+            },
+            rev_label: format!("stash@{{{index}}}"),
+            path: f.path.clone(),
+            exists: !f.is_deleted(),
+        }
+    }
+}
+
+/// Fills a file's context menu: copy path, history, blame, open at
+/// revision, checkout this version, save as.
+pub fn file_menu(menu: PopupMenu, repo: &Entity<RepoView>, t: &FileTarget) -> PopupMenu {
+    let item = |label: &str, enabled: bool, f: Box<dyn Fn(&mut Window, &mut App)>| {
+        PopupMenuItem::new(label.to_string())
+            .disabled(!enabled)
+            .on_click(move |_, window, cx| f(window, cx))
+    };
+    let path = t.path.clone();
+    let copy = item(
+        "Copy Path",
+        true,
+        Box::new(move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(path.clone()))),
+    );
+    let (r, p) = (repo.clone(), t.path.clone());
+    let history = item(
+        "Show File History",
+        true,
+        Box::new(move |w, cx| file_history::open(r.clone(), p.clone(), w, cx)),
+    );
+    let (r, tt) = (repo.clone(), t.clone());
+    let blame = item(
+        &format!("Blame at {}", t.rev_label),
+        t.exists,
+        Box::new(move |w, cx| {
+            blame_view::open(r.clone(), tt.path.clone(), Some(tt.rev.clone()), w, cx)
+        }),
+    );
+    let (r, tt) = (repo.clone(), t.clone());
+    let open = item(
+        &format!("Open at {}", t.rev_label),
+        t.exists,
+        Box::new(move |w, cx| {
+            blame_view::open_file(r.clone(), tt.path.clone(), tt.rev.clone(), w, cx)
+        }),
+    );
+    let (r, tt) = (repo.clone(), t.clone());
+    let checkout = item(
+        "Checkout This Version…",
+        t.exists,
+        Box::new(move |w, cx| confirm_checkout(r.clone(), tt.clone(), w, cx)),
+    );
+    let (r, tt) = (repo.clone(), t.clone());
+    let save = item(
+        "Save This Version As…",
+        t.exists,
+        Box::new(move |w, cx| save_version_as(r.clone(), tt.clone(), w, cx)),
+    );
+    menu.item(copy)
+        .separator()
+        .item(history)
+        .item(blame)
+        .item(open)
+        .separator()
+        .item(checkout)
+        .item(save)
+}
+
+fn confirm_checkout(repo: Entity<RepoView>, t: FileTarget, window: &mut Window, cx: &mut App) {
+    dialogs::confirm(
+        window,
+        cx,
+        format!("Checkout {} from {}?", t.path, t.rev_label),
+        "The file in your working copy and in the index is replaced by this version. Uncommitted changes to it are lost.",
+        "Checkout",
+        true,
+        move |window, cx| {
+            let t = t.clone();
+            repo.update(cx, |rv, cx| {
+                rv.run_git_op(
+                    GitOp::new(format!("Checkout {} from {}", t.path, t.rev_label))
+                        .refresh(RefreshScope::STATUS),
+                    move |ctx| Ok(checkout_file_version(&ctx.repo, &t.rev, &t.path)?),
+                    window,
+                    cx,
+                )
+                .detach();
+            });
+        },
+    );
+}
+
+fn save_version_as(repo: Entity<RepoView>, t: FileTarget, window: &mut Window, cx: &mut App) {
+    let git = repo.read(cx).repo().clone();
+    let name = t.path.rsplit('/').next().unwrap_or(&t.path).to_string();
+    let rx = cx.prompt_for_new_path(&git.workdir, Some(&name));
+    window
+        .spawn(cx, async move |cx| {
+            let Ok(Ok(Some(dest))) = rx.await else {
+                return;
+            };
+            let dest: PathBuf = dest;
+            let shown = dest.display().to_string();
+            let result = cx
+                .background_executor()
+                .spawn(async move { save_file_version(&git, &t.rev, &t.path, &dest) })
+                .await;
+            cx.update(|window, cx| {
+                let n = match result {
+                    Ok(()) => Notification::info(format!("Saved to {shown}")),
+                    Err(e) => Notification::error(format!("{e:#}")).title("Save failed"),
+                };
+                window.push_notification(n, cx);
+            })
+            .ok();
+        })
+        .detach();
+}
+
+// ===========================================================================
+// The pane
+
+#[derive(Debug, Clone)]
+struct StashInfo {
+    index: usize,
+    message: String,
+    branch: Option<String>,
+}
+
+enum Content {
+    Commit {
+        header: HeaderModel,
+        stash: Option<StashInfo>,
+        files: Vec<FileEntry>,
+    },
+    Multi {
+        summary: MultiSummary,
+        files: Vec<FileEntry>,
+        files_loading: bool,
+    },
+}
+
+enum LoadState {
+    Idle,
+    Loading,
+    Loaded(Content),
+    Failed(String),
+}
+
+enum Contains {
+    NotLoaded,
+    Loading,
+    Loaded(Vec<String>),
+    Failed(String),
+}
 
 pub struct CommitDetails {
     repo: Entity<RepoView>,
     diff: Entity<DiffView>,
+    split: Entity<ResizableState>,
+    filter: Entity<InputState>,
+    filter_text: String,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    key: Option<LoadKey>,
+    state: LoadState,
+    tree: bool,
+    collapsed: HashSet<String>,
+    rows: Vec<FileRow>,
+    /// File selected in multi-commit mode (index into the files).
+    multi_file: Option<usize>,
+    contains: Contains,
+    _load: Option<Task<()>>,
+    _contains_task: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
 impl CommitDetails {
     pub fn new(repo: Entity<RepoView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let diff = cx.new(|cx| DiffView::new(repo.clone(), window, cx));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files"));
         let subs = vec![
             cx.subscribe(&repo, |this, rv, ev: &RepoEvent, cx| match ev {
                 RepoEvent::SelectionChanged => {
                     let sel = rv.read(cx).selection().clone();
-                    let source = match (&sel, sel.detail()) {
-                        (Selection::Stash { index, .. }, _) => Some(DiffSource::Stash {
-                            index: *index,
-                            path: None,
-                        }),
-                        (
-                            Selection::File {
-                                origin: FileOrigin::Stash { index, .. },
-                                path,
-                            },
-                            _,
-                        ) => Some(DiffSource::Stash {
-                            index: *index,
-                            path: Some(path.clone()),
-                        }),
-                        (_, DetailKind::Commit { oid, file }) => {
-                            Some(DiffSource::Commit { oid, path: file })
+                    this.sync_selection(&sel, cx);
+                }
+                RepoEvent::ModelChanged => {
+                    // Refs pills are read at render time. For several commits
+                    // the graph may have changed: rebuild when the summary did.
+                    let sel = rv.read(cx).selection().clone();
+                    if let (
+                        Some(LoadKey::Multi(oids)),
+                        LoadState::Loaded(Content::Multi { summary, .. }),
+                    ) = (load_key(&sel), &this.state)
+                    {
+                        let model = rv.read(cx).model();
+                        let fresh = MultiSummary::build(&oids, |o| {
+                            model.commit_row(o).map(|r| (r, &model.commits[r]))
+                        });
+                        if &fresh != summary {
+                            this.key = None;
                         }
-                        _ => None,
-                    };
-                    this.diff.update(cx, |d, cx| d.set_source(source, cx));
+                    }
+                    this.sync_selection(&sel, cx);
+                }
+                _ => {}
+            }),
+            cx.subscribe_in(&filter, window, |this, state, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    this.filter_text = state.read(cx).value().to_string();
+                    this.rebuild_rows();
                     cx.notify();
                 }
-                RepoEvent::ModelChanged => cx.notify(),
-                _ => {}
             }),
         ];
         Self {
             repo,
             diff,
+            split: cx.new(|_| ResizableState::default()),
+            filter,
+            filter_text: String::new(),
+            focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+            key: None,
+            state: LoadState::Idle,
+            tree: false,
+            collapsed: HashSet::new(),
+            rows: Vec::new(),
+            multi_file: None,
+            contains: Contains::NotLoaded,
+            _load: None,
+            _contains_task: None,
             _subs: subs,
         }
+    }
+
+    fn sync_selection(&mut self, sel: &Selection, cx: &mut Context<Self>) {
+        let source = match (sel, sel.detail()) {
+            (Selection::Stash { index, .. }, _) => Some(DiffSource::Stash {
+                index: *index,
+                path: None,
+            }),
+            (
+                Selection::File {
+                    origin: FileOrigin::Stash { index, .. },
+                    path,
+                },
+                _,
+            ) => Some(DiffSource::Stash {
+                index: *index,
+                path: Some(path.clone()),
+            }),
+            (_, DetailKind::Commit { oid, file }) => Some(DiffSource::Commit { oid, path: file }),
+            _ => None,
+        };
+        self.diff.update(cx, |d, cx| d.set_source(source, cx));
+        if let Some(key) = load_key(sel)
+            && self.key.as_ref() != Some(&key)
+        {
+            self.reload(key, cx);
+        }
+        cx.notify();
+    }
+
+    fn files(&self) -> &[FileEntry] {
+        match &self.state {
+            LoadState::Loaded(Content::Commit { files, .. } | Content::Multi { files, .. }) => {
+                files
+            }
+            _ => &[],
+        }
+    }
+
+    fn rebuild_rows(&mut self) {
+        let visible = filter_files(self.files(), &self.filter_text);
+        self.rows = if self.tree {
+            tree_rows(self.files(), &visible, &self.collapsed)
+        } else {
+            list_rows(&visible)
+        };
+    }
+
+    fn reload(&mut self, key: LoadKey, cx: &mut Context<Self>) {
+        // Keep the old content while loading a stash at a new index: same data.
+        self.key = Some(key.clone());
+        self.contains = Contains::NotLoaded;
+        self._contains_task = None;
+        self.multi_file = None;
+        self.collapsed.clear();
+        let repo = self.repo.read(cx).repo().clone();
+        let now = now_secs();
+        match key.clone() {
+            LoadKey::Commit(oid) => {
+                self.state = LoadState::Loading;
+                let task = cx.background_spawn(async move {
+                    load_commit(&repo, &oid).map(|(d, files)| Content::Commit {
+                        header: HeaderModel::build(&d, now, &absolute_time),
+                        stash: None,
+                        files,
+                    })
+                });
+                self.finish_load(key, task, cx);
+            }
+            LoadKey::Stash { index, oid } => {
+                self.state = LoadState::Loading;
+                let entry = self
+                    .repo
+                    .read(cx)
+                    .model()
+                    .refs
+                    .as_ref()
+                    .and_then(|r| r.stashes.iter().find(|s| s.oid == oid).cloned());
+                let info = StashInfo {
+                    index,
+                    message: entry
+                        .as_ref()
+                        .map(|e| stash_message(&e.message))
+                        .unwrap_or_default(),
+                    branch: entry.and_then(|e| e.branch),
+                };
+                let task = cx.background_spawn(async move {
+                    load_stash(&repo, index).map(|(d, files)| {
+                        let mut header = HeaderModel::build(&d, now, &absolute_time);
+                        // Without a listed entry keep the stash commit's subject.
+                        if !info.message.is_empty() {
+                            header.subject = info.message.clone();
+                        }
+                        Content::Commit {
+                            header,
+                            stash: Some(info),
+                            files,
+                        }
+                    })
+                });
+                self.finish_load(key, task, cx);
+            }
+            LoadKey::Multi(oids) => {
+                let model = self.repo.read(cx).model();
+                let summary = MultiSummary::build(&oids, |o| {
+                    model.commit_row(o).map(|r| (r, &model.commits[r]))
+                });
+                let range = summary
+                    .contiguous
+                    .then(|| (summary.base.clone(), summary.newest.clone()));
+                self.state = LoadState::Loaded(Content::Multi {
+                    summary,
+                    files: Vec::new(),
+                    files_loading: range.is_some(),
+                });
+                self.rebuild_rows();
+                if let Some((base, Some(newest))) = range {
+                    let k = key.clone();
+                    let task = cx
+                        .background_spawn(async move { load_range(&repo, base.as_ref(), &newest) });
+                    self._load = Some(cx.spawn(async move |this, cx| {
+                        let result = task.await;
+                        this.update(cx, |this, cx| {
+                            if this.key.as_ref() != Some(&k) {
+                                return;
+                            }
+                            if let LoadState::Loaded(Content::Multi {
+                                files,
+                                files_loading,
+                                ..
+                            }) = &mut this.state
+                            {
+                                *files_loading = false;
+                                match result {
+                                    Ok(f) => *files = f,
+                                    Err(e) => this.state = LoadState::Failed(e.to_string()),
+                                }
+                            }
+                            this.rebuild_rows();
+                            cx.notify();
+                        })
+                        .ok();
+                    }));
+                }
+            }
+        }
+    }
+
+    fn finish_load(
+        &mut self,
+        key: LoadKey,
+        task: Task<git_core::Result<Content>>,
+        cx: &mut Context<Self>,
+    ) {
+        self._load = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if this.key.as_ref() != Some(&key) {
+                    return;
+                }
+                this.state = match result {
+                    Ok(c) => LoadState::Loaded(c),
+                    Err(e) => LoadState::Failed(match e.stderr() {
+                        Some(s) if !s.trim().is_empty() => s.trim().to_string(),
+                        _ => e.to_string(),
+                    }),
+                };
+                this.rebuild_rows();
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn load_contains(&mut self, cx: &mut Context<Self>) {
+        let Some(LoadKey::Commit(oid)) = self.key.clone() else {
+            return;
+        };
+        self.contains = Contains::Loading;
+        let repo = self.repo.read(cx).repo().clone();
+        let task = cx.background_spawn(async move { branches_containing(&repo, &oid) });
+        self._contains_task = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.contains = match result {
+                    Ok(b) => Contains::Loaded(b),
+                    Err(e) => Contains::Failed(e.to_string()),
+                };
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    /// File index of the selected file, if any.
+    fn selected_file(&self, cx: &App) -> Option<usize> {
+        if let LoadState::Loaded(Content::Multi { .. }) = &self.state {
+            return self.multi_file;
+        }
+        let sel = self.repo.read(cx).selection();
+        let (_, path) = sel.file()?;
+        self.files().iter().position(|f| f.path == path)
+    }
+
+    fn select_file(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if let LoadState::Loaded(Content::Multi { .. }) = &self.state {
+            self.multi_file = Some(ix);
+            cx.notify();
+            return;
+        }
+        let Some(path) = self.files().get(ix).map(|f| f.path.clone()) else {
+            return;
+        };
+        self.repo.update(cx, |rv, cx| {
+            if let Some(sel) = rv.selection().with_file(path, false) {
+                rv.select(sel, cx);
+            }
+        });
+    }
+
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let current = self.selected_file(cx);
+        if let Some((row, file)) = step_file(&self.rows, current, delta) {
+            self.select_file(file, cx);
+            self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        }
+    }
+
+    fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let m = &ev.keystroke.modifiers;
+        if m.control || m.alt || m.platform || m.shift {
+            return;
+        }
+        match ev.keystroke.key.as_str() {
+            "up" => self.step(-1, cx),
+            "down" => self.step(1, cx),
+            "escape" => {
+                if let LoadState::Loaded(Content::Commit { .. }) = &self.state {
+                    self.repo.update(cx, |rv, cx| {
+                        let sel = rv.selection().without_file();
+                        rv.select(sel, cx);
+                    });
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn file_target(&self, ix: usize) -> Option<FileTarget> {
+        let f = self.files().get(ix)?;
+        match (&self.state, &self.key) {
+            (
+                LoadState::Loaded(Content::Commit {
+                    stash: Some(s),
+                    header,
+                    ..
+                }),
+                _,
+            ) => Some(FileTarget::stash(s.index, &header.oid, f)),
+            (LoadState::Loaded(Content::Commit { header, .. }), _) => {
+                Some(FileTarget::commit(&header.oid, f))
+            }
+            (LoadState::Loaded(Content::Multi { summary, .. }), _) => {
+                summary.newest.as_ref().map(|o| FileTarget::commit(o, f))
+            }
+            _ => None,
+        }
+    }
+
+    // ------------------------------------------------------------- render
+
+    fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        match &self.state {
+            LoadState::Idle => div().into_any_element(),
+            LoadState::Loading => div()
+                .p_3()
+                .text_sm()
+                .text_color(muted)
+                .child("Loading…")
+                .into_any_element(),
+            LoadState::Failed(e) => div()
+                .p_3()
+                .text_sm()
+                .text_color(theme::conflict(cx))
+                .child(format!("Could not load: {e}"))
+                .into_any_element(),
+            LoadState::Loaded(Content::Commit { header, stash, .. }) => {
+                self.render_commit_header(header, stash.as_ref(), cx)
+            }
+            LoadState::Loaded(Content::Multi {
+                summary,
+                files_loading,
+                ..
+            }) => self.render_multi_header(summary, *files_loading, cx),
+        }
+    }
+
+    fn render_commit_header(
+        &self,
+        h: &HeaderModel,
+        stash: Option<&StashInfo>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let mono = theme.mono_font_family.clone();
+        let link = theme.link;
+        let border = theme.border;
+        let bg = theme.background;
+
+        let avatar = |p: &Person, size: f32, cx: &App| {
+            div()
+                .flex_none()
+                .size(px(size))
+                .rounded_full()
+                .bg(theme::lane(p.slot, cx))
+                .text_color(bg)
+                .text_xs()
+                .font_weight(gpui_kit::FontWeight::BOLD)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(p.initials.clone())
+        };
+        let person = |p: &Person, cx: &App| {
+            h_flex().gap_2().child(avatar(p, 30., cx)).child(
+                v_flex()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .child(p.name.clone()),
+                    )
+                    .child(div().text_xs().text_color(muted).child(p.email.clone())),
+            )
+        };
+        let date_line = |label: &str, t: &TimeLabel| {
+            h_flex()
+                .gap_1()
+                .text_xs()
+                .child(div().w(px(70.)).text_color(muted).child(label.to_string()))
+                .child(div().child(t.relative.clone()))
+                .child(div().text_color(muted).child(format!("· {}", t.absolute)))
+        };
+
+        let mut col = v_flex().gap_2().p_3();
+
+        if let Some(s) = stash {
+            col = col.child(
+                h_flex()
+                    .gap_2()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(format!("stash@{{{}}}", s.index))
+                    .when_some(s.branch.clone(), |d, b| d.child(format!("on {b}"))),
+            );
+        }
+        col = col.child(
+            div()
+                .text_lg()
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .child(h.subject.clone()),
+        );
+        if !h.body.trim().is_empty() {
+            col = col.child(
+                div().text_sm().child(
+                    TextView::markdown(
+                        SharedString::from(format!("body-{}", h.oid)),
+                        h.body_markdown.clone(),
+                    )
+                    .selectable(true),
+                ),
+            );
+        }
+        if let Some(s) = stash {
+            let index = s.index;
+            col = col.child(
+                h_flex()
+                    .gap_2()
+                    .child(self.stash_button("stash-apply", "Apply", index, StashOp::Apply, cx))
+                    .child(self.stash_button("stash-pop", "Pop", index, StashOp::Pop, cx))
+                    .child(self.stash_button("stash-branch", "Branch…", index, StashOp::Branch, cx))
+                    .child(self.stash_button("stash-drop", "Drop…", index, StashOp::Drop, cx)),
+            );
+        }
+        col = col
+            .child(person(&h.author, cx))
+            .child(date_line("Authored", &h.authored));
+        if let Some(c) = &h.committer {
+            col = col.child(
+                h_flex()
+                    .gap_1()
+                    .text_xs()
+                    .child(div().w(px(70.)).text_color(muted).child("Committer"))
+                    .child(avatar(c, 18., cx))
+                    .child(div().child(c.name.clone()))
+                    .child(div().text_color(muted).child(format!("<{}>", c.email))),
+            );
+        }
+        if let Some(t) = &h.committed {
+            col = col.child(date_line("Committed", t));
+        }
+
+        // SHA + copy.
+        let sha = h.oid.to_string();
+        col = col.child(
+            h_flex()
+                .gap_1()
+                .text_xs()
+                .child(
+                    div()
+                        .w(px(70.))
+                        .text_color(muted)
+                        .child(if stash.is_some() { "Stash" } else { "Commit" }),
+                )
+                .child(div().font_family(mono.clone()).child(sha.clone()))
+                .child(
+                    Button::new("copy-sha")
+                        .label("Copy")
+                        .xsmall()
+                        .ghost()
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(sha.clone()))
+                        }),
+                ),
+        );
+
+        // Parents.
+        if !h.parents.is_empty() {
+            let repo = self.repo.clone();
+            col = col.child(
+                h_flex()
+                    .gap_2()
+                    .text_xs()
+                    .child(
+                        div()
+                            .w(px(70.))
+                            .text_color(muted)
+                            .child(if h.parents.len() > 1 {
+                                "Parents"
+                            } else {
+                                "Parent"
+                            }),
+                    )
+                    .children(h.parents.iter().enumerate().map(|(i, p)| {
+                        let repo = repo.clone();
+                        let oid = p.clone();
+                        div()
+                            .id(("parent", i))
+                            .font_family(mono.clone())
+                            .text_color(link)
+                            .cursor_pointer()
+                            .hover(|s| s.underline())
+                            .child(p.short().to_string())
+                            .on_click(move |_, _, cx| {
+                                let oid = oid.clone();
+                                repo.update(cx, |rv, cx| rv.reveal(oid, cx));
+                            })
+                    })),
+            );
+        }
+
+        // Refs pointing here.
+        let refs = self
+            .repo
+            .read(cx)
+            .model()
+            .commit(&h.oid)
+            .map(|c| ref_pills(&c.refs))
+            .unwrap_or_default();
+        if !refs.is_empty() {
+            col = col.child(
+                h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .text_xs()
+                    .child(div().w(px(70.)).text_color(muted).child("Refs"))
+                    .children(refs.iter().map(|r| ref_pill(r, border, cx))),
+            );
+        }
+
+        // Contained in (lazy).
+        if stash.is_none() {
+            let row = h_flex()
+                .gap_1()
+                .flex_wrap()
+                .text_xs()
+                .child(div().w(px(70.)).text_color(muted).child("Branches"));
+            let row = match &self.contains {
+                Contains::NotLoaded => row.child(
+                    Button::new("contains")
+                        .label("Show branches containing")
+                        .xsmall()
+                        .outline()
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.load_contains(cx)),
+                        ),
+                ),
+                Contains::Loading => row.child(div().text_color(muted).child("Searching…")),
+                Contains::Failed(e) => {
+                    row.child(div().text_color(theme::conflict(cx)).child(e.clone()))
+                }
+                Contains::Loaded(b) if b.is_empty() => {
+                    row.child(div().text_color(muted).child("Not on any branch"))
+                }
+                Contains::Loaded(b) => row.children(b.iter().map(|name| {
+                    let kind = if name.contains('/') && !self.is_local_branch(name, cx) {
+                        RefKind::RemoteBranch
+                    } else {
+                        RefKind::LocalBranch
+                    };
+                    ref_pill(
+                        &RefPill {
+                            kind,
+                            name: name.clone(),
+                            is_head: false,
+                        },
+                        border,
+                        cx,
+                    )
+                })),
+            };
+            col = col.child(row);
+        }
+        col.into_any_element()
+    }
+
+    fn is_local_branch(&self, name: &str, cx: &App) -> bool {
+        self.repo
+            .read(cx)
+            .model()
+            .refs
+            .as_ref()
+            .is_some_and(|r| r.branches.iter().any(|b| b.name == name))
+    }
+
+    fn stash_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        index: usize,
+        op: StashOp,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        let repo = self.repo.clone();
+        let busy = !self.repo.read(cx).running_ops().is_empty();
+        let b = Button::new(id).label(label).small().disabled(busy);
+        let b = if op == StashOp::Drop { b.outline() } else { b };
+        b.on_click(move |_, window, cx| stash_op(repo.clone(), index, op, window, cx))
+    }
+
+    fn render_multi_header(
+        &self,
+        s: &MultiSummary,
+        loading: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let mono = theme.mono_font_family.clone();
+        let mut col = v_flex().gap_2().p_3().child(
+            div()
+                .text_lg()
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .child(format!("{} commits selected", s.count)),
+        );
+        let range = s.range_label();
+        if !range.is_empty() {
+            col = col.child(
+                h_flex()
+                    .gap_2()
+                    .text_xs()
+                    .child(div().w(px(70.)).text_color(muted).child("Range"))
+                    .child(div().font_family(mono).child(range)),
+            );
+        }
+        if let Some((from, to)) = s.time_span {
+            let now = now_secs();
+            col = col.child(
+                h_flex()
+                    .gap_2()
+                    .text_xs()
+                    .child(div().w(px(70.)).text_color(muted).child("Dates"))
+                    .child(format!(
+                        "{} – {}",
+                        relative_time(from, now),
+                        relative_time(to, now)
+                    )),
+            );
+        }
+        col = col.child(
+            h_flex()
+                .gap_2()
+                .flex_wrap()
+                .text_xs()
+                .child(div().w(px(70.)).text_color(muted).child("Authors"))
+                .children(s.authors.iter().map(|(name, n)| {
+                    div().child(if *n == 1 {
+                        name.clone()
+                    } else {
+                        format!("{name} ({n})")
+                    })
+                })),
+        );
+        let note = if loading {
+            Some("Loading combined changes…".to_string())
+        } else if !s.contiguous {
+            Some("The commits are not one continuous line of history, so no combined file list is shown.".to_string())
+        } else {
+            None
+        };
+        if s.missing > 0 {
+            col = col.child(div().text_xs().text_color(muted).child(format!(
+                "{} selected commit(s) are not in the loaded history.",
+                s.missing
+            )));
+        }
+        col.when_some(note, |d, n| {
+            d.child(div().text_xs().text_color(muted).child(n))
+        })
+        .into_any_element()
+    }
+
+    fn render_file_row(
+        &self,
+        row_ix: usize,
+        selected: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let Some(row) = self.rows.get(row_ix) else {
+            return div().into_any_element();
+        };
+        let indent = px(8. + row.depth as f32 * TREE_INDENT);
+        let hover = theme.list_hover;
+        match &row.kind {
+            FileRowKind::Dir {
+                path,
+                label,
+                collapsed,
+                files,
+            } => {
+                let p = path.clone();
+                h_flex()
+                    .id(("dir-row", row_ix))
+                    .h(px(FILE_ROW_HEIGHT))
+                    .pl(indent)
+                    .pr_2()
+                    .gap_1()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .hover(move |s| s.bg(hover))
+                    .child(div().w(px(12.)).child(if *collapsed { "▸" } else { "▾" }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(format!("{label}/")),
+                    )
+                    .child(div().text_xs().child(files.to_string()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        if !this.collapsed.remove(&p) {
+                            this.collapsed.insert(p.clone());
+                        }
+                        this.rebuild_rows();
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            }
+            FileRowKind::File(ix) => {
+                let ix = *ix;
+                let Some(f) = self.files().get(ix) else {
+                    return div().into_any_element();
+                };
+                let is_sel = selected == Some(ix);
+                let color = theme::change_status(f.status, cx);
+                let name = if self.tree {
+                    f.file_name().to_string()
+                } else {
+                    f.path.clone()
+                };
+                let rename = f.old_path.as_ref().map(|o| {
+                    if self.tree {
+                        format!("← {o}")
+                    } else {
+                        format!("{o} → ")
+                    }
+                });
+                let stats = f.stats_label();
+                let (added, removed) = (theme::added(cx), theme::removed(cx));
+                let target = self.file_target(ix);
+                let repo = self.repo.clone();
+                let active = theme.list_active;
+                h_flex()
+                    .id(("file-row", ix))
+                    .h(px(FILE_ROW_HEIGHT))
+                    .pl(indent)
+                    .pr_2()
+                    .gap_2()
+                    .text_sm()
+                    .when(is_sel, |d| d.bg(active))
+                    .when(!is_sel, |d| d.hover(move |s| s.bg(hover)))
+                    .child(
+                        div()
+                            .w(px(16.))
+                            .flex_none()
+                            .text_xs()
+                            .font_weight(gpui_kit::FontWeight::BOLD)
+                            .text_color(color)
+                            .child(f.status.letter().to_string()),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .when_some(rename.clone().filter(|_| !self.tree), |d, r| {
+                                d.child(div().text_color(theme.muted_foreground).child(r))
+                            })
+                            .child(div().overflow_hidden().text_ellipsis().child(name))
+                            .when_some(rename.filter(|_| self.tree), |d, r| {
+                                d.child(
+                                    div()
+                                        .pl_1()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(r),
+                                )
+                            })
+                            .when(f.untracked, |d| {
+                                d.child(
+                                    div()
+                                        .pl_1()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child("untracked"),
+                                )
+                            }),
+                    )
+                    .when(!stats.is_empty(), |d| {
+                        let binary = f.binary;
+                        d.child(
+                            h_flex()
+                                .flex_none()
+                                .gap_1()
+                                .text_xs()
+                                .when(binary, |d| {
+                                    d.text_color(theme.muted_foreground).child(stats.clone())
+                                })
+                                .when(!binary, |d| {
+                                    d.child(
+                                        div().text_color(added).child(format!("+{}", f.additions)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(removed)
+                                            .child(format!("−{}", f.deletions)),
+                                    )
+                                }),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        window.focus(&this.focus, cx);
+                        this.select_file(ix, cx);
+                    }))
+                    .context_menu(move |menu, _, _| match &target {
+                        Some(t) => file_menu(menu, &repo, t),
+                        None => menu,
+                    })
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn render_files(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let count = self.files().len();
+        let shown = self
+            .rows
+            .iter()
+            .filter(|r| matches!(r.kind, FileRowKind::File(_)))
+            .count();
+        let label = if shown == count {
+            format!("{count} file{}", if count == 1 { "" } else { "s" })
+        } else {
+            format!("{shown} of {count}")
+        };
+        let toolbar = h_flex()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex_1()
+                    .child(Input::new(&self.filter).small().cleanable(true)),
+            )
+            .child(
+                Button::new("files-list")
+                    .label("List")
+                    .xsmall()
+                    .ghost()
+                    .selected(!self.tree)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.tree = false;
+                        this.rebuild_rows();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("files-tree")
+                    .label("Tree")
+                    .xsmall()
+                    .ghost()
+                    .selected(self.tree)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.tree = true;
+                        this.rebuild_rows();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(label),
+            );
+        let rows = self.rows.len();
+        let list = if rows == 0 {
+            div()
+                .p_3()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(if count == 0 {
+                    "No changed files"
+                } else {
+                    "No matches"
+                })
+                .into_any_element()
+        } else {
+            let selected = self.selected_file(cx);
+            uniform_list(
+                "commit-files",
+                rows,
+                cx.processor(move |this, range: Range<usize>, _, cx| {
+                    range
+                        .map(|ix| this.render_file_row(ix, selected, cx))
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .size_full()
+            .track_scroll(&self.scroll)
+            .into_any_element()
+        };
+        v_flex()
+            .size_full()
+            .child(toolbar)
+            .child(
+                div()
+                    .id("commit-files-box")
+                    .flex_1()
+                    .min_h_0()
+                    .track_focus(&self.focus)
+                    .on_key_down(cx.listener(Self::on_key))
+                    .child(list),
+            )
+            .into_any_element()
+    }
+}
+
+fn ref_pill(r: &RefPill, border: Hsla, cx: &App) -> AnyElement {
+    let (prefix, color) = match r.kind {
+        RefKind::Head => ("", theme::modified(cx)),
+        RefKind::LocalBranch => ("", theme::added(cx)),
+        RefKind::RemoteBranch => ("", theme::lane(2, cx)),
+        RefKind::Tag => ("tag ", theme::lane(3, cx)),
+        RefKind::Stash => ("", cx.theme().muted_foreground),
+    };
+    let text = if r.is_head {
+        format!("● {}", r.name)
+    } else {
+        format!("{prefix}{}", r.name)
+    };
+    div()
+        .px_1p5()
+        .rounded_md()
+        .border_1()
+        .border_color(border)
+        .bg(color.opacity(0.15))
+        .text_xs()
+        .child(text)
+        .into_any_element()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StashOp {
+    Apply,
+    Pop,
+    Drop,
+    Branch,
+}
+
+fn stash_op(repo: Entity<RepoView>, index: usize, op: StashOp, window: &mut Window, cx: &mut App) {
+    let name = format!("stash@{{{index}}}");
+    match op {
+        StashOp::Apply | StashOp::Pop => {
+            let pop = op == StashOp::Pop;
+            repo.update(cx, |rv, cx| {
+                rv.run_git_op_outcome(
+                    GitOp::undoable(format!("{} {name}", if pop { "Pop" } else { "Apply" })),
+                    move |ctx| {
+                        Ok(if pop {
+                            git_core::stash::pop(&ctx.repo, index)?
+                        } else {
+                            git_core::stash::apply(&ctx.repo, index)?
+                        })
+                    },
+                    window,
+                    cx,
+                )
+                .detach();
+            });
+        }
+        StashOp::Drop => dialogs::confirm(
+            window,
+            cx,
+            format!("Drop {name}?"),
+            "The stashed changes are deleted. You can undo this with Undo (⌘Z).",
+            "Drop",
+            true,
+            move |window, cx| {
+                let name = name.clone();
+                repo.update(cx, |rv, cx| {
+                    rv.run_git_op(
+                        GitOp::undoable(format!("Drop {name}")),
+                        move |ctx| Ok(git_core::stash::drop(&ctx.repo, index)?),
+                        window,
+                        cx,
+                    )
+                    .detach();
+                });
+            },
+        ),
+        StashOp::Branch => dialogs::prompt(
+            window,
+            cx,
+            format!("New branch from {name}"),
+            vec![dialogs::Field::new("Branch name").placeholder("feature/name")],
+            "Create Branch",
+            move |values, window, cx| {
+                let branch = values[0].clone();
+                if branch.is_empty() {
+                    return;
+                }
+                repo.update(cx, |rv, cx| {
+                    rv.run_git_op_outcome(
+                        GitOp::undoable(format!("Branch {branch} from stash")),
+                        move |ctx| Ok(git_core::stash::stash_branch(&ctx.repo, index, &branch)?),
+                        window,
+                        cx,
+                    )
+                    .detach();
+                });
+            },
+        ),
     }
 }
 
 impl Render for CommitDetails {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let model = self.repo.read(cx).model();
-        let (title, meta) = match model.selection.commit().and_then(|o| model.commit(o)) {
-            Some(c) => (
-                c.subject.clone(),
-                format!("{}  {}", c.oid.short(), c.author.name),
-            ),
-            None => ("Commit".to_string(), String::new()),
+        let header = self.render_header(cx);
+        let files = self.render_files(cx);
+        let theme = cx.theme();
+        let is_multi = matches!(self.state, LoadState::Loaded(Content::Multi { .. }));
+        let bottom: AnyElement = if is_multi {
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p_3()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child("Select a single commit to see its diff.")
+                .into_any_element()
+        } else {
+            self.diff.clone().into_any_element()
         };
-        v_flex()
+        let top = v_flex()
             .size_full()
-            .bg(cx.theme().background)
             .child(
                 div()
-                    .p_3()
-                    .text_sm()
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child(title),
+                    .id("commit-header")
+                    .flex_none()
+                    .max_h(px(280.))
+                    .overflow_y_scrollbar()
+                    .child(header),
             )
-            .child(
-                div()
-                    .px_3()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(meta),
-            )
-            .child(div().flex_1().min_h_0().child(self.diff.clone()))
+            .child(div().flex_1().min_h_0().child(files));
+        v_flex().size_full().bg(theme.background).child(
+            v_resizable("commit-details-split")
+                .with_state(&self.split)
+                .child(
+                    resizable_panel()
+                        .size(px(380.))
+                        .size_range(px(140.)..gpui_kit::Pixels::MAX)
+                        .child(top),
+                )
+                .child(
+                    resizable_panel()
+                        .size_range(px(120.)..gpui_kit::Pixels::MAX)
+                        .child(bottom),
+                ),
+        )
+    }
+}
+
+// ===========================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testutil::TestRepo;
+    use git_core::types::Signature;
+
+    const DAY: i64 = 86_400;
+
+    #[test]
+    fn relative_times() {
+        let now = 1_000_000_000;
+        assert_eq!(relative_time(now, now), "just now");
+        assert_eq!(relative_time(now + 30, now), "just now");
+        assert_eq!(relative_time(now + 3600, now), "in the future");
+        assert_eq!(relative_time(now - 60, now), "1 minute ago");
+        assert_eq!(relative_time(now - 5 * 60, now), "5 minutes ago");
+        assert_eq!(relative_time(now - 3600, now), "1 hour ago");
+        assert_eq!(relative_time(now - 5 * 3600, now), "5 hours ago");
+        assert_eq!(relative_time(now - 26 * 3600, now), "yesterday");
+        assert_eq!(relative_time(now - 3 * DAY, now), "3 days ago");
+        assert_eq!(relative_time(now - 8 * DAY, now), "1 week ago");
+        assert_eq!(relative_time(now - 21 * DAY, now), "3 weeks ago");
+        assert_eq!(relative_time(now - 40 * DAY, now), "1 month ago");
+        assert_eq!(relative_time(now - 200 * DAY, now), "6 months ago");
+        assert_eq!(relative_time(now - 400 * DAY, now), "1 year ago");
+        assert_eq!(relative_time(now - 3 * 365 * DAY, now), "3 years ago");
+    }
+
+    #[test]
+    fn absolute_time_formats_with_offset() {
+        let tz = chrono::FixedOffset::east_opt(7 * 3600).unwrap();
+        // 2026-01-01T00:00:00Z
+        assert_eq!(
+            absolute_time_in(1_767_225_600, &tz),
+            "2026-01-01 07:00 +07:00"
+        );
+        assert_eq!(
+            absolute_time_in(1_767_225_600, &chrono::Utc),
+            "2026-01-01 00:00 +00:00"
+        );
+    }
+
+    #[test]
+    fn initials_and_avatar_slots() {
+        assert_eq!(initials("Ada Lovelace", "a@x"), "AL");
+        assert_eq!(initials("Grace Brewster Murray Hopper", ""), "GH");
+        assert_eq!(initials("linus", ""), "L");
+        assert_eq!(initials("", "bob@example.com"), "B");
+        assert_eq!(initials("", ""), "?");
+        assert_eq!(initials("jean-luc picard", ""), "JP");
+        assert_eq!(avatar_slot("A@x.com", "n"), avatar_slot("a@x.com", "other"));
+        assert!(avatar_slot("someone@x", "") < theme::LANE_COUNT);
+    }
+
+    fn sig(name: &str, email: &str, time: i64) -> Signature {
+        Signature {
+            name: name.into(),
+            email: email.into(),
+            time,
+        }
+    }
+
+    fn oid(c: char) -> Oid {
+        Oid(c.to_string().repeat(40))
+    }
+
+    fn details(author: Signature, committer: Signature) -> CoreDetails {
+        CoreDetails {
+            oid: oid('a'),
+            parents: vec![oid('b'), oid('c')],
+            author,
+            committer,
+            message: "Subject\n\nBody line\nsee https://x.org/a.".into(),
+            subject: "Subject".into(),
+            body: "Body line\nsee https://x.org/a.".into(),
+            files: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn header_model_same_and_different_committer() {
+        let now = 10 * DAY;
+        let abs = |t: i64| format!("T{t}");
+        let h = HeaderModel::build(
+            &details(
+                sig("Ada Lovelace", "ada@x", now - DAY * 3),
+                sig("Ada Lovelace", "ada@x", now - DAY * 3),
+            ),
+            now,
+            &abs,
+        );
+        assert_eq!(h.subject, "Subject");
+        assert_eq!(h.author.initials, "AL");
+        assert_eq!(h.authored.relative, "3 days ago");
+        assert_eq!(h.authored.absolute, format!("T{}", now - 3 * DAY));
+        assert!(h.committer.is_none());
+        assert!(h.committed.is_none());
+        assert_eq!(h.parents.len(), 2);
+        assert_eq!(h.body_markdown, "Body line\\\nsee <https://x.org/a>\\.");
+
+        let h = HeaderModel::build(
+            &details(
+                sig("Ada", "ada@x", now - DAY * 3),
+                sig("Bot", "bot@x", now - 60),
+            ),
+            now,
+            &abs,
+        );
+        assert_eq!(h.committer.as_ref().unwrap().name, "Bot");
+        assert_eq!(h.committed.as_ref().unwrap().relative, "1 minute ago");
+
+        // Same person, rebased later: only the date differs.
+        let h = HeaderModel::build(&details(sig("A", "a@x", 1), sig("A", "a@x", 2)), now, &abs);
+        assert!(h.committer.is_none());
+        assert!(h.committed.is_some());
+    }
+
+    #[test]
+    fn ref_pills_are_ordered() {
+        let label = |kind, name: &str, is_head| RefLabel {
+            kind,
+            name: name.into(),
+            full_name: name.into(),
+            is_head,
+        };
+        let pills = ref_pills(&[
+            label(RefKind::Tag, "v1", false),
+            label(RefKind::RemoteBranch, "origin/main", false),
+            label(RefKind::LocalBranch, "main", true),
+            label(RefKind::Head, "HEAD", false),
+            label(RefKind::LocalBranch, "dev", false),
+        ]);
+        let names: Vec<_> = pills.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["HEAD", "dev", "main", "origin/main", "v1"]);
+        assert!(pills[2].is_head);
+    }
+
+    #[test]
+    fn urls_are_found_and_trimmed() {
+        let s =
+            "see https://a.org/x(y) and (http://b.io/p). also xhttps://no and https://c.dev/q?a=1,";
+        let found: Vec<&str> = find_urls(s).into_iter().map(|r| &s[r]).collect();
+        assert_eq!(
+            found,
+            ["https://a.org/x(y)", "http://b.io/p", "https://c.dev/q?a=1"]
+        );
+        assert!(find_urls("https:// nothing").is_empty());
+        assert!(find_urls("plain text").is_empty());
+    }
+
+    #[test]
+    fn body_markdown_keeps_text_and_breaks() {
+        let md = body_to_markdown("# not a heading\n* not a list\n\n    indented\nend");
+        assert_eq!(
+            md,
+            "\\# not a heading\\\n\\* not a list\n\n\u{a0}\u{a0}\u{a0}\u{a0}indented\\\nend"
+        );
+        assert_eq!(body_to_markdown(""), "");
+        assert_eq!(body_to_markdown("a_b <c>"), "a\\_b \\<c\\>");
+    }
+
+    fn entry(path: &str, status: ChangeStatus) -> FileEntry {
+        FileEntry {
+            path: path.into(),
+            old_path: None,
+            status,
+            additions: 1,
+            deletions: 2,
+            binary: false,
+            untracked: false,
+        }
+    }
+
+    fn sample_files() -> Vec<FileEntry> {
+        let mut renamed = entry("src/ui/new_name.rs", ChangeStatus::Renamed(90));
+        renamed.old_path = Some("src/old_name.rs".into());
+        vec![
+            entry("README.md", ChangeStatus::Modified),
+            entry("src/main.rs", ChangeStatus::Modified),
+            renamed,
+            entry("src/ui/widgets/button.rs", ChangeStatus::Added),
+            entry("docs/deep/nested/guide.md", ChangeStatus::Deleted),
+        ]
+    }
+
+    #[test]
+    fn filter_by_terms_and_old_path() {
+        let files = sample_files();
+        assert_eq!(filter_files(&files, ""), vec![0, 1, 2, 3, 4]);
+        assert_eq!(filter_files(&files, "SRC rs"), vec![1, 2, 3]);
+        assert_eq!(filter_files(&files, "old_name"), vec![2]);
+        assert_eq!(filter_files(&files, "ui button"), vec![3]);
+        assert!(filter_files(&files, "zzz").is_empty());
+    }
+
+    fn describe(rows: &[FileRow], files: &[FileEntry]) -> Vec<String> {
+        rows.iter()
+            .map(|r| {
+                let pad = "  ".repeat(r.depth);
+                match &r.kind {
+                    FileRowKind::Dir {
+                        label,
+                        collapsed,
+                        files,
+                        ..
+                    } => format!(
+                        "{pad}{label}/ ({files}){}",
+                        if *collapsed { " +" } else { "" }
+                    ),
+                    FileRowKind::File(i) => format!("{pad}{}", files[*i].file_name()),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tree_rows_compact_and_collapse() {
+        let files = sample_files();
+        let all = filter_files(&files, "");
+        let rows = tree_rows(&files, &all, &HashSet::new());
+        assert_eq!(
+            describe(&rows, &files),
+            [
+                "docs/deep/nested/ (1)",
+                "  guide.md",
+                "src/ (3)",
+                "  ui/ (2)",
+                "    widgets/ (1)",
+                "      button.rs",
+                "    new_name.rs",
+                "  main.rs",
+                "README.md",
+            ]
+        );
+        let collapsed: HashSet<String> = ["src/ui".to_string()].into();
+        let rows = tree_rows(&files, &all, &collapsed);
+        assert_eq!(
+            describe(&rows, &files),
+            [
+                "docs/deep/nested/ (1)",
+                "  guide.md",
+                "src/ (3)",
+                "  ui/ (2) +",
+                "  main.rs",
+                "README.md"
+            ]
+        );
+        // Filtering prunes empty folders.
+        let rows = tree_rows(&files, &filter_files(&files, "button"), &HashSet::new());
+        assert_eq!(
+            describe(&rows, &files),
+            ["src/ui/widgets/ (1)", "  button.rs"]
+        );
+        assert_eq!(list_rows(&[3, 1]).len(), 2);
+    }
+
+    #[test]
+    fn stepping_skips_folders() {
+        let files = sample_files();
+        let rows = tree_rows(&files, &filter_files(&files, ""), &HashSet::new());
+        // Visual file order: guide(4), button(3), new_name(2), main(1), README(0).
+        assert_eq!(step_file(&rows, None, 1), Some((1, 4)));
+        assert_eq!(step_file(&rows, None, -1), Some((8, 0)));
+        assert_eq!(step_file(&rows, Some(4), 1), Some((5, 3)));
+        assert_eq!(step_file(&rows, Some(3), 1), Some((6, 2)));
+        assert_eq!(
+            step_file(&rows, Some(0), 1),
+            Some((8, 0)),
+            "clamped at the end"
+        );
+        assert_eq!(
+            step_file(&rows, Some(4), -1),
+            Some((1, 4)),
+            "clamped at the start"
+        );
+        assert_eq!(step_file(&[], None, 1), None);
+    }
+
+    fn commit(c: char, parent: Option<char>, author: &str, time: i64) -> Commit {
+        Commit {
+            oid: oid(c),
+            parents: parent.map(oid).into_iter().collect(),
+            author: sig(author, "", time),
+            committer: sig(author, "", time),
+            subject: String::new(),
+            refs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn multi_summary_contiguous_and_not() {
+        // Graph order: d (row 0) -> c -> b -> a (root).
+        let commits = vec![
+            commit('d', Some('c'), "Ann", 40),
+            commit('c', Some('b'), "Bob", 30),
+            commit('b', Some('a'), "Ann", 20),
+            commit('a', None, "Cid", 10),
+        ];
+        let lookup = |o: &Oid| {
+            commits
+                .iter()
+                .position(|c| &c.oid == o)
+                .map(|r| (r, &commits[r]))
+        };
+
+        let s = MultiSummary::build(&[oid('b'), oid('d'), oid('c')], lookup);
+        assert_eq!(s.count, 3);
+        assert!(s.contiguous);
+        assert_eq!(s.newest, Some(oid('d')));
+        assert_eq!(s.oldest, Some(oid('b')));
+        assert_eq!(s.base, Some(oid('a')));
+        assert_eq!(
+            s.authors,
+            vec![("Ann".to_string(), 2), ("Bob".to_string(), 1)]
+        );
+        assert_eq!(s.time_span, Some((20, 40)));
+        assert_eq!(s.range_label(), "aaaaaaa..ddddddd");
+
+        let s = MultiSummary::build(&[oid('d'), oid('b')], lookup);
+        assert!(!s.contiguous);
+        assert_eq!(s.base, None);
+        assert_eq!(s.range_label(), "bbbbbbb … ddddddd");
+
+        let s = MultiSummary::build(&[oid('a'), oid('b')], lookup);
+        assert!(s.contiguous);
+        assert_eq!(s.base, None, "range starts at the root");
+        assert_eq!(s.range_label(), "aaaaaaa (root) … bbbbbbb");
+
+        let s = MultiSummary::build(&[oid('a'), oid('z')], lookup);
+        assert_eq!(s.missing, 1);
+        assert!(!s.contiguous);
+    }
+
+    #[test]
+    fn load_keys_from_selection() {
+        let c = oid('a');
+        assert_eq!(
+            load_key(&Selection::Commit(c.clone())),
+            Some(LoadKey::Commit(c.clone()))
+        );
+        let s = Selection::Stash {
+            index: 1,
+            oid: c.clone(),
+        };
+        let expect = Some(LoadKey::Stash {
+            index: 1,
+            oid: c.clone(),
+        });
+        assert_eq!(load_key(&s), expect);
+        assert_eq!(load_key(&s.with_file("p", false).unwrap()), expect);
+        assert_eq!(
+            load_key(&Selection::Commits(vec![c.clone(), oid('b')])),
+            Some(LoadKey::Multi(vec![c.clone(), oid('b')]))
+        );
+        assert_eq!(load_key(&Selection::WorkingCopy), None);
+        assert_eq!(load_key(&Selection::None), None);
+    }
+
+    #[test]
+    fn stash_messages() {
+        assert_eq!(stash_message("On main: fix it"), "fix it");
+        assert_eq!(
+            stash_message("WIP on main: abc123 subject"),
+            "WIP on main: abc123 subject"
+        );
+        assert_eq!(stash_message("custom"), "custom");
+    }
+
+    #[test]
+    fn file_targets() {
+        let f = entry("a.txt", ChangeStatus::Modified);
+        let t = FileTarget::commit(&oid('a'), &f);
+        assert_eq!(
+            (t.rev.as_str(), t.rev_label.as_str(), t.exists),
+            (oid('a').as_str(), "aaaaaaa", true)
+        );
+        let mut u = entry("new.txt", ChangeStatus::Added);
+        u.untracked = true;
+        let t = FileTarget::stash(2, &oid('b'), &u);
+        assert_eq!(t.rev, format!("{}^3", oid('b')));
+        assert_eq!(t.rev_label, "stash@{2}");
+        assert!(!FileTarget::commit(&oid('a'), &entry("x", ChangeStatus::Deleted)).exists);
+    }
+
+    #[test]
+    fn loads_commits_stashes_ranges_and_containing_branches() {
+        let t = TestRepo::new();
+        let c1 = Oid(t.commit("first", &[("a.txt", "1\n"), ("dir/b.txt", "b\n")]));
+        t.git(&["mv", "a.txt", "renamed.txt"]);
+        let c2 = Oid(t.commit("second\n\nwith body", &[("dir/b.txt", "b\nmore\n")]));
+        t.git(&["branch", "side", c1.as_str()]);
+
+        let (d, files) = load_commit(&t.repo, &c2).unwrap();
+        assert_eq!(d.subject, "second");
+        assert_eq!(d.body, "with body");
+        let b = files.iter().find(|f| f.path == "dir/b.txt").unwrap();
+        assert_eq!(
+            (b.additions, b.deletions, b.status),
+            (1, 0, ChangeStatus::Modified)
+        );
+        let r = files.iter().find(|f| f.path == "renamed.txt").unwrap();
+        assert_eq!(r.old_path.as_deref(), Some("a.txt"));
+
+        // Range from the root: both commits combined.
+        let all = load_range(&t.repo, None, &c2).unwrap();
+        let mut paths: Vec<_> = all.iter().map(|f| f.path.as_str()).collect();
+        paths.sort();
+        assert_eq!(paths, ["dir/b.txt", "renamed.txt"]);
+        let one = load_range(&t.repo, Some(&c1), &c2).unwrap();
+        assert_eq!(one.len(), 2);
+
+        assert_eq!(branches_containing(&t.repo, &c1).unwrap(), ["main", "side"]);
+        assert_eq!(branches_containing(&t.repo, &c2).unwrap(), ["main"]);
+
+        // Stash with an untracked file.
+        t.write("dir/b.txt", "changed\n");
+        t.write("new.txt", "n\n");
+        t.git(&["stash", "push", "-u", "-q", "-m", "wip"]);
+        let (sd, sfiles) = load_stash(&t.repo, 0).unwrap();
+        assert!(sd.subject.contains("wip"));
+        let n = sfiles.iter().find(|f| f.path == "new.txt").unwrap();
+        assert!(n.untracked);
+        assert!(
+            !sfiles
+                .iter()
+                .find(|f| f.path == "dir/b.txt")
+                .unwrap()
+                .untracked
+        );
+
+        // Checkout and save file versions.
+        let stash_oid = t.repo.rev_parse("stash@{0}").unwrap().unwrap();
+        let target = FileTarget::stash(0, &stash_oid, n);
+        let dest = t.dir.path().join("saved.txt");
+        save_file_version(&t.repo, &target.rev, &target.path, &dest).unwrap();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "n\n");
+        checkout_file_version(&t.repo, c1.as_str(), "dir/b.txt").unwrap();
+        assert_eq!(t.read("dir/b.txt"), "b\n");
+        checkout_file_version(&t.repo, c2.as_str(), "dir/b.txt").unwrap();
+        assert_eq!(t.read("dir/b.txt"), "b\nmore\n");
+        assert!(save_file_version(&t.repo, c2.as_str(), "a.txt", &dest).is_err());
     }
 }
