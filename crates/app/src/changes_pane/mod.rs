@@ -443,14 +443,9 @@ impl ChangesPane {
             match &row.kind {
                 RowKind::Folder { .. } => self.toggle_folder(&row.key, cx),
                 RowKind::File(f) if section == Section::Conflicts => {
-                    // The conflict tool will open here; for now select the file.
                     self.selection.select_only(section, &row.key);
-                    self.pushed = None;
-                    let sel = Selection::File {
-                        origin: FileOrigin::WorkingCopy { staged: false },
-                        path: f.path.clone(),
-                    };
-                    self.repo.update(cx, |rv, cx| rv.select(sel, cx));
+                    let repo = self.repo.clone();
+                    crate::conflict_view::open(repo, Some(f.path.clone()), window, cx);
                 }
                 RowKind::File(_) => {
                     let cmd = menu::toggle_cmd(section, row.paths(), &self.items[ix(section)]);
@@ -601,6 +596,7 @@ impl ChangesPane {
                 let key = Section::Conflicts.file_key(&path);
                 self.selection.select_only(Section::Conflicts, &key);
                 self.sync_selection(cx);
+                crate::conflict_view::open(self.repo.clone(), Some(path), window, cx);
             }
             MenuCmd::Discard { tracked, untracked } => self.repo.update(cx, |rv, cx| {
                 ops::discard(rv, tracked, untracked, window, cx)

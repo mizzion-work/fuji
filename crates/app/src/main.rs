@@ -9,6 +9,7 @@ mod blame_view;
 mod branch_ops;
 mod changes_pane;
 mod commit_details;
+mod conflict_view;
 mod dialogs;
 mod diff_view;
 mod file_history;

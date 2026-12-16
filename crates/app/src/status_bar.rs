@@ -128,11 +128,22 @@ pub fn render(
                             .child(format!("· {conflicts} conflicted")),
                     )
                 })
+                .when(conflicts > 0, |el| {
+                    el.child(
+                        Button::new("op-resolve")
+                            .xsmall()
+                            .primary()
+                            .label("Resolve Conflicts")
+                            .on_click(cx.listener(|_, _, w, cx| {
+                                crate::conflict_view::open(cx.entity(), None, w, cx)
+                            })),
+                    )
+                })
                 .when(!matches!(state, OpState::Bisect), |el| {
                     el.child(
                         Button::new("op-continue")
                             .xsmall()
-                            .primary()
+                            .when(conflicts == 0, |b| b.primary())
                             .label("Continue")
                             .on_click(cx.listener(|this, _, w, cx| this.continue_operation(w, cx))),
                     )
@@ -154,6 +165,28 @@ pub fn render(
                         .danger()
                         .label(format!("Abort {name}"))
                         .on_click(cx.listener(|this, _, w, cx| this.abort_operation(w, cx))),
+                ),
+        );
+    }
+
+    if model.op_state.is_none() && conflicts > 0 {
+        // Conflicts left by a stash apply / pop or `checkout -m`.
+        bar = bar.child(
+            h_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .text_color(theme::conflict(cx))
+                        .child(format!("{conflicts} conflicted")),
+                )
+                .child(
+                    Button::new("op-resolve")
+                        .xsmall()
+                        .primary()
+                        .label("Resolve Conflicts")
+                        .on_click(cx.listener(|_, _, w, cx| {
+                            crate::conflict_view::open(cx.entity(), None, w, cx)
+                        })),
                 ),
         );
     }

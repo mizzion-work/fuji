@@ -891,6 +891,9 @@ impl Render for RepoView {
             .on_action(cx.listener(|_, _: &InteractiveRebase, w, cx| {
                 crate::rebase_view::open_default(cx.entity(), w, cx);
             }))
+            .on_action(cx.listener(|_, _: &ResolveConflicts, w, cx| {
+                crate::conflict_view::open(cx.entity(), None, w, cx);
+            }))
             .on_action(cx.listener(|_, _: &CommandPalette, w, cx| {
                 crate::palette::open(cx.entity(), w, cx);
             }))
