@@ -50,7 +50,10 @@ impl AskpassRequest {
 /// Guesses what a prompt asks for.
 pub fn classify(prompt: &str) -> AskpassKind {
     let p = prompt.to_lowercase();
-    if p.contains("continue connecting") || p.contains("authenticity of host") || p.contains("host key") {
+    if p.contains("continue connecting")
+        || p.contains("authenticity of host")
+        || p.contains("host key")
+    {
         AskpassKind::HostKey
     } else if p.contains("passphrase") {
         AskpassKind::Passphrase
@@ -87,7 +90,9 @@ pub struct AskpassServer;
 impl AskpassServer {
     /// Not supported on this platform.
     pub fn start(_handler: AskpassHandler) -> crate::Result<Self> {
-        Err(crate::Error::Other("askpass is not supported on this platform".into()))
+        Err(crate::Error::Other(
+            "askpass is not supported on this platform".into(),
+        ))
     }
     /// Empty: no askpass on this platform.
     pub fn env(&self) -> Vec<(String, OsString)> {
@@ -118,7 +123,10 @@ mod imp {
         s.read_exact(&mut len)?;
         let len = u32::from_be_bytes(len);
         if len > MAX_MSG {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "askpass message too large"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "askpass message too large",
+            ));
         }
         let mut buf = vec![0u8; len as usize];
         s.read_exact(&mut buf)?;
@@ -133,7 +141,11 @@ mod imp {
         let mut status = [0u8; 1];
         s.read_exact(&mut status)?;
         let answer = read_frame(&mut s)?;
-        Ok(if status[0] == 1 { Some(String::from_utf8_lossy(&answer).into_owned()) } else { None })
+        Ok(if status[0] == 1 {
+            Some(String::from_utf8_lossy(&answer).into_owned())
+        } else {
+            None
+        })
     }
 
     /// Entry point for the helper role. Call first thing in `main`: if
@@ -142,7 +154,10 @@ mod imp {
     /// (0 = answered, 1 = cancelled or failed). Otherwise returns `None`.
     pub fn client_main() -> Option<i32> {
         let socket = std::env::var_os(SOCKET_ENV)?;
-        let prompt = std::env::args_os().nth(1).map(|a| a.to_string_lossy().into_owned()).unwrap_or_default();
+        let prompt = std::env::args_os()
+            .nth(1)
+            .map(|a| a.to_string_lossy().into_owned())
+            .unwrap_or_default();
         Some(match client_request(Path::new(&socket), &prompt) {
             Ok(Some(answer)) => {
                 let mut out = io::stdout().lock();
@@ -169,7 +184,10 @@ mod imp {
 
     impl std::fmt::Debug for AskpassServer {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("AskpassServer").field("socket", &self.socket).field("program", &self.program).finish()
+            f.debug_struct("AskpassServer")
+                .field("socket", &self.socket)
+                .field("program", &self.program)
+                .finish()
         }
     }
 
@@ -194,7 +212,9 @@ mod imp {
     }
 
     fn serve(mut stream: UnixStream, handler: AskpassHandler) {
-        let Ok(prompt) = read_frame(&mut stream) else { return };
+        let Ok(prompt) = read_frame(&mut stream) else {
+            return;
+        };
         let req = AskpassRequest::new(String::from_utf8_lossy(&prompt).into_owned());
         let answer = handler(req);
         let (status, body) = match &answer {
@@ -213,7 +233,10 @@ mod imp {
         }
 
         /// Starts listening with an explicit helper program (used by tests).
-        pub fn start_with_program(handler: AskpassHandler, program: PathBuf) -> crate::Result<Self> {
+        pub fn start_with_program(
+            handler: AskpassHandler,
+            program: PathBuf,
+        ) -> crate::Result<Self> {
             let dir = private_dir()?;
             let socket = dir.join("s");
             let listener = match UnixListener::bind(&socket) {
@@ -225,18 +248,28 @@ mod imp {
             };
             let stop = Arc::new(AtomicBool::new(false));
             let stop2 = stop.clone();
-            let thread = std::thread::Builder::new().name("fuji-askpass".into()).spawn(move || {
-                for conn in listener.incoming() {
-                    if stop2.load(Ordering::SeqCst) {
-                        break;
+            let thread = std::thread::Builder::new()
+                .name("fuji-askpass".into())
+                .spawn(move || {
+                    for conn in listener.incoming() {
+                        if stop2.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let Ok(stream) = conn else { continue };
+                        let handler = handler.clone();
+                        // The handler may block on UI; never hold up other prompts.
+                        let _ = std::thread::Builder::new()
+                            .name("fuji-askpass-conn".into())
+                            .spawn(move || serve(stream, handler));
                     }
-                    let Ok(stream) = conn else { continue };
-                    let handler = handler.clone();
-                    // The handler may block on UI; never hold up other prompts.
-                    let _ = std::thread::Builder::new().name("fuji-askpass-conn".into()).spawn(move || serve(stream, handler));
-                }
-            })?;
-            Ok(Self { dir, socket, program, stop, thread: Some(thread) })
+                })?;
+            Ok(Self {
+                dir,
+                socket,
+                program,
+                stop,
+                thread: Some(thread),
+            })
         }
 
         /// Path of the listening socket.
@@ -246,7 +279,9 @@ mod imp {
 
         /// Environment to pass to git (e.g. via `NetOptions`).
         pub fn env(&self) -> Vec<(String, OsString)> {
-            let display = std::env::var_os("DISPLAY").filter(|d| !d.is_empty()).unwrap_or_else(|| OsString::from(":0"));
+            let display = std::env::var_os("DISPLAY")
+                .filter(|d| !d.is_empty())
+                .unwrap_or_else(|| OsString::from(":0"));
             vec![
                 ("GIT_ASKPASS".into(), self.program.clone().into_os_string()),
                 ("SSH_ASKPASS".into(), self.program.clone().into_os_string()),
@@ -281,15 +316,29 @@ mod tests {
 
     #[test]
     fn classifies_prompts() {
-        assert_eq!(classify("Username for 'https://github.com': "), AskpassKind::Username);
-        assert_eq!(classify("Password for 'https://me@github.com': "), AskpassKind::Password);
-        assert_eq!(classify("me@host's password: "), AskpassKind::Password);
-        assert_eq!(classify("Enter passphrase for key '/Users/me/.ssh/id_ed25519': "), AskpassKind::Passphrase);
         assert_eq!(
-            classify("The authenticity of host 'x (1.2.3.4)' can't be established.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? "),
+            classify("Username for 'https://github.com': "),
+            AskpassKind::Username
+        );
+        assert_eq!(
+            classify("Password for 'https://me@github.com': "),
+            AskpassKind::Password
+        );
+        assert_eq!(classify("me@host's password: "), AskpassKind::Password);
+        assert_eq!(
+            classify("Enter passphrase for key '/Users/me/.ssh/id_ed25519': "),
+            AskpassKind::Passphrase
+        );
+        assert_eq!(
+            classify(
+                "The authenticity of host 'x (1.2.3.4)' can't be established.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? "
+            ),
             AskpassKind::HostKey
         );
-        assert_eq!(classify("Enter PIN for authenticator: "), AskpassKind::Other);
+        assert_eq!(
+            classify("Enter PIN for authenticator: "),
+            AskpassKind::Other
+        );
     }
 
     #[test]
@@ -310,10 +359,23 @@ mod tests {
         .unwrap();
         let sock = server.socket_path().to_path_buf();
         let dir = sock.parent().unwrap();
-        assert_eq!(std::fs::metadata(dir).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(
+            std::fs::metadata(dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
 
-        assert_eq!(client_request(&sock, "Username for 'https://x': ").unwrap().as_deref(), Some("mee"));
-        assert_eq!(client_request(&sock, "Password for 'https://mee@x': ").unwrap().as_deref(), Some("s3cr ét"));
+        assert_eq!(
+            client_request(&sock, "Username for 'https://x': ")
+                .unwrap()
+                .as_deref(),
+            Some("mee")
+        );
+        assert_eq!(
+            client_request(&sock, "Password for 'https://mee@x': ")
+                .unwrap()
+                .as_deref(),
+            Some("s3cr ét")
+        );
         assert_eq!(client_request(&sock, "Enter PIN: ").unwrap(), None);
         let seen = seen.lock().unwrap();
         assert_eq!(seen.len(), 3);
@@ -349,7 +411,10 @@ mod tests {
         let slow = std::thread::spawn(move || client_request(&s2, "slow").unwrap());
         std::thread::sleep(std::time::Duration::from_millis(50));
         let t = std::time::Instant::now();
-        assert_eq!(client_request(&sock, "fast").unwrap().as_deref(), Some("FAST"));
+        assert_eq!(
+            client_request(&sock, "fast").unwrap().as_deref(),
+            Some("FAST")
+        );
         assert!(t.elapsed() < std::time::Duration::from_millis(250));
         assert_eq!(slow.join().unwrap().as_deref(), Some("SLOW"));
     }
@@ -358,7 +423,9 @@ mod tests {
     /// which asks GIT_ASKPASS for a username and password without network.
     #[test]
     fn end_to_end_with_git_credential_fill() {
-        if Git::read(Path::new("/")).arg("--version").output().is_err() || !Path::new("/usr/bin/perl").exists() {
+        if Git::read(Path::new("/")).arg("--version").output().is_err()
+            || !Path::new("/usr/bin/perl").exists()
+        {
             return;
         }
         let tmp = tempfile::tempdir().unwrap();
@@ -408,7 +475,10 @@ print "$a\n"; exit 0;
         let out = g.run().unwrap();
         assert!(out.contains("username=alice"), "{out}");
         assert!(out.contains("password=hunter2"), "{out}");
-        assert_eq!(*prompts.lock().unwrap(), vec![AskpassKind::Username, AskpassKind::Password]);
+        assert_eq!(
+            *prompts.lock().unwrap(),
+            vec![AskpassKind::Username, AskpassKind::Password]
+        );
     }
 
     #[test]

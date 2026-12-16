@@ -88,10 +88,19 @@ pub enum DragAction {
     Rebase { source: String, onto: String },
     /// Move `branch` forward to `to`. When `checked_out` is true this is a
     /// `merge --ff-only`, otherwise [`crate::branch::fast_forward_branch`].
-    FastForward { branch: String, to: String, checked_out: bool },
+    FastForward {
+        branch: String,
+        to: String,
+        checked_out: bool,
+    },
     /// Push local branch `source` to `remote_branch` on `remote`.
     /// `force` is true when the push is not a fast-forward.
-    Push { source: String, remote: String, remote_branch: String, force: bool },
+    Push {
+        source: String,
+        remote: String,
+        remote_branch: String,
+        force: bool,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -100,7 +109,9 @@ pub enum DragAction {
 
 /// Makes sure git never opens an editor or asks for a merge message.
 pub(crate) fn no_editor(g: Git<'_>) -> Git<'_> {
-    g.env("GIT_EDITOR", "true").env("GIT_SEQUENCE_EDITOR", "true").env("GIT_MERGE_AUTOEDIT", "no")
+    g.env("GIT_EDITOR", "true")
+        .env("GIT_SEQUENCE_EDITOR", "true")
+        .env("GIT_MERGE_AUTOEDIT", "no")
 }
 
 /// Builds a `Error::Git` from a raw output.
@@ -137,20 +148,27 @@ pub(crate) fn finish(repo: &Repo, what: &str, out: &Output) -> Result<OpOutcome>
                     None => "Rebase paused".to_string(),
                 },
             },
-            Some(OpState::CherryPick { head: Some(_) }) | Some(OpState::Revert { head: Some(_) }) => {
-                OpOutcome::Stopped { reason: first_line_of(out) }
-            }
+            Some(OpState::CherryPick { head: Some(_) })
+            | Some(OpState::Revert { head: Some(_) }) => OpOutcome::Stopped {
+                reason: first_line_of(out),
+            },
             _ => OpOutcome::Completed,
         });
     }
     match state {
-        Some(_) => Ok(OpOutcome::Stopped { reason: first_line_of(out) }),
+        Some(_) => Ok(OpOutcome::Stopped {
+            reason: first_line_of(out),
+        }),
         None => Err(git_error(what, out)),
     }
 }
 
 fn first_line_of(out: &Output) -> String {
-    let text = if out.stderr.trim().is_empty() { out.stdout_str() } else { out.stderr.clone() };
+    let text = if out.stderr.trim().is_empty() {
+        out.stdout_str()
+    } else {
+        out.stderr.clone()
+    };
     let lines: Vec<&str> = text
         .lines()
         .map(|l| l.rsplit('\r').next().unwrap_or(l).trim())
@@ -165,7 +183,10 @@ fn first_line_of(out: &Output) -> String {
 
 /// `merge-base --is-ancestor a b`.
 pub(crate) fn is_ancestor(repo: &Repo, a: &str, b: &str) -> Result<bool> {
-    let out = repo.read().args(["merge-base", "--is-ancestor", a, b]).output()?;
+    let out = repo
+        .read()
+        .args(["merge-base", "--is-ancestor", a, b])
+        .output()?;
     match out.code {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
@@ -176,10 +197,22 @@ pub(crate) fn is_ancestor(repo: &Repo, a: &str, b: &str) -> Result<bool> {
 /// Resolves a ref name to its full name (`refs/heads/x`), or None for a non-ref.
 pub(crate) fn full_ref_name(repo: &Repo, name: &str) -> Result<Option<String>> {
     if name.starts_with("refs/") {
-        let out = repo.read().args(["show-ref", "--verify", "--quiet", name]).output()?;
+        let out = repo
+            .read()
+            .args(["show-ref", "--verify", "--quiet", name])
+            .output()?;
         return Ok(out.success().then(|| name.to_string()));
     }
-    let out = repo.read().args(["rev-parse", "--verify", "--quiet", "--symbolic-full-name", name]).output()?;
+    let out = repo
+        .read()
+        .args([
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--symbolic-full-name",
+            name,
+        ])
+        .output()?;
     let s = out.stdout_str().trim().to_string();
     Ok((out.success() && s.starts_with("refs/")).then_some(s))
 }
@@ -199,7 +232,10 @@ pub(crate) fn split_remote_branch(repo: &Repo, name: &str) -> Result<Option<(Str
 
 /// Branches (short names) checked out in any worktree of this repository.
 pub(crate) fn checked_out_branches(repo: &Repo) -> Result<Vec<String>> {
-    let out = repo.read().args(["worktree", "list", "--porcelain", "-z"]).output()?;
+    let out = repo
+        .read()
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .output()?;
     if !out.success() {
         return Ok(repo.head_branch()?.into_iter().collect());
     }
@@ -210,7 +246,10 @@ pub(crate) fn checked_out_branches(repo: &Repo) -> Result<Vec<String>> {
 }
 
 fn read_trim(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 fn read_oid(path: &Path) -> Option<Oid> {
@@ -255,18 +294,27 @@ pub fn operation_state(repo: &Repo) -> Result<Option<OpState>> {
     let merge_dir = gd.join("rebase-merge");
     let apply_dir = gd.join("rebase-apply");
     if merge_dir.is_dir() {
-        let num = |f: &str| read_trim(&merge_dir.join(f)).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let num = |f: &str| {
+            read_trim(&merge_dir.join(f))
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0)
+        };
         return Ok(Some(OpState::Rebase(RebaseState {
             interactive: merge_dir.join("interactive").exists(),
             step: num("msgnum"),
             total: num("end"),
             head_name: read_trim(&merge_dir.join("head-name")).and_then(short_head_name),
             onto: read_oid(&merge_dir.join("onto")),
-            stopped_at: read_oid(&merge_dir.join("stopped-sha")).or_else(|| read_oid(&gd.join("REBASE_HEAD"))),
+            stopped_at: read_oid(&merge_dir.join("stopped-sha"))
+                .or_else(|| read_oid(&gd.join("REBASE_HEAD"))),
         })));
     }
     if apply_dir.is_dir() && !apply_dir.join("applying").exists() {
-        let num = |f: &str| read_trim(&apply_dir.join(f)).and_then(|s| s.parse().ok()).unwrap_or(0);
+        let num = |f: &str| {
+            read_trim(&apply_dir.join(f))
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0)
+        };
         return Ok(Some(OpState::Rebase(RebaseState {
             interactive: false,
             step: num("next"),
@@ -277,17 +325,27 @@ pub fn operation_state(repo: &Repo) -> Result<Option<OpState>> {
         })));
     }
     if gd.join("MERGE_HEAD").exists() {
-        return Ok(Some(OpState::Merge { head: read_oid(&gd.join("MERGE_HEAD")) }));
+        return Ok(Some(OpState::Merge {
+            head: read_oid(&gd.join("MERGE_HEAD")),
+        }));
     }
     if gd.join("CHERRY_PICK_HEAD").exists() {
-        return Ok(Some(OpState::CherryPick { head: read_oid(&gd.join("CHERRY_PICK_HEAD")) }));
+        return Ok(Some(OpState::CherryPick {
+            head: read_oid(&gd.join("CHERRY_PICK_HEAD")),
+        }));
     }
     if gd.join("REVERT_HEAD").exists() {
-        return Ok(Some(OpState::Revert { head: read_oid(&gd.join("REVERT_HEAD")) }));
+        return Ok(Some(OpState::Revert {
+            head: read_oid(&gd.join("REVERT_HEAD")),
+        }));
     }
     // A multi-commit cherry-pick/revert between steps has only the sequencer dir.
     if let Some(todo) = read_trim(&gd.join("sequencer").join("todo")) {
-        let first = todo.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#')).unwrap_or("");
+        let first = todo
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty() && !l.starts_with('#'))
+            .unwrap_or("");
         if first.starts_with("revert") {
             return Ok(Some(OpState::Revert { head: None }));
         }
@@ -302,7 +360,9 @@ pub fn operation_state(repo: &Repo) -> Result<Option<OpState>> {
 }
 
 fn short_head_name(s: String) -> Option<String> {
-    s.strip_prefix("refs/heads/").map(str::to_string).or_else(|| (s != "detached HEAD").then_some(s))
+    s.strip_prefix("refs/heads/")
+        .map(str::to_string)
+        .or_else(|| (s != "detached HEAD").then_some(s))
 }
 
 fn require_state(repo: &Repo) -> Result<OpState> {
@@ -322,7 +382,11 @@ pub fn continue_op(repo: &Repo) -> Result<OpOutcome> {
         OpState::Rebase(_) => &["rebase", "--continue"],
         OpState::CherryPick { .. } => &["cherry-pick", "--continue"],
         OpState::Revert { .. } => &["revert", "--continue"],
-        OpState::Bisect => return Err(Error::Other("a bisect cannot be continued; mark commits good or bad".into())),
+        OpState::Bisect => {
+            return Err(Error::Other(
+                "a bisect cannot be continued; mark commits good or bad".into(),
+            ));
+        }
     };
     let out = no_editor(repo.git()).args(args).output()?;
     finish(repo, &args.join(" "), &out)
@@ -332,7 +396,11 @@ pub fn continue_op(repo: &Repo) -> Result<OpOutcome> {
 /// revert, or the current bisect candidate).
 pub fn skip_op(repo: &Repo) -> Result<OpOutcome> {
     let args: &[&str] = match require_state(repo)? {
-        OpState::Merge { .. } => return Err(Error::Other("a merge cannot be skipped; abort it instead".into())),
+        OpState::Merge { .. } => {
+            return Err(Error::Other(
+                "a merge cannot be skipped; abort it instead".into(),
+            ));
+        }
         OpState::Rebase(_) => &["rebase", "--skip"],
         OpState::CherryPick { .. } => &["cherry-pick", "--skip"],
         OpState::Revert { .. } => &["revert", "--skip"],
@@ -359,7 +427,10 @@ pub fn abort_op(repo: &Repo) -> Result<OpOutcome> {
 /// checkout. Refs may be short (`main`, `origin/main`) or full names.
 /// Returns an empty list when nothing sensible applies.
 pub fn drag_actions(repo: &Repo, source_ref: &str, target_ref: &str) -> Result<Vec<DragAction>> {
-    let (Some(src), Some(dst)) = (full_ref_name(repo, source_ref)?, full_ref_name(repo, target_ref)?) else {
+    let (Some(src), Some(dst)) = (
+        full_ref_name(repo, source_ref)?,
+        full_ref_name(repo, target_ref)?,
+    ) else {
         return Ok(Vec::new());
     };
     if src == dst {
@@ -392,20 +463,34 @@ pub fn drag_actions(repo: &Repo, source_ref: &str, target_ref: &str) -> Result<V
     {
         if dst_is_current {
             if !busy {
-                actions.push(DragAction::FastForward { branch: short(&dst), to: short(&src), checked_out: true });
+                actions.push(DragAction::FastForward {
+                    branch: short(&dst),
+                    to: short(&src),
+                    checked_out: true,
+                });
             }
         } else if !checked_out_branches(repo)?.iter().any(|b| b == dst_branch) {
-            actions.push(DragAction::FastForward { branch: short(&dst), to: short(&src), checked_out: false });
+            actions.push(DragAction::FastForward {
+                branch: short(&dst),
+                to: short(&src),
+                checked_out: false,
+            });
         }
     }
     if !busy {
         // Merge source into target (target checked out).
         if dst_is_current && !src_in_dst {
-            actions.push(DragAction::Merge { source: short(&src), target: short(&dst) });
+            actions.push(DragAction::Merge {
+                source: short(&src),
+                target: short(&dst),
+            });
         }
         // Rebase source (checked out) onto target.
         if src_is_current && !dst_in_src {
-            actions.push(DragAction::Rebase { source: short(&src), onto: short(&dst) });
+            actions.push(DragAction::Rebase {
+                source: short(&src),
+                onto: short(&dst),
+            });
         }
     }
     // Push local source to a remote-tracking target.
@@ -415,7 +500,12 @@ pub fn drag_actions(repo: &Repo, source_ref: &str, target_ref: &str) -> Result<V
         && !same
         && let Some((remote, branch)) = split_remote_branch(repo, &dst)?
     {
-        actions.push(DragAction::Push { source: short(&src), remote, remote_branch: branch, force: !dst_in_src });
+        actions.push(DragAction::Push {
+            source: short(&src),
+            remote,
+            remote_branch: branch,
+            force: !dst_in_src,
+        });
     }
     Ok(actions)
 }
@@ -450,7 +540,10 @@ mod tests {
         let t = diverged();
         let out = merge(&t.repo, "feature", &MergeOptions::default()).unwrap();
         assert_eq!(out, OpOutcome::Completed);
-        assert_eq!(t.git(&["rev-list", "--count", "--merges", "HEAD"]).trim(), "1");
+        assert_eq!(
+            t.git(&["rev-list", "--count", "--merges", "HEAD"]).trim(),
+            "1"
+        );
         assert!(t.path().join("g.txt").exists());
         assert_eq!(operation_state(&t.repo).unwrap(), None);
     }
@@ -462,10 +555,22 @@ mod tests {
         t.git(&["switch", "-q", "-c", "feature"]);
         t.commit("feature", &[("g.txt", "x\n")]);
         t.git(&["switch", "-q", "main"]);
-        let opts = MergeOptions { mode: MergeMode::NoFf, message: Some("Merge it nicely".into()) };
-        assert_eq!(merge(&t.repo, "feature", &opts).unwrap(), OpOutcome::Completed);
-        assert_eq!(t.git(&["log", "-1", "--format=%s"]).trim(), "Merge it nicely");
-        assert_eq!(t.git(&["rev-list", "--count", "--merges", "HEAD"]).trim(), "1");
+        let opts = MergeOptions {
+            mode: MergeMode::NoFf,
+            message: Some("Merge it nicely".into()),
+        };
+        assert_eq!(
+            merge(&t.repo, "feature", &opts).unwrap(),
+            OpOutcome::Completed
+        );
+        assert_eq!(
+            t.git(&["log", "-1", "--format=%s"]).trim(),
+            "Merge it nicely"
+        );
+        assert_eq!(
+            t.git(&["rev-list", "--count", "--merges", "HEAD"]).trim(),
+            "1"
+        );
     }
 
     #[test]
@@ -475,8 +580,14 @@ mod tests {
         t.git(&["switch", "-q", "-c", "feature"]);
         let tip = t.commit("feature", &[("g.txt", "x\n")]);
         t.git(&["switch", "-q", "main"]);
-        let opts = MergeOptions { mode: MergeMode::FfOnly, message: None };
-        assert_eq!(merge(&t.repo, "feature", &opts).unwrap(), OpOutcome::Completed);
+        let opts = MergeOptions {
+            mode: MergeMode::FfOnly,
+            message: None,
+        };
+        assert_eq!(
+            merge(&t.repo, "feature", &opts).unwrap(),
+            OpOutcome::Completed
+        );
         assert_eq!(t.git(&["rev-parse", "HEAD"]).trim(), tip);
 
         let d = diverged();
@@ -487,11 +598,20 @@ mod tests {
     fn merge_squash_stages_and_sets_message() {
         let t = diverged();
         let head = t.git(&["rev-parse", "HEAD"]);
-        let opts = MergeOptions { mode: MergeMode::Squash, message: Some("Squashed feature".into()) };
-        assert_eq!(merge(&t.repo, "feature", &opts).unwrap(), OpOutcome::Completed);
+        let opts = MergeOptions {
+            mode: MergeMode::Squash,
+            message: Some("Squashed feature".into()),
+        };
+        assert_eq!(
+            merge(&t.repo, "feature", &opts).unwrap(),
+            OpOutcome::Completed
+        );
         assert_eq!(t.git(&["rev-parse", "HEAD"]), head);
         assert_eq!(t.git(&["diff", "--cached", "--name-only"]).trim(), "g.txt");
-        assert_eq!(crate::commit::prefill_message(&t.repo).unwrap().as_deref(), Some("Squashed feature"));
+        assert_eq!(
+            crate::commit::prefill_message(&t.repo).unwrap().as_deref(),
+            Some("Squashed feature")
+        );
     }
 
     #[test]
@@ -499,9 +619,15 @@ mod tests {
         let t = conflicting();
         let out = merge(&t.repo, "feature", &MergeOptions::default()).unwrap();
         assert_eq!(out, OpOutcome::Conflicts(vec!["f.txt".into()]));
-        assert!(matches!(operation_state(&t.repo).unwrap(), Some(OpState::Merge { head: Some(_) })));
+        assert!(matches!(
+            operation_state(&t.repo).unwrap(),
+            Some(OpState::Merge { head: Some(_) })
+        ));
         // Continue refuses while conflicts remain.
-        assert_eq!(continue_op(&t.repo).unwrap(), OpOutcome::Conflicts(vec!["f.txt".into()]));
+        assert_eq!(
+            continue_op(&t.repo).unwrap(),
+            OpOutcome::Conflicts(vec!["f.txt".into()])
+        );
         assert!(skip_op(&t.repo).is_err());
         assert_eq!(abort_op(&t.repo).unwrap(), OpOutcome::Completed);
         assert_eq!(operation_state(&t.repo).unwrap(), None);
@@ -511,7 +637,10 @@ mod tests {
         crate::conflict::resolve_with(&t.repo, "f.txt", b"a\nBOTH\nc\n").unwrap();
         assert_eq!(continue_op(&t.repo).unwrap(), OpOutcome::Completed);
         assert_eq!(operation_state(&t.repo).unwrap(), None);
-        assert_eq!(t.git(&["rev-list", "--count", "--merges", "HEAD"]).trim(), "1");
+        assert_eq!(
+            t.git(&["rev-list", "--count", "--merges", "HEAD"]).trim(),
+            "1"
+        );
         assert_eq!(t.git(&["show", "HEAD:f.txt"]), "a\nBOTH\nc\n");
     }
 
@@ -528,7 +657,9 @@ mod tests {
         c.commit("feature 2", &[("y.txt", "y\n")]);
         let out = rebase(&c.repo, "main").unwrap();
         assert_eq!(out, OpOutcome::Conflicts(vec!["f.txt".into()]));
-        let Some(OpState::Rebase(st)) = operation_state(&c.repo).unwrap() else { panic!("not rebasing") };
+        let Some(OpState::Rebase(st)) = operation_state(&c.repo).unwrap() else {
+            panic!("not rebasing")
+        };
         assert_eq!(st.step, 1);
         assert_eq!(st.total, 2);
         assert_eq!(st.head_name.as_deref(), Some("feature"));
@@ -547,7 +678,10 @@ mod tests {
     fn rebase_skip() {
         let c = conflicting();
         c.git(&["switch", "-q", "feature"]);
-        assert!(matches!(rebase(&c.repo, "main").unwrap(), OpOutcome::Conflicts(_)));
+        assert!(matches!(
+            rebase(&c.repo, "main").unwrap(),
+            OpOutcome::Conflicts(_)
+        ));
         assert_eq!(skip_op(&c.repo).unwrap(), OpOutcome::Completed);
         assert_eq!(c.git(&["rev-parse", "HEAD"]), c.git(&["rev-parse", "main"]));
     }
@@ -558,7 +692,12 @@ mod tests {
         let feat = t.git(&["rev-parse", "feature"]).trim().to_string();
         let out = crate::branch::cherry_pick(&t.repo, &[Oid(feat.clone())]).unwrap();
         assert!(matches!(out, OpOutcome::Conflicts(_)));
-        assert_eq!(operation_state(&t.repo).unwrap(), Some(OpState::CherryPick { head: Some(Oid(feat)) }));
+        assert_eq!(
+            operation_state(&t.repo).unwrap(),
+            Some(OpState::CherryPick {
+                head: Some(Oid(feat))
+            })
+        );
         abort_op(&t.repo).unwrap();
         assert_eq!(operation_state(&t.repo).unwrap(), None);
         assert_eq!(t.read("f.txt"), "a\nMAIN\nc\n");
@@ -596,7 +735,10 @@ mod tests {
         assert!(r.is_linked_worktree());
         let out = rebase(&r, "main").unwrap();
         assert!(matches!(out, OpOutcome::Conflicts(_)));
-        assert!(matches!(operation_state(&r).unwrap(), Some(OpState::Rebase(_))));
+        assert!(matches!(
+            operation_state(&r).unwrap(),
+            Some(OpState::Rebase(_))
+        ));
         // The main worktree is unaffected.
         assert_eq!(operation_state(&t.repo).unwrap(), None);
         abort_op(&r).unwrap();
@@ -608,10 +750,22 @@ mod tests {
         let t = diverged();
         // On main: drop feature onto main → merge into main.
         let a = drag_actions(&t.repo, "feature", "main").unwrap();
-        assert_eq!(a, vec![DragAction::Merge { source: "feature".into(), target: "main".into() }]);
+        assert_eq!(
+            a,
+            vec![DragAction::Merge {
+                source: "feature".into(),
+                target: "main".into()
+            }]
+        );
         // Drop main onto feature while on main → rebase main onto feature.
         let a = drag_actions(&t.repo, "main", "feature").unwrap();
-        assert_eq!(a, vec![DragAction::Rebase { source: "main".into(), onto: "feature".into() }]);
+        assert_eq!(
+            a,
+            vec![DragAction::Rebase {
+                source: "main".into(),
+                onto: "feature".into()
+            }]
+        );
         // Same ref → nothing; unknown ref → nothing.
         assert!(drag_actions(&t.repo, "main", "main").unwrap().is_empty());
         assert!(drag_actions(&t.repo, "nope", "main").unwrap().is_empty());
@@ -619,7 +773,14 @@ mod tests {
         // Fast-forward a branch that is not checked out.
         t.git(&["branch", "old", "main~1"]);
         let a = drag_actions(&t.repo, "refs/heads/main", "old").unwrap();
-        assert_eq!(a, vec![DragAction::FastForward { branch: "old".into(), to: "main".into(), checked_out: false }]);
+        assert_eq!(
+            a,
+            vec![DragAction::FastForward {
+                branch: "old".into(),
+                to: "main".into(),
+                checked_out: false
+            }]
+        );
 
         // Fast-forward the checked-out branch (plus merge, which would ff).
         t.git(&["switch", "-q", "old"]);
@@ -627,8 +788,15 @@ mod tests {
         assert_eq!(
             a,
             vec![
-                DragAction::FastForward { branch: "old".into(), to: "main".into(), checked_out: true },
-                DragAction::Merge { source: "main".into(), target: "old".into() },
+                DragAction::FastForward {
+                    branch: "old".into(),
+                    to: "main".into(),
+                    checked_out: true
+                },
+                DragAction::Merge {
+                    source: "main".into(),
+                    target: "old".into()
+                },
             ]
         );
         t.git(&["switch", "-q", "main"]);
@@ -640,7 +808,12 @@ mod tests {
         let a = drag_actions(&t.repo, "main", "origin/main").unwrap();
         assert_eq!(
             a,
-            vec![DragAction::Push { source: "main".into(), remote: "origin".into(), remote_branch: "main".into(), force: false }]
+            vec![DragAction::Push {
+                source: "main".into(),
+                remote: "origin".into(),
+                remote_branch: "main".into(),
+                force: false
+            }]
         );
         let a = drag_actions(&t.repo, "feature", "origin/main").unwrap();
         assert!(a.contains(&DragAction::Push {
@@ -651,7 +824,13 @@ mod tests {
         }));
         // Remote branch onto current: merge it.
         let a = drag_actions(&t.repo, "origin/feature", "main").unwrap();
-        assert_eq!(a, vec![DragAction::Merge { source: "origin/feature".into(), target: "main".into() }]);
+        assert_eq!(
+            a,
+            vec![DragAction::Merge {
+                source: "origin/feature".into(),
+                target: "main".into()
+            }]
+        );
     }
 
     #[test]
@@ -675,7 +854,10 @@ mod tests {
             split_remote_branch(&t.repo, "up/stream/feat/x").unwrap(),
             Some(("up/stream".into(), "feat/x".into()))
         );
-        assert_eq!(split_remote_branch(&t.repo, "refs/remotes/up/a").unwrap(), Some(("up".into(), "a".into())));
+        assert_eq!(
+            split_remote_branch(&t.repo, "refs/remotes/up/a").unwrap(),
+            Some(("up".into(), "a".into()))
+        );
         assert_eq!(split_remote_branch(&t.repo, "nope/a").unwrap(), None);
     }
 }

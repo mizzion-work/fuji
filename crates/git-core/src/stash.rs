@@ -39,7 +39,12 @@ fn stash_ref(index: usize) -> String {
     format!("stash@{{{index}}}")
 }
 
-fn parse_subject(subject: &str) -> (String, Option<String>) {
+/// Splits a stash reflog subject into (display message, branch).
+///
+/// `On <branch>: <msg>` (a custom message) gives `<msg>`; `WIP on <branch>:
+/// <sha> <subject>` keeps the whole subject. The branch is `None` for a
+/// detached HEAD (`(no branch)`) or an unrecognised subject.
+pub fn parse_subject(subject: &str) -> (String, Option<String>) {
     let branch_of = |b: &str| (b != "(no branch)").then(|| b.to_string());
     if let Some(rest) = subject.strip_prefix("On ")
         && let Some((b, msg)) = rest.split_once(": ")
@@ -54,16 +59,38 @@ fn parse_subject(subject: &str) -> (String, Option<String>) {
     (subject.to_string(), None)
 }
 
+/// The display message of a raw stash subject (see [`parse_subject`]), e.g.
+/// the `%gs` / `%s` of a stash commit.
+pub fn stash_message(raw: &str) -> String {
+    parse_subject(raw.trim_end_matches(['\n', '\r'])).0
+}
+
 /// Lists stashes, newest first.
 pub fn list(repo: &Repo) -> Result<Vec<StashEntry>> {
-    if !repo.read().args(["rev-parse", "--verify", "--quiet", "refs/stash"]).output()?.success() {
+    if !repo
+        .read()
+        .args(["rev-parse", "--verify", "--quiet", "refs/stash"])
+        .output()?
+        .success()
+    {
         return Ok(Vec::new());
     }
-    let raw = repo.read().args(["log", "-g", "-z", "--format=%H%x1f%ct%x1f%gs", "refs/stash", "--"]).run()?;
+    let raw = repo
+        .read()
+        .args([
+            "log",
+            "-g",
+            "-z",
+            "--format=%H%x1f%ct%x1f%gs",
+            "refs/stash",
+            "--",
+        ])
+        .run()?;
     let mut out = Vec::new();
     for (index, rec) in crate::cli::split_nul(&raw).enumerate() {
         let mut parts = rec.splitn(3, '\x1f');
-        let (Some(oid), Some(time), Some(subject)) = (parts.next(), parts.next(), parts.next()) else {
+        let (Some(oid), Some(time), Some(subject)) = (parts.next(), parts.next(), parts.next())
+        else {
             return Err(Error::Parse(format!("stash list record: {rec:?}")));
         };
         let (message, branch) = parse_subject(subject.trim_end_matches('\n'));
@@ -72,14 +99,20 @@ pub fn list(repo: &Repo) -> Result<Vec<StashEntry>> {
             oid: Oid::from(oid),
             message,
             branch,
-            time: time.trim().parse().map_err(|_| Error::Parse(format!("stash time: {time}")))?,
+            time: time
+                .trim()
+                .parse()
+                .map_err(|_| Error::Parse(format!("stash time: {time}")))?,
         });
     }
     Ok(out)
 }
 
 fn top_oid(repo: &Repo) -> Result<Option<Oid>> {
-    let out = repo.read().args(["rev-parse", "--verify", "--quiet", "refs/stash"]).output()?;
+    let out = repo
+        .read()
+        .args(["rev-parse", "--verify", "--quiet", "refs/stash"])
+        .output()?;
     Ok(out.success().then(|| Oid::from(out.stdout_str().as_str())))
 }
 
@@ -105,7 +138,11 @@ pub fn save(
         g = g.arg("--keep-index");
     }
     if !paths.is_empty() {
-        g = g.arg("--").args(paths.iter().map(|p| format!(":(literal){p}")));
+        // On stdin so any number of paths fits.
+        let specs: Vec<String> = paths.iter().map(|p| format!(":(literal){p}")).collect();
+        g = g
+            .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
+            .stdin(crate::cli::nul_join(&specs));
     }
     run_checked(g, "stash push")?;
     let after = top_oid(repo)?;
@@ -113,7 +150,9 @@ pub fn save(
 }
 
 fn apply_like(repo: &Repo, cmd: &str, index: usize) -> Result<OpOutcome> {
-    let out = no_editor(repo.git()).args(["stash", cmd, &stash_ref(index)]).output()?;
+    let out = no_editor(repo.git())
+        .args(["stash", cmd, &stash_ref(index)])
+        .output()?;
     if out.success() {
         return Ok(OpOutcome::Completed);
     }
@@ -137,7 +176,11 @@ pub fn pop(repo: &Repo, index: usize) -> Result<OpOutcome> {
 
 /// Deletes stash `index`.
 pub fn drop(repo: &Repo, index: usize) -> Result<()> {
-    run_checked(repo.git().args(["stash", "drop", "--quiet", &stash_ref(index)]), "stash drop")?;
+    run_checked(
+        repo.git()
+            .args(["stash", "drop", "--quiet", &stash_ref(index)]),
+        "stash drop",
+    )?;
     Ok(())
 }
 
@@ -145,7 +188,10 @@ pub fn drop(repo: &Repo, index: usize) -> Result<()> {
 /// stash `index` there and drops it on success.
 pub fn stash_branch(repo: &Repo, index: usize, name: &str) -> Result<OpOutcome> {
     crate::branch::validate_branch_name(repo, name)?;
-    let out = repo.git().args(["stash", "branch", name, &stash_ref(index)]).output()?;
+    let out = repo
+        .git()
+        .args(["stash", "branch", name, &stash_ref(index)])
+        .output()?;
     if out.success() {
         return Ok(OpOutcome::Completed);
     }
@@ -162,7 +208,14 @@ pub fn changed_files(repo: &Repo, index: usize) -> Result<Vec<StashFile>> {
     let r = stash_ref(index);
     let raw = repo
         .read()
-        .args(["diff", "--no-ext-diff", "--no-textconv", "--name-status", "-z", "-M"])
+        .args([
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--name-status",
+            "-z",
+            "-M",
+        ])
         .arg(format!("{r}^1"))
         .arg(&r)
         .arg("--")
@@ -170,19 +223,39 @@ pub fn changed_files(repo: &Repo, index: usize) -> Result<Vec<StashFile>> {
     let mut files = Vec::new();
     let mut fields = crate::cli::split_nul(&raw);
     while let Some(status) = fields.next() {
-        let letter = status.chars().next().ok_or_else(|| Error::Parse("empty status".into()))?;
-        let first = fields.next().ok_or_else(|| Error::Parse(format!("missing path after {status}")))?;
+        let letter = status
+            .chars()
+            .next()
+            .ok_or_else(|| Error::Parse("empty status".into()))?;
+        let first = fields
+            .next()
+            .ok_or_else(|| Error::Parse(format!("missing path after {status}")))?;
         let (path, old_path) = if matches!(letter, 'R' | 'C') {
-            let second = fields.next().ok_or_else(|| Error::Parse(format!("missing new path after {status}")))?;
+            let second = fields
+                .next()
+                .ok_or_else(|| Error::Parse(format!("missing new path after {status}")))?;
             (second.to_string(), Some(first.to_string()))
         } else {
             (first.to_string(), None)
         };
-        files.push(StashFile { path, old_path, status: letter, untracked: false });
+        files.push(StashFile {
+            path,
+            old_path,
+            status: letter,
+            untracked: false,
+        });
     }
     let third = format!("{r}^3");
-    if repo.read().args(["rev-parse", "--verify", "--quiet", &third]).output()?.success() {
-        let raw = repo.read().args(["ls-tree", "-r", "-z", "--name-only", &third]).run()?;
+    if repo
+        .read()
+        .args(["rev-parse", "--verify", "--quiet", &third])
+        .output()?
+        .success()
+    {
+        let raw = repo
+            .read()
+            .args(["ls-tree", "-r", "-z", "--name-only", &third])
+            .run()?;
         files.extend(crate::cli::split_nul(&raw).map(|p| StashFile {
             path: p.to_string(),
             old_path: None,
@@ -218,7 +291,9 @@ mod tests {
         t.write("a.txt", "A1\n");
         let s0 = save(&t.repo, None, false, false, &[]).unwrap().unwrap();
         t.write("b.txt", "B2\n");
-        let s1 = save(&t.repo, Some("my message"), false, false, &[]).unwrap().unwrap();
+        let s1 = save(&t.repo, Some("my message"), false, false, &[])
+            .unwrap()
+            .unwrap();
         assert_eq!(t.read("a.txt"), "a\n");
 
         let l = list(&t.repo).unwrap();
@@ -228,7 +303,11 @@ mod tests {
         assert_eq!(l[0].message, "my message");
         assert_eq!(l[0].branch.as_deref(), Some("main"));
         assert_eq!(l[1].oid, s0);
-        assert!(l[1].message.starts_with("WIP on main: "), "{}", l[1].message);
+        assert!(
+            l[1].message.starts_with("WIP on main: "),
+            "{}",
+            l[1].message
+        );
         assert_eq!(l[1].branch.as_deref(), Some("main"));
         assert!(l[1].time > 1_600_000_000);
 
@@ -252,7 +331,9 @@ mod tests {
         t.write("a.txt", "staged\n");
         t.git(&["add", "a.txt"]);
         t.write("new file ü.txt", "new\n");
-        save(&t.repo, Some("with untracked"), true, true, &[]).unwrap().unwrap();
+        save(&t.repo, Some("with untracked"), true, true, &[])
+            .unwrap()
+            .unwrap();
         // keep_index: staged change stays; untracked file was stashed.
         assert_eq!(t.read("a.txt"), "staged\n");
         assert!(!t.path().join("new file ü.txt").exists());
@@ -260,8 +341,18 @@ mod tests {
         assert_eq!(
             files,
             vec![
-                StashFile { path: "a.txt".into(), old_path: None, status: 'M', untracked: false },
-                StashFile { path: "new file ü.txt".into(), old_path: None, status: 'A', untracked: true },
+                StashFile {
+                    path: "a.txt".into(),
+                    old_path: None,
+                    status: 'M',
+                    untracked: false
+                },
+                StashFile {
+                    path: "new file ü.txt".into(),
+                    old_path: None,
+                    status: 'A',
+                    untracked: true
+                },
             ]
         );
         t.git(&["reset", "-q", "--hard"]);
@@ -269,18 +360,25 @@ mod tests {
         // Path-limited stash.
         t.write("a.txt", "A\n");
         t.write("b.txt", "B\n");
-        save(&t.repo, None, false, false, &["b.txt"]).unwrap().unwrap();
+        save(&t.repo, None, false, false, &["b.txt"])
+            .unwrap()
+            .unwrap();
         assert_eq!(t.read("a.txt"), "A\n");
         assert_eq!(t.read("b.txt"), "b\n");
         let files = changed_files(&t.repo, 0).unwrap();
-        assert_eq!(files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["b.txt"]);
+        assert_eq!(
+            files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
+            ["b.txt"]
+        );
         t.git(&["reset", "-q", "--hard"]);
 
         // Paths are literal, not globs.
         t.commit("globby", &[("x*.txt", "1\n"), ("xy.txt", "1\n")]);
         t.write("x*.txt", "2\n");
         t.write("xy.txt", "2\n");
-        save(&t.repo, None, false, false, &["x*.txt"]).unwrap().unwrap();
+        save(&t.repo, None, false, false, &["x*.txt"])
+            .unwrap()
+            .unwrap();
         assert_eq!(t.read("xy.txt"), "2\n");
         assert_eq!(t.read("x*.txt"), "1\n");
     }
@@ -291,7 +389,15 @@ mod tests {
         t.git(&["mv", "a.txt", "moved.txt"]);
         save(&t.repo, None, false, false, &[]).unwrap().unwrap();
         let files = changed_files(&t.repo, 0).unwrap();
-        assert_eq!(files, vec![StashFile { path: "moved.txt".into(), old_path: Some("a.txt".into()), status: 'R', untracked: false }]);
+        assert_eq!(
+            files,
+            vec![StashFile {
+                path: "moved.txt".into(),
+                old_path: Some("a.txt".into()),
+                status: 'R',
+                untracked: false
+            }]
+        );
     }
 
     #[test]
@@ -312,14 +418,19 @@ mod tests {
         save(&t.repo, None, false, false, &[]).unwrap().unwrap();
         t.commit("more", &[("a.txt", "other\n")]);
         assert!(stash_branch(&t.repo, 0, "bad name").is_err());
-        assert_eq!(stash_branch(&t.repo, 0, "from-stash").unwrap(), OpOutcome::Completed);
+        assert_eq!(
+            stash_branch(&t.repo, 0, "from-stash").unwrap(),
+            OpOutcome::Completed
+        );
         assert_eq!(t.repo.head_branch().unwrap().as_deref(), Some("from-stash"));
         assert_eq!(t.read("a.txt"), "wip\n");
         assert!(list(&t.repo).unwrap().is_empty());
 
         t.git(&["switch", "-q", "--detach"]);
         t.write("b.txt", "detached\n");
-        save(&t.repo, Some("on detached"), false, false, &[]).unwrap().unwrap();
+        save(&t.repo, Some("on detached"), false, false, &[])
+            .unwrap()
+            .unwrap();
         let l = list(&t.repo).unwrap();
         assert_eq!(l[0].branch, None);
         assert_eq!(l[0].message, "on detached");
@@ -327,9 +438,57 @@ mod tests {
 
     #[test]
     fn subject_parsing() {
-        assert_eq!(parse_subject("On main: hello: world"), ("hello: world".into(), Some("main".into())));
-        assert_eq!(parse_subject("WIP on feat/x: abc123 msg"), ("WIP on feat/x: abc123 msg".into(), Some("feat/x".into())));
+        assert_eq!(
+            parse_subject("On main: hello: world"),
+            ("hello: world".into(), Some("main".into()))
+        );
+        assert_eq!(
+            parse_subject("WIP on feat/x: abc123 msg"),
+            ("WIP on feat/x: abc123 msg".into(), Some("feat/x".into()))
+        );
         assert_eq!(parse_subject("On (no branch): x"), ("x".into(), None));
         assert_eq!(parse_subject("weird"), ("weird".into(), None));
+    }
+
+    #[test]
+    fn stash_message_helper() {
+        assert_eq!(stash_message("On main: fix: it\n"), "fix: it");
+        assert_eq!(
+            stash_message("WIP on main: abc123 subj"),
+            "WIP on main: abc123 subj"
+        );
+        assert_eq!(stash_message("whatever"), "whatever");
+        let t = repo();
+        t.write("a.txt", "changed\n");
+        save(&t.repo, Some("my message"), false, false, &[]).unwrap();
+        let subject = t.git(&["log", "-1", "--format=%s", "refs/stash"]);
+        assert_eq!(stash_message(&subject), "my message");
+        assert_eq!(list(&t.repo).unwrap()[0].message, stash_message(&subject));
+    }
+
+    #[test]
+    fn save_many_paths_via_stdin() {
+        let t = repo();
+        let mut files = Vec::new();
+        for i in 0..600 {
+            files.push(format!(
+                "{}/file number {i:04}.txt",
+                "long directory name ".repeat(9)
+            ));
+        }
+        // More path bytes than fit on one command line.
+        let refs: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), "1\n")).collect();
+        t.commit("many", &refs);
+        for f in &files {
+            t.write(f, "2\n");
+        }
+        t.write("a.txt", "dirty\n");
+        let paths: Vec<&str> = files.iter().map(String::as_str).collect();
+        assert!(paths.iter().map(|p| p.len()).sum::<usize>() > crate::cli::MAX_PATH_ARG_BYTES);
+        assert!(save(&t.repo, None, false, false, &paths).unwrap().is_some());
+        assert_eq!(t.read(&files[0]), "1\n");
+        // Not in the list: left alone.
+        assert_eq!(t.read("a.txt"), "dirty\n");
+        assert_eq!(changed_files(&t.repo, 0).unwrap().len(), files.len());
     }
 }

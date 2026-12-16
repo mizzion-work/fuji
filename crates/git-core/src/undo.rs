@@ -119,16 +119,23 @@ pub struct Pending {
 
 fn journal_path(repo: &Repo) -> PathBuf {
     let id = if repo.is_linked_worktree() {
-        repo.git_dir.file_name().map(|n| format!("wt-{}", n.to_string_lossy())).unwrap_or_else(|| "wt".into())
+        repo.git_dir
+            .file_name()
+            .map(|n| format!("wt-{}", n.to_string_lossy()))
+            .unwrap_or_else(|| "wt".into())
     } else {
         "main".into()
     };
-    repo.common_dir.join("fuji").join(format!("journal-{id}.json"))
+    repo.common_dir
+        .join("fuji")
+        .join(format!("journal-{id}.json"))
 }
 
 fn load(path: &Path) -> JournalFile {
     // A missing or unreadable journal just means no history.
-    let Ok(bytes) = std::fs::read(path) else { return JournalFile::default() };
+    let Ok(bytes) = std::fs::read(path) else {
+        return JournalFile::default();
+    };
     let mut f: JournalFile = serde_json::from_slice(&bytes).unwrap_or_default();
     f.cursor = f.cursor.min(f.entries.len());
     f
@@ -138,7 +145,8 @@ fn save(path: &Path, file: &JournalFile) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let data = serde_json::to_vec_pretty(file).map_err(|e| Error::Other(format!("journal: {e}")))?;
+    let data =
+        serde_json::to_vec_pretty(file).map_err(|e| Error::Other(format!("journal: {e}")))?;
     let tmp = path.with_extension(format!("json.tmp{}", std::process::id()));
     std::fs::write(&tmp, data)?;
     std::fs::rename(&tmp, path)?;
@@ -146,7 +154,10 @@ fn save(path: &Path, file: &JournalFile) -> Result<()> {
 }
 
 fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 impl Journal {
@@ -174,7 +185,11 @@ impl Journal {
 
     /// Snapshots the repo before an action called `label`.
     pub fn begin(&self, repo: &Repo, label: &str) -> Result<Pending> {
-        Ok(Pending { journal_path: self.path.clone(), label: label.to_string(), before: RefSnapshot::capture(repo)? })
+        Ok(Pending {
+            journal_path: self.path.clone(),
+            label: label.to_string(),
+            before: RefSnapshot::capture(repo)?,
+        })
     }
 
     /// Whether there is an action to undo.
@@ -189,12 +204,18 @@ impl Journal {
 
     /// Label of the action [`Journal::undo`] would revert.
     pub fn undo_label(&self) -> Option<&str> {
-        self.file.cursor.checked_sub(1).map(|i| self.file.entries[i].label.as_str())
+        self.file
+            .cursor
+            .checked_sub(1)
+            .map(|i| self.file.entries[i].label.as_str())
     }
 
     /// Label of the action [`Journal::redo`] would re-apply.
     pub fn redo_label(&self) -> Option<&str> {
-        self.file.entries.get(self.file.cursor).map(|e| e.label.as_str())
+        self.file
+            .entries
+            .get(self.file.cursor)
+            .map(|e| e.label.as_str())
     }
 
     /// Reverts the latest action; returns its label.
@@ -204,7 +225,12 @@ impl Journal {
             return Err(Error::Other("nothing to undo".into()));
         };
         let entry = self.file.entries[i].clone();
-        restore(repo, &entry.after, &entry.before, &format!("undo {}", entry.label))?;
+        restore(
+            repo,
+            &entry.after,
+            &entry.before,
+            &format!("undo {}", entry.label),
+        )?;
         self.file.cursor = i;
         save(&self.path, &self.file)?;
         Ok(entry.label)
@@ -217,7 +243,12 @@ impl Journal {
         let Some(entry) = self.file.entries.get(i).cloned() else {
             return Err(Error::Other("nothing to redo".into()));
         };
-        restore(repo, &entry.before, &entry.after, &format!("redo {}", entry.label))?;
+        restore(
+            repo,
+            &entry.before,
+            &entry.after,
+            &format!("redo {}", entry.label),
+        )?;
         self.file.cursor = i + 1;
         save(&self.path, &self.file)?;
         Ok(entry.label)
@@ -243,7 +274,12 @@ impl Pending {
         }
         let mut file = load(&self.journal_path);
         file.entries.truncate(file.cursor);
-        file.entries.push(JournalEntry { label: self.label, time: now(), before: self.before, after });
+        file.entries.push(JournalEntry {
+            label: self.label,
+            time: now(),
+            before: self.before,
+            after,
+        });
         if file.entries.len() > MAX_ENTRIES {
             let extra = file.entries.len() - MAX_ENTRIES;
             file.entries.drain(..extra);
@@ -258,11 +294,17 @@ impl Pending {
 // ---------------------------------------------------------------- reading
 
 fn read_head(repo: &Repo) -> Result<HeadState> {
-    let out = repo.read().args(["symbolic-ref", "--quiet", "HEAD"]).output()?;
+    let out = repo
+        .read()
+        .args(["symbolic-ref", "--quiet", "HEAD"])
+        .output()?;
     if out.success() {
         return Ok(HeadState::Branch(out.stdout_str().trim().to_string()));
     }
-    let out = repo.read().args(["rev-parse", "--verify", "--quiet", "HEAD"]).output()?;
+    let out = repo
+        .read()
+        .args(["rev-parse", "--verify", "--quiet", "HEAD"])
+        .output()?;
     if out.success() {
         return Ok(HeadState::Detached(out.stdout_str().trim().to_string()));
     }
@@ -272,7 +314,13 @@ fn read_head(repo: &Repo) -> Result<HeadState> {
 fn read_refs(repo: &Repo) -> Result<BTreeMap<String, String>> {
     let out = repo
         .read()
-        .args(["for-each-ref", "--format=%(objectname)%00%(refname)%00%(symref)", "refs/heads", "refs/tags", "refs/remotes"])
+        .args([
+            "for-each-ref",
+            "--format=%(objectname)%00%(refname)%00%(symref)",
+            "refs/heads",
+            "refs/tags",
+            "refs/remotes",
+        ])
         .run()?;
     let mut refs = BTreeMap::new();
     for line in out.lines() {
@@ -289,13 +337,19 @@ fn read_refs(repo: &Repo) -> Result<BTreeMap<String, String>> {
 }
 
 fn read_stash(repo: &Repo) -> Result<Vec<StashEntry>> {
-    let out = repo.read().args(["stash", "list", "--format=%H%x00%gs"]).run()?;
+    let out = repo
+        .read()
+        .args(["stash", "list", "--format=%H%x00%gs"])
+        .run()?;
     let mut list: Vec<StashEntry> = out
         .lines()
         .filter(|l| !l.is_empty())
         .map(|l| {
             let (oid, msg) = l.split_once('\0').unwrap_or((l, ""));
-            StashEntry { oid: oid.to_string(), message: msg.to_string() }
+            StashEntry {
+                oid: oid.to_string(),
+                message: msg.to_string(),
+            }
         })
         .collect();
     list.reverse();
@@ -308,7 +362,10 @@ fn index_tree(repo: &Repo) -> Option<String> {
 }
 
 fn status_hash(repo: &Repo) -> Result<u64> {
-    let out = repo.read().args(["status", "--porcelain=v2", "-z", "--untracked-files=normal"]).run_bytes()?;
+    let out = repo
+        .read()
+        .args(["status", "--porcelain=v2", "-z", "--untracked-files=normal"])
+        .run_bytes()?;
     // FNV-1a: stable across builds, unlike std's hasher.
     let mut h: u64 = 0xcbf29ce484222325;
     for b in out {
@@ -319,7 +376,12 @@ fn status_hash(repo: &Repo) -> Result<u64> {
 }
 
 fn tree_of(repo: &Repo, rev: &str) -> Option<String> {
-    let out = repo.read().args(["rev-parse", "--verify", "--quiet"]).arg(format!("{rev}^{{tree}}")).output().ok()?;
+    let out = repo
+        .read()
+        .args(["rev-parse", "--verify", "--quiet"])
+        .arg(format!("{rev}^{{tree}}"))
+        .output()
+        .ok()?;
     out.success().then(|| out.stdout_str().trim().to_string())
 }
 
@@ -330,7 +392,11 @@ fn worktree_tree(repo: &Repo) -> Option<String> {
         return None;
     }
     let oid = out.stdout_str().trim().to_string();
-    if oid.is_empty() { tree_of(repo, "HEAD") } else { tree_of(repo, &oid) }
+    if oid.is_empty() {
+        tree_of(repo, "HEAD")
+    } else {
+        tree_of(repo, &oid)
+    }
 }
 
 fn operation_in_progress(repo: &Repo) -> Option<&'static str> {
@@ -348,7 +414,10 @@ fn operation_in_progress(repo: &Repo) -> Option<&'static str> {
 
 /// Branches (full ref names) checked out in worktrees other than `repo`.
 fn branches_elsewhere(repo: &Repo) -> Result<BTreeSet<String>> {
-    let here = repo.workdir.canonicalize().unwrap_or_else(|_| repo.workdir.clone());
+    let here = repo
+        .workdir
+        .canonicalize()
+        .unwrap_or_else(|_| repo.workdir.clone());
     let mut set = BTreeSet::new();
     for wt in crate::worktree::list_worktrees_quick(&repo.workdir)? {
         let p = wt.path.canonicalize().unwrap_or_else(|_| wt.path.clone());
@@ -382,17 +451,26 @@ fn update_refs(repo: &Repo, changes: &[&RefChange], msg: &str) -> Result<()> {
     for c in changes {
         match (&c.old, &c.new) {
             (None, Some(new)) => script.push_str(&format!("create {} {}\n", c.name, new)),
-            (Some(old), Some(new)) => script.push_str(&format!("update {} {} {}\n", c.name, new, old)),
+            (Some(old), Some(new)) => {
+                script.push_str(&format!("update {} {} {}\n", c.name, new, old))
+            }
             (Some(old), None) => script.push_str(&format!("delete {} {}\n", c.name, old)),
             (None, None) => {}
         }
     }
-    repo.git().args(["update-ref", "-m", msg, "--stdin"]).stdin(script).run()?;
+    repo.git()
+        .args(["update-ref", "-m", msg, "--stdin"])
+        .stdin(script)
+        .run()?;
     Ok(())
 }
 
 fn inverse(c: &RefChange) -> RefChange {
-    RefChange { name: c.name.clone(), old: c.new.clone(), new: c.old.clone() }
+    RefChange {
+        name: c.name.clone(),
+        old: c.new.clone(),
+        new: c.old.clone(),
+    }
 }
 
 /// What to do with the stash stack.
@@ -403,14 +481,26 @@ enum StashPlan {
     /// Put the entry back and clean the worktree (undo of a stash pop).
     Restash(StashEntry),
     /// Drop `drop` entries from the top, then store `store` bottom->top.
-    Rebuild { drop: usize, store: Vec<StashEntry> },
+    Rebuild {
+        drop: usize,
+        store: Vec<StashEntry>,
+    },
 }
 
-fn plan_stash(repo: &Repo, current: &[StashEntry], target: &[StashEntry], worktree_changed: bool) -> Result<StashPlan> {
+fn plan_stash(
+    repo: &Repo,
+    current: &[StashEntry],
+    target: &[StashEntry],
+    worktree_changed: bool,
+) -> Result<StashPlan> {
     if current == target {
         return Ok(StashPlan::None);
     }
-    let p = current.iter().zip(target).take_while(|(a, b)| a == b).count();
+    let p = current
+        .iter()
+        .zip(target)
+        .take_while(|(a, b)| a == b)
+        .count();
     let drop = current.len() - p;
     let store: Vec<StashEntry> = target[p..].to_vec();
     if worktree_changed && drop == 1 && store.is_empty() {
@@ -427,7 +517,12 @@ fn plan_stash(repo: &Repo, current: &[StashEntry], target: &[StashEntry], worktr
 /// Re-stashing resets the worktree, so it is only allowed when everything
 /// that would be discarded is saved in the stash entry itself.
 fn check_restash(repo: &Repo, e: &StashEntry) -> Result<()> {
-    let has_untracked = repo.read().args(["rev-parse", "--verify", "--quiet"]).arg(format!("{}^3", e.oid)).output()?.success();
+    let has_untracked = repo
+        .read()
+        .args(["rev-parse", "--verify", "--quiet"])
+        .arg(format!("{}^3", e.oid))
+        .output()?
+        .success();
     if has_untracked {
         return Err(Error::Other(
             "cannot put the stash back automatically: it contains untracked files; stash your changes manually".into(),
@@ -442,9 +537,13 @@ fn check_restash(repo: &Repo, e: &StashEntry) -> Result<()> {
     }
     let idx = index_tree(repo);
     let ok = idx.is_some()
-        && (idx == tree_of(repo, &format!("{}^2", e.oid)) || idx == tree_of(repo, "HEAD") || idx == wt);
+        && (idx == tree_of(repo, &format!("{}^2", e.oid))
+            || idx == tree_of(repo, "HEAD")
+            || idx == wt);
     if !ok {
-        return Err(Error::Other("cannot put the stash back: the index has changes that are not in the stash".into()));
+        return Err(Error::Other(
+            "cannot put the stash back: the index has changes that are not in the stash".into(),
+        ));
     }
     Ok(())
 }
@@ -453,18 +552,28 @@ fn apply_stash(repo: &Repo, plan: StashPlan) -> Result<()> {
     match plan {
         StashPlan::None => {}
         StashPlan::Pop => {
-            repo.git().args(["stash", "pop", "--index", "--quiet", "stash@{0}"]).run()?;
+            repo.git()
+                .args(["stash", "pop", "--index", "--quiet", "stash@{0}"])
+                .run()?;
         }
         StashPlan::Restash(e) => {
-            repo.git().args(["stash", "store", "-m", &e.message, &e.oid]).run()?;
-            repo.git().args(["reset", "--hard", "--quiet", "HEAD"]).run()?;
+            repo.git()
+                .args(["stash", "store", "-m", &e.message, &e.oid])
+                .run()?;
+            repo.git()
+                .args(["reset", "--hard", "--quiet", "HEAD"])
+                .run()?;
         }
         StashPlan::Rebuild { drop, store } => {
             for _ in 0..drop {
-                repo.git().args(["stash", "drop", "--quiet", "stash@{0}"]).run()?;
+                repo.git()
+                    .args(["stash", "drop", "--quiet", "stash@{0}"])
+                    .run()?;
             }
             for e in store {
-                repo.git().args(["stash", "store", "-m", &e.message, &e.oid]).run()?;
+                repo.git()
+                    .args(["stash", "store", "-m", &e.message, &e.oid])
+                    .run()?;
             }
         }
     }
@@ -479,27 +588,47 @@ fn apply_stash(repo: &Repo, plan: StashPlan) -> Result<()> {
 /// now is also in the current commit or the worktree. Otherwise (hard reset,
 /// merge, rebase) files are updated with `reset --keep`, which refuses to
 /// overwrite local changes.
-fn move_head(repo: &Repo, cur: &str, target: &str, from: &RefSnapshot, to: &RefSnapshot, live: &RefSnapshot) -> Result<()> {
+fn move_head(
+    repo: &Repo,
+    cur: &str,
+    target: &str,
+    from: &RefSnapshot,
+    to: &RefSnapshot,
+    live: &RefSnapshot,
+) -> Result<()> {
     let worktree_untouched = to.worktree_tree.is_some() && to.worktree_tree == from.worktree_tree;
     if worktree_untouched {
         let restore_index = match (&to.index_tree, &live.index_tree) {
             (Some(want), Some(have)) if want != have => {
                 let saved = Some(have.clone());
-                let exists = repo.read().args(["cat-file", "-e"]).arg(format!("{want}^{{tree}}")).output()?.success();
+                let exists = repo
+                    .read()
+                    .args(["cat-file", "-e"])
+                    .arg(format!("{want}^{{tree}}"))
+                    .output()?
+                    .success();
                 exists && (saved == tree_of(repo, cur) || saved == worktree_tree(repo))
             }
             _ => false,
         };
-        repo.git().args(["reset", "--soft", "--quiet", target]).run()?;
+        repo.git()
+            .args(["reset", "--soft", "--quiet", target])
+            .run()?;
         if restore_index {
             let want = to.index_tree.as_deref().unwrap_or_default();
             repo.git().args(["read-tree", want]).run()?;
             // Re-stat files so unchanged ones don't show as modified.
-            let _ = repo.git().args(["update-index", "-q", "--refresh"]).output();
+            let _ = repo
+                .git()
+                .args(["update-index", "-q", "--refresh"])
+                .output();
         }
         return Ok(());
     }
-    let keep = repo.git().args(["reset", "--keep", "--quiet", target]).output()?;
+    let keep = repo
+        .git()
+        .args(["reset", "--keep", "--quiet", target])
+        .output()?;
     if keep.success() {
         return Ok(());
     }
@@ -521,7 +650,11 @@ fn restore(repo: &Repo, from: &RefSnapshot, to: &RefSnapshot, msg: &str) -> Resu
     let changes: Vec<RefChange> = names
         .into_iter()
         .filter(|n| from.refs.get(*n) != to.refs.get(*n))
-        .map(|n| RefChange { name: n.clone(), old: from.refs.get(n).cloned(), new: to.refs.get(n).cloned() })
+        .map(|n| RefChange {
+            name: n.clone(),
+            old: from.refs.get(n).cloned(),
+            new: to.refs.get(n).cloned(),
+        })
         .collect();
     for c in &changes {
         if live.refs.get(&c.name) != c.old.as_ref() {
@@ -535,7 +668,9 @@ fn restore(repo: &Repo, from: &RefSnapshot, to: &RefSnapshot, msg: &str) -> Resu
         return Err(Error::Other(format!("cannot {msg}: HEAD has moved since")));
     }
     if from.stash != to.stash && live.stash != from.stash {
-        return Err(Error::Other(format!("cannot {msg}: the stash list has changed since")));
+        return Err(Error::Other(format!(
+            "cannot {msg}: the stash list has changed since"
+        )));
     }
     let elsewhere = branches_elsewhere(repo)?;
     let live_branch = match &live.head {
@@ -554,13 +689,26 @@ fn restore(repo: &Repo, from: &RefSnapshot, to: &RefSnapshot, msg: &str) -> Resu
         && from.head != to.head
         && elsewhere.contains(b)
     {
-        return Err(Error::Other(format!("cannot {msg}: {} is checked out in another worktree", short_branch(b))));
+        return Err(Error::Other(format!(
+            "cannot {msg}: {} is checked out in another worktree",
+            short_branch(b)
+        )));
     }
     let worktree_changed = from.status_hash != to.status_hash;
-    let stash_plan = plan_stash(repo, &live.stash, &to.stash, worktree_changed && from.stash != to.stash)?;
+    let stash_plan = plan_stash(
+        repo,
+        &live.stash,
+        &to.stash,
+        worktree_changed && from.stash != to.stash,
+    )?;
 
     // 2. Refs and HEAD.
-    if from.head == to.head || matches!((&from.head, &to.head), (HeadState::Detached(_), HeadState::Detached(_))) {
+    if from.head == to.head
+        || matches!(
+            (&from.head, &to.head),
+            (HeadState::Detached(_), HeadState::Detached(_))
+        )
+    {
         // HEAD stays attached the same way; its commit may move.
         let mut head_move: Option<(String, String)> = None;
         if let (HeadState::Detached(c), HeadState::Detached(t)) = (&from.head, &to.head)
@@ -572,7 +720,9 @@ fn restore(repo: &Repo, from: &RefSnapshot, to: &RefSnapshot, msg: &str) -> Resu
         for c in &changes {
             let checked_out_here = live_branch.as_deref() == Some(c.name.as_str());
             match (&c.old, &c.new) {
-                (Some(old), Some(new)) if checked_out_here => head_move = Some((old.clone(), new.clone())),
+                (Some(old), Some(new)) if checked_out_here => {
+                    head_move = Some((old.clone(), new.clone()))
+                }
                 _ => batch.push(c),
             }
         }
@@ -587,19 +737,28 @@ fn restore(repo: &Repo, from: &RefSnapshot, to: &RefSnapshot, msg: &str) -> Resu
             HeadState::Branch(b) => Some(b.as_str()),
             HeadState::Detached(_) => None,
         };
-        let (later, first): (Vec<&RefChange>, Vec<&RefChange>) =
-            changes.iter().partition(|c| Some(c.name.as_str()) == left || c.new.is_none());
+        let (later, first): (Vec<&RefChange>, Vec<&RefChange>) = changes
+            .iter()
+            .partition(|c| Some(c.name.as_str()) == left || c.new.is_none());
         update_refs(repo, &first, &format!("fuji: {msg}"))?;
         let switched = match &to.head {
-            HeadState::Branch(b) if to.refs.contains_key(b) => {
-                repo.git().args(["switch", "--quiet", "--no-guess", short_branch(b)]).output()?
-            }
+            HeadState::Branch(b) if to.refs.contains_key(b) => repo
+                .git()
+                .args(["switch", "--quiet", "--no-guess", short_branch(b)])
+                .output()?,
             HeadState::Branch(b) => repo.git().args(["symbolic-ref", "HEAD", b]).output()?,
-            HeadState::Detached(oid) => repo.git().args(["switch", "--quiet", "--detach", oid]).output()?,
+            HeadState::Detached(oid) => repo
+                .git()
+                .args(["switch", "--quiet", "--detach", oid])
+                .output()?,
         };
         if !switched.success() {
             let undo_first: Vec<RefChange> = first.iter().map(|c| inverse(c)).collect();
-            let _ = update_refs(repo, &undo_first.iter().collect::<Vec<_>>(), "fuji: rollback");
+            let _ = update_refs(
+                repo,
+                &undo_first.iter().collect::<Vec<_>>(),
+                "fuji: rollback",
+            );
             return Err(Error::Other(format!(
                 "cannot {msg}: could not switch HEAD; commit or stash your changes first ({})",
                 switched.stderr.trim()
@@ -790,7 +949,11 @@ mod tests {
         j.undo(&t.repo).unwrap();
         assert!(t.git(&["tag"]).is_empty());
         j.redo(&t.repo).unwrap();
-        assert_eq!(rev(&t, "refs/tags/v1"), tag_obj, "annotated tag object restored");
+        assert_eq!(
+            rev(&t, "refs/tags/v1"),
+            tag_obj,
+            "annotated tag object restored"
+        );
         record(&t, &mut j, "Delete v1", |t| {
             t.git(&["tag", "-d", "v1"]);
         });
@@ -848,7 +1011,10 @@ mod tests {
         assert_eq!(t.git(&["symbolic-ref", "--short", "HEAD"]).trim(), "main");
         assert_eq!(t.read("a.txt"), "1");
         j.redo(&t.repo).unwrap();
-        assert_eq!(t.git(&["symbolic-ref", "--short", "HEAD"]).trim(), "feature");
+        assert_eq!(
+            t.git(&["symbolic-ref", "--short", "HEAD"]).trim(),
+            "feature"
+        );
         assert_eq!(t.read("a.txt"), "feature");
 
         // Detach, undo.
@@ -856,7 +1022,10 @@ mod tests {
             t.git(&["switch", "-q", "--detach", "main"]);
         });
         j.undo(&t.repo).unwrap();
-        assert_eq!(t.git(&["symbolic-ref", "--short", "HEAD"]).trim(), "feature");
+        assert_eq!(
+            t.git(&["symbolic-ref", "--short", "HEAD"]).trim(),
+            "feature"
+        );
         assert_eq!(rev(&t, "HEAD"), f);
 
         // checkout -b: undo deletes the new branch and goes back.
@@ -864,7 +1033,10 @@ mod tests {
             t.git(&["switch", "-q", "-c", "topic"]);
         });
         j.undo(&t.repo).unwrap();
-        assert_eq!(t.git(&["symbolic-ref", "--short", "HEAD"]).trim(), "feature");
+        assert_eq!(
+            t.git(&["symbolic-ref", "--short", "HEAD"]).trim(),
+            "feature"
+        );
         assert!(t.repo.rev_parse("refs/heads/topic").unwrap().is_none());
     }
 
@@ -1027,7 +1199,10 @@ mod tests {
         let wt = t.dir.path().join("agent-wt");
         t.git(&["worktree", "add", "-q", wt.to_str().unwrap(), "agent"]);
         let e = j.undo(&t.repo).unwrap_err();
-        assert!(e.to_string().contains("checked out in another worktree"), "{e}");
+        assert!(
+            e.to_string().contains("checked out in another worktree"),
+            "{e}"
+        );
         assert!(t.repo.rev_parse("refs/heads/agent").unwrap().is_some());
     }
 

@@ -82,6 +82,12 @@ pub struct LogFilter {
     pub content: Option<String>,
     /// Only commits touching this path (file or directory, relative to the workdir).
     pub path: Option<String>,
+    /// Quick search: case-insensitive substring of the full message, OR of
+    /// the author (`Name <email>`), OR (when it is at least 4 hex digits) a
+    /// prefix of the commit id. ANDed with the other criteria. Git can't OR
+    /// `--grep` with `--author`, so this is matched in Rust on a streamed
+    /// `git log` that stops as soon as the page is full.
+    pub any_text: Option<String>,
 }
 
 impl LogFilter {
@@ -92,6 +98,7 @@ impl LogFilter {
             && self.sha_prefix.is_none()
             && self.content.is_none()
             && self.path.is_none()
+            && self.any_text.is_none()
     }
 }
 
@@ -221,6 +228,19 @@ pub fn log(repo: &Repo, opts: &LogOptions) -> Result<Vec<Commit>> {
         Vec::new()
     };
 
+    let filter = opts.filter.clone().unwrap_or_default();
+    let any_text = filter
+        .any_text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(AnyText::new);
+    // The full message is only needed to match `any_text`.
+    let (format, nfields) = if any_text.is_some() {
+        (format!("{LOG_FORMAT}%x00%B"), LOG_FIELDS + 1)
+    } else {
+        (LOG_FORMAT.to_string(), LOG_FIELDS)
+    };
     let mut args: Vec<String> = vec![
         "-c".into(),
         "log.showSignature=false".into(),
@@ -228,14 +248,13 @@ pub fn log(repo: &Repo, opts: &LogOptions) -> Result<Vec<Commit>> {
         "-z".into(),
         "--decorate=full".into(),
         "--no-color".into(),
-        LOG_FORMAT.into(),
+        format,
     ];
     args.push(match opts.order {
         LogOrder::Topo => "--topo-order".into(),
         LogOrder::Date => "--date-order".into(),
     });
 
-    let filter = opts.filter.clone().unwrap_or_default();
     let sha_prefix = match &filter.sha_prefix {
         Some(p) if !p.trim().is_empty() => {
             let p = p.trim().to_ascii_lowercase();
@@ -262,8 +281,17 @@ pub fn log(repo: &Repo, opts: &LogOptions) -> Result<Vec<Commit>> {
     if let Some(s) = filter.content.as_deref().filter(|s| !s.is_empty()) {
         args.push(format!("-S{s}"));
     }
-    // With a sha prefix we page in Rust after filtering.
-    if sha_prefix.is_none() {
+    // Stash helper commits ("index on ...", "untracked files on ...") are
+    // reachable from the stash commits we walk; they must never be listed,
+    // even when they match a search.
+    let helpers: HashSet<String> = if stashes.is_empty() {
+        HashSet::new()
+    } else {
+        stash_helper_set(repo, &stashes)?
+    };
+    // Anything filtered in Rust is paged in Rust, on a streamed walk.
+    let rust_paging = sha_prefix.is_some() || any_text.is_some() || !helpers.is_empty();
+    if !rust_paging {
         if opts.skip > 0 {
             args.push(format!("--skip={}", opts.skip));
         }
@@ -317,20 +345,146 @@ pub fn log(repo: &Repo, opts: &LogOptions) -> Result<Vec<Commit>> {
         args.push(p.to_string());
     }
 
-    let out = repo.read().args(&args).run_bytes()?;
-    let mut commits = parse_log_records(&out)?;
-
-    if !stashes.is_empty() {
-        apply_stashes(&mut commits, &stashes);
+    if !rust_paging {
+        let out = repo.read().args(&args).run_bytes()?;
+        return parse_log_records(&out);
     }
-    if let Some(p) = sha_prefix {
-        commits.retain(|c| c.oid.0.starts_with(&p));
-        commits = commits.into_iter().skip(opts.skip).collect();
-        if let Some(n) = opts.limit {
-            commits.truncate(n);
+
+    let stash_labels = stash_label_map(&stashes);
+    let mut commits = Vec::new();
+    let mut matched = 0usize;
+    if opts.limit == Some(0) {
+        return Ok(commits);
+    }
+    stream_log_records(repo, &args, nfields, |fields| {
+        let mut c = commit_from_fields(&fields[..LOG_FIELDS]);
+        label_stash(&mut c, &stash_labels);
+        // A helper could also be a real commit a ref points at only if
+        // someone committed the same tree/parents/time; keep labelled ones.
+        let keep = !(helpers.contains(&c.oid.0) && c.refs.is_empty())
+            && sha_prefix.as_deref().is_none_or(|p| c.oid.0.starts_with(p))
+            && any_text
+                .as_ref()
+                .is_none_or(|t| t.matches(&c, &fields[LOG_FIELDS]));
+        if keep {
+            matched += 1;
+            if matched > opts.skip {
+                commits.push(c);
+            }
+        }
+        opts.limit.is_none_or(|n| commits.len() < n)
+    })?;
+    Ok(commits)
+}
+
+/// Lower-cased [`LogFilter::any_text`] needle.
+struct AnyText {
+    needle: String,
+    /// Set when the text can be a commit id prefix (>= 4 hex digits).
+    sha: Option<String>,
+}
+
+impl AnyText {
+    fn new(text: &str) -> Self {
+        let needle = text.to_lowercase();
+        let sha = (needle.len() >= 4 && needle.chars().all(|c| c.is_ascii_hexdigit()))
+            .then(|| needle.clone());
+        Self { needle, sha }
+    }
+
+    fn matches(&self, c: &Commit, message: &str) -> bool {
+        if self.sha.as_deref().is_some_and(|p| c.oid.0.starts_with(p)) {
+            return true;
+        }
+        if message.to_lowercase().contains(&self.needle) {
+            return true;
+        }
+        format!("{} <{}>", c.author.name, c.author.email)
+            .to_lowercase()
+            .contains(&self.needle)
+    }
+}
+
+/// Runs `git log` with `args` (a `-z` format of `nfields` fields per
+/// commit) and hands each record to `on_record` as it is read. When
+/// `on_record` returns false the walk stops and git is killed, so a search
+/// that fills its page early never walks the rest of history.
+fn stream_log_records(
+    repo: &Repo,
+    args: &[String],
+    nfields: usize,
+    mut on_record: impl FnMut(Vec<String>) -> bool,
+) -> Result<()> {
+    use std::io::{BufRead, BufReader, Read};
+
+    let mut child = repo.read().args(args).spawn()?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| Error::Other("git log: no stdout".into()))?;
+    let mut stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| Error::Other("git log: no stderr".into()))?;
+    // Drain stderr concurrently so a chatty git can't block on a full pipe.
+    let err_reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = stderr.read_to_string(&mut s);
+        s
+    });
+    let mut reader = BufReader::new(stdout);
+    let mut fields: Vec<String> = Vec::with_capacity(nfields);
+    let mut buf = Vec::new();
+    let mut stopped = false;
+    let mut read_err = None;
+    loop {
+        buf.clear();
+        match reader.read_until(0, &mut buf) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(e) => {
+                read_err = Some(e);
+                break;
+            }
+        }
+        let terminated = buf.last() == Some(&0);
+        if terminated {
+            buf.pop();
+        }
+        fields.push(String::from_utf8_lossy(&buf).into_owned());
+        if fields.len() == nfields && !on_record(std::mem::take(&mut fields)) {
+            stopped = true;
+            break;
         }
     }
-    Ok(commits)
+    drop(reader);
+    if stopped || read_err.is_some() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    let stderr = err_reader.join().unwrap_or_default();
+    if let Some(e) = read_err {
+        return Err(e.into());
+    }
+    if stopped {
+        return Ok(());
+    }
+    if !status.success() {
+        return Err(Error::Git {
+            args: "log".into(),
+            code: status.code(),
+            stderr: stderr.trim().to_string(),
+            stdout: String::new(),
+        });
+    }
+    // Only a trailing newline may be left over after the last record.
+    if fields.iter().any(|f| !f.trim().is_empty()) {
+        return Err(Error::Parse(format!(
+            "log: {} trailing fields (expected {nfields} per commit)",
+            fields.len()
+        )));
+    }
+    Ok(())
 }
 
 /// Commits whose id starts with `prefix` (any length, case-insensitive),
@@ -670,36 +824,62 @@ pub(crate) fn stash_entries(repo: &Repo) -> Result<Vec<StashRef>> {
         .collect())
 }
 
-/// Labels stash commits, hides their internal index/untracked commits and
-/// keeps only the base commit as parent.
-fn apply_stashes(commits: &mut Vec<Commit>, stashes: &[StashRef]) {
-    let by_oid: HashMap<&str, Vec<usize>> = stashes.iter().fold(HashMap::new(), |mut m, s| {
-        m.entry(s.oid.as_str())
-            .or_insert_with(Vec::new)
-            .push(s.index);
-        m
-    });
-    let mut helpers: HashSet<String> = HashSet::new();
-    for c in commits.iter_mut() {
-        if let Some(idxs) = by_oid.get(c.oid.as_str()) {
-            for p in c.parents.iter().skip(1) {
-                helpers.insert(p.0.clone());
-            }
-            c.parents.truncate(1);
-            for &i in idxs {
-                let name = format!("stash@{{{i}}}");
-                c.refs.push(RefLabel {
-                    kind: RefKind::Stash,
-                    name: name.clone(),
-                    full_name: name,
-                    is_head: false,
-                });
-            }
-        }
+/// Ids of the internal commits of every stash entry: the index commit
+/// ("index on <branch>: ...") and, for `--include-untracked` stashes, the
+/// untracked-files commit. The log never lists them.
+pub fn stash_helper_commits(repo: &Repo) -> Result<Vec<Oid>> {
+    let stashes = stash_entries(repo)?;
+    if stashes.is_empty() {
+        return Ok(Vec::new());
     }
-    // A helper commit could also be a real commit that a ref points at only
-    // if someone committed the same tree/parents/time; keep labelled ones.
-    commits.retain(|c| !helpers.contains(&c.oid.0) || !c.refs.is_empty());
+    let mut v: Vec<Oid> = stash_helper_set(repo, &stashes)?
+        .into_iter()
+        .map(Oid)
+        .collect();
+    v.sort();
+    Ok(v)
+}
+
+/// Second and later parents of each stash commit (one `rev-list` call).
+fn stash_helper_set(repo: &Repo, stashes: &[StashRef]) -> Result<HashSet<String>> {
+    let out = repo
+        .read()
+        .args(["rev-list", "--no-walk=unsorted", "--parents"])
+        .args(stashes.iter().map(|s| s.oid.as_str()))
+        .arg("--")
+        .run()?;
+    Ok(out
+        .lines()
+        .flat_map(|l| l.split_whitespace().skip(2))
+        .map(str::to_string)
+        .collect())
+}
+
+/// Stash commit id → its `stash@{n}` indices.
+fn stash_label_map(stashes: &[StashRef]) -> HashMap<String, Vec<usize>> {
+    let mut m: HashMap<String, Vec<usize>> = HashMap::new();
+    for s in stashes {
+        m.entry(s.oid.0.clone()).or_default().push(s.index);
+    }
+    m
+}
+
+/// Labels a stash commit `stash@{n}` and keeps only its base commit as
+/// parent (the index/untracked helper commits are hidden).
+fn label_stash(c: &mut Commit, labels: &HashMap<String, Vec<usize>>) {
+    let Some(idxs) = labels.get(c.oid.as_str()) else {
+        return;
+    };
+    c.parents.truncate(1);
+    for &i in idxs {
+        let name = format!("stash@{{{i}}}");
+        c.refs.push(RefLabel {
+            kind: RefKind::Stash,
+            name: name.clone(),
+            full_name: name,
+            is_head: false,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -1018,6 +1198,212 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(names.contains(&"stash@{0}".to_string()));
         assert!(names.contains(&"stash@{1}".to_string()));
+    }
+
+    #[test]
+    fn search_never_returns_stash_helpers() {
+        let t = TestRepo::new();
+        t.commit("base on main", &[("a.txt", "1\n")]);
+        t.write("a.txt", "2\n");
+        t.write("untracked.txt", "u\n");
+        t.git(&["stash", "push", "-q", "-u"]);
+        t.write("a.txt", "3\n");
+        // Staged, so this stash's index commit differs from the first one's.
+        t.git(&["add", "a.txt"]);
+        t.git(&["stash", "push", "-q"]);
+        let helpers = stash_helper_commits(&t.repo).unwrap();
+        // Two index commits and one untracked-files commit.
+        assert_eq!(helpers.len(), 3);
+        assert!(
+            stash_helper_commits(&TestRepo::new().repo)
+                .unwrap()
+                .is_empty()
+        );
+
+        let search = |f: LogFilter, limit: Option<usize>| {
+            log(
+                &t.repo,
+                &LogOptions {
+                    include_stashes: true,
+                    limit,
+                    filter: Some(f),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        // "on main" matches the stash commits, their helpers and the base.
+        for f in [
+            LogFilter {
+                message: Some("on main".into()),
+                ..Default::default()
+            },
+            LogFilter {
+                any_text: Some("on main".into()),
+                ..Default::default()
+            },
+        ] {
+            let got = search(f.clone(), None);
+            assert_eq!(got.len(), 3, "{got:#?}");
+            assert!(got.iter().all(|c| !helpers.contains(&c.oid)));
+            assert_eq!(
+                got.iter()
+                    .filter(|c| c.refs.iter().any(|r| r.kind == RefKind::Stash))
+                    .count(),
+                2
+            );
+            // Helpers don't eat into the page either.
+            assert_eq!(search(f, Some(3)).len(), 3);
+        }
+        // "index on" only matches helpers: nothing.
+        assert!(
+            search(
+                LogFilter {
+                    message: Some("index on".into()),
+                    ..Default::default()
+                },
+                None
+            )
+            .is_empty()
+        );
+        // Without a filter, paging also skips helpers.
+        let page = |skip, limit| {
+            log(
+                &t.repo,
+                &LogOptions {
+                    include_stashes: true,
+                    skip,
+                    limit: Some(limit),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(page(0, 2).len(), 2);
+        assert_eq!(page(2, 2).len(), 1);
+        assert_eq!(page(0, 0).len(), 0);
+    }
+
+    #[test]
+    fn any_text_ors_message_author_and_sha() {
+        let t = TestRepo::new();
+        let first = t.commit("Add parser", &[("src/parse.rs", "x\n")]);
+        crate::testutil::test_env(t.repo.git())
+            .env("GIT_AUTHOR_NAME", "Bob Parseman")
+            .env("GIT_AUTHOR_EMAIL", "bob@example.com")
+            .args(["commit", "-q", "--allow-empty", "-m", "tidy up"])
+            .run()
+            .unwrap();
+        crate::testutil::test_env(t.repo.git())
+            .args([
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                "unrelated",
+                "-m",
+                "Body mentions PARSE trees.",
+            ])
+            .run()
+            .unwrap();
+        t.commit("other", &[("README", "r\n")]);
+
+        let run = |f: LogFilter, skip: usize, limit: Option<usize>| {
+            log(
+                &t.repo,
+                &LogOptions {
+                    filter: Some(f),
+                    skip,
+                    limit,
+                    order: LogOrder::Date,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .into_iter()
+            .map(|c| c.subject)
+            .collect::<Vec<_>>()
+        };
+        let any = |s: &str| LogFilter {
+            any_text: Some(s.into()),
+            ..Default::default()
+        };
+        // Subject, body (case-insensitive) and author name all match.
+        assert_eq!(
+            run(any("parse"), 0, None),
+            vec!["unrelated", "tidy up", "Add parser"]
+        );
+        // Author email.
+        assert_eq!(run(any("BOB@"), 0, None), vec!["tidy up"]);
+        // Commit id prefix (>= 4 hex digits), any case.
+        assert_eq!(
+            run(any(&first[..7].to_uppercase()), 0, None),
+            vec!["Add parser"]
+        );
+        // Paging over matches.
+        assert_eq!(run(any("parse"), 1, Some(1)), vec!["tidy up"]);
+        assert_eq!(run(any("parse"), 2, Some(5)), vec!["Add parser"]);
+        // ANDed with the other criteria.
+        assert_eq!(
+            run(
+                LogFilter {
+                    any_text: Some("parse".into()),
+                    path: Some("src".into()),
+                    ..Default::default()
+                },
+                0,
+                None
+            ),
+            vec!["Add parser"]
+        );
+        assert_eq!(
+            run(
+                LogFilter {
+                    any_text: Some("parse".into()),
+                    author: Some("tester".into()),
+                    ..Default::default()
+                },
+                0,
+                None
+            ),
+            vec!["unrelated", "Add parser"]
+        );
+        assert!(run(any("nothing like this"), 0, None).is_empty());
+        // Blank text is no criterion.
+        assert_eq!(run(any("   "), 0, None).len(), 4);
+        assert!(!any("x").is_empty());
+    }
+
+    #[test]
+    fn any_text_stops_early_on_big_history() {
+        let t = TestRepo::new();
+        generate_history(&t, 2000);
+        let start = std::time::Instant::now();
+        let got = log(
+            &t.repo,
+            &LogOptions {
+                limit: Some(5),
+                filter: Some(LogFilter {
+                    any_text: Some("t@e".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(got.len(), 5);
+        assert_eq!(got[0].subject, "commit 1999");
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        // Git errors surface from the streamed walk too.
+        let bad = LogOptions {
+            revs: vec!["no-such-rev".into()],
+            filter: Some(LogFilter {
+                any_text: Some("x".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(log(&t.repo, &bad).is_err());
     }
 
     #[test]

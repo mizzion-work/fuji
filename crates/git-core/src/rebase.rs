@@ -56,7 +56,9 @@ pub struct TodoItem {
 /// Lists the commits in `base_rev..HEAD`, oldest first, all as `Pick`.
 /// Errors when the range contains merge commits.
 pub fn plan(repo: &Repo, base_rev: &str) -> Result<Vec<TodoItem>> {
-    let base = repo.rev_parse(base_rev)?.ok_or_else(|| Error::Other(format!("unknown revision {base_rev}")))?;
+    let base = repo
+        .rev_parse(base_rev)?
+        .ok_or_else(|| Error::Other(format!("unknown revision {base_rev}")))?;
     plan_inner(repo, Some(&base))
 }
 
@@ -66,11 +68,18 @@ pub(crate) fn plan_inner(repo: &Repo, base: Option<&Oid>) -> Result<Vec<TodoItem
         Some(b) => format!("{b}..HEAD"),
         None => "HEAD".to_string(),
     };
-    let raw = repo.read().args(["log", "-z", "--reverse", "--format=%H%x1f%P%x1f%s"]).arg(&range).arg("--").run()?;
+    let raw = repo
+        .read()
+        .args(["log", "-z", "--reverse", "--format=%H%x1f%P%x1f%s"])
+        .arg(&range)
+        .arg("--")
+        .run()?;
     let mut items = Vec::new();
     for rec in crate::cli::split_nul(&raw) {
         let mut parts = rec.splitn(3, '\x1f');
-        let (Some(oid), Some(parents), subject) = (parts.next(), parts.next(), parts.next().unwrap_or("")) else {
+        let (Some(oid), Some(parents), subject) =
+            (parts.next(), parts.next(), parts.next().unwrap_or(""))
+        else {
             return Err(Error::Parse(format!("log record: {rec:?}")));
         };
         if parents.split_whitespace().count() > 1 {
@@ -79,7 +88,11 @@ pub(crate) fn plan_inner(repo: &Repo, base: Option<&Oid>) -> Result<Vec<TodoItem
                 &oid.trim()[..oid.trim().len().min(7)]
             )));
         }
-        items.push(TodoItem { action: TodoAction::Pick, oid: Oid::from(oid), subject: subject.to_string() });
+        items.push(TodoItem {
+            action: TodoAction::Pick,
+            oid: Oid::from(oid),
+            subject: subject.to_string(),
+        });
     }
     Ok(items)
 }
@@ -91,8 +104,15 @@ pub(crate) fn plan_inner(repo: &Repo, base: Option<&Oid>) -> Result<Vec<TodoItem
 /// combined message for `Squash` items (optional; git's default combined
 /// message otherwise). Edit stops return [`OpOutcome::Stopped`], conflicts
 /// return [`OpOutcome::Conflicts`]; resume with [`crate::ops::continue_op`].
-pub fn run(repo: &Repo, base_rev: &str, items: &[TodoItem], messages: &HashMap<Oid, String>) -> Result<OpOutcome> {
-    let base = repo.rev_parse(base_rev)?.ok_or_else(|| Error::Other(format!("unknown revision {base_rev}")))?;
+pub fn run(
+    repo: &Repo,
+    base_rev: &str,
+    items: &[TodoItem],
+    messages: &HashMap<Oid, String>,
+) -> Result<OpOutcome> {
+    let base = repo
+        .rev_parse(base_rev)?
+        .ok_or_else(|| Error::Other(format!("unknown revision {base_rev}")))?;
     run_inner(repo, Some(&base), items, messages, false)
 }
 
@@ -102,7 +122,8 @@ fn sh_quote(s: &str) -> String {
 }
 
 fn path_str(p: &Path) -> Result<&str> {
-    p.to_str().ok_or_else(|| Error::Other(format!("non UTF-8 path {}", p.display())))
+    p.to_str()
+        .ok_or_else(|| Error::Other(format!("non UTF-8 path {}", p.display())))
 }
 
 /// Writes the todo list, messages and editor script into the git dir.
@@ -129,7 +150,10 @@ fn prepare(repo: &Repo, items: &[TodoItem], messages: &HashMap<Oid, String>) -> 
         todo.push_str(&format!("{} {}\n", item.action.keyword(), item.oid));
         let message = match item.action {
             TodoAction::Reword => Some(messages.get(&item.oid).ok_or_else(|| {
-                Error::Other(format!("no new message given for reword of {}", item.oid.short()))
+                Error::Other(format!(
+                    "no new message given for reword of {}",
+                    item.oid.short()
+                ))
             })?),
             TodoAction::Squash => messages.get(&item.oid),
             _ => None,
@@ -137,7 +161,10 @@ fn prepare(repo: &Repo, items: &[TodoItem], messages: &HashMap<Oid, String>) -> 
         if let Some(msg) = message {
             let msg = msg.trim();
             if msg.is_empty() {
-                return Err(Error::Other(format!("empty message for {}", item.oid.short())));
+                return Err(Error::Other(format!(
+                    "empty message for {}",
+                    item.oid.short()
+                )));
             }
             let file = dir.join(format!("msg-{i}"));
             std::fs::write(&file, format!("{msg}\n"))?;
@@ -155,7 +182,13 @@ fn prepare(repo: &Repo, items: &[TodoItem], messages: &HashMap<Oid, String>) -> 
     std::fs::write(&todo_path, todo)?;
 
     let script = dir.join("sequence-editor.sh");
-    std::fs::write(&script, format!("#!/bin/sh\ncat {} > \"$1\"\n", sh_quote(path_str(&todo_path)?)))?;
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ncat {} > \"$1\"\n",
+            sh_quote(path_str(&todo_path)?)
+        ),
+    )?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -181,8 +214,17 @@ pub(crate) fn run_inner(
     let script = prepare(repo, items, messages)?;
     let mut g = no_editor(repo.git())
         .env("GIT_SEQUENCE_EDITOR", sh_quote(path_str(&script)?))
-        .args(["rebase", "--interactive", "--no-autosquash", "--no-update-refs"]);
-    g = g.arg(if autostash { "--autostash" } else { "--no-autostash" });
+        .args([
+            "rebase",
+            "--interactive",
+            "--no-autosquash",
+            "--no-update-refs",
+        ]);
+    g = g.arg(if autostash {
+        "--autostash"
+    } else {
+        "--no-autostash"
+    });
     g = match base {
         Some(b) => g.arg(b.as_str()),
         None => g.arg("--root"),
@@ -206,13 +248,19 @@ mod tests {
         let t = TestRepo::new();
         let base = t.commit("base", &[("base.txt", "base\n")]);
         for i in 1..=4 {
-            t.commit(&format!("c{i}"), &[(&format!("f{i}.txt"), &format!("{i}\n"))]);
+            t.commit(
+                &format!("c{i}"),
+                &[(&format!("f{i}.txt"), &format!("{i}\n"))],
+            );
         }
         (t, base)
     }
 
     fn subjects(t: &TestRepo) -> Vec<String> {
-        t.git(&["log", "--reverse", "--format=%s"]).lines().map(str::to_string).collect()
+        t.git(&["log", "--reverse", "--format=%s"])
+            .lines()
+            .map(str::to_string)
+            .collect()
     }
 
     fn set(items: &mut [TodoItem], idx: usize, a: TodoAction) {
@@ -223,7 +271,10 @@ mod tests {
     fn plan_lists_oldest_first_and_rejects_merges() {
         let (t, base) = linear();
         let p = plan(&t.repo, &base).unwrap();
-        assert_eq!(p.iter().map(|i| i.subject.as_str()).collect::<Vec<_>>(), ["c1", "c2", "c3", "c4"]);
+        assert_eq!(
+            p.iter().map(|i| i.subject.as_str()).collect::<Vec<_>>(),
+            ["c1", "c2", "c3", "c4"]
+        );
         assert!(p.iter().all(|i| i.action == TodoAction::Pick));
         assert_eq!(p[3].oid.as_str(), t.git(&["rev-parse", "HEAD"]).trim());
         assert!(plan(&t.repo, "HEAD").unwrap().is_empty());
@@ -242,14 +293,23 @@ mod tests {
         let mut p = plan(&t.repo, &base).unwrap();
         p.swap(0, 3); // c4 c2 c3 c1
         set(&mut p, 2, TodoAction::Drop); // drop c3
-        assert_eq!(run(&t.repo, &base, &p, &HashMap::new()).unwrap(), OpOutcome::Completed);
+        assert_eq!(
+            run(&t.repo, &base, &p, &HashMap::new()).unwrap(),
+            OpOutcome::Completed
+        );
         assert_eq!(subjects(&t), ["base", "c4", "c2", "c1"]);
         assert!(!t.path().join("f3.txt").exists());
-        assert!(!t.repo.git_dir.join("fuji-rebase").exists(), "scratch files cleaned up");
+        assert!(
+            !t.repo.git_dir.join("fuji-rebase").exists(),
+            "scratch files cleaned up"
+        );
 
         // Omitting an item also drops it.
         let p = plan(&t.repo, &base).unwrap();
-        assert_eq!(run(&t.repo, &base, &p[..1], &HashMap::new()).unwrap(), OpOutcome::Completed);
+        assert_eq!(
+            run(&t.repo, &base, &p[..1], &HashMap::new()).unwrap(),
+            OpOutcome::Completed
+        );
         assert_eq!(subjects(&t), ["base", "c4"]);
     }
 
@@ -260,7 +320,10 @@ mod tests {
         for i in 0..p.len() {
             set(&mut p, i, TodoAction::Drop);
         }
-        assert_eq!(run(&t.repo, &base, &p, &HashMap::new()).unwrap(), OpOutcome::Completed);
+        assert_eq!(
+            run(&t.repo, &base, &p, &HashMap::new()).unwrap(),
+            OpOutcome::Completed
+        );
         assert_eq!(subjects(&t), ["base"]);
     }
 
@@ -269,12 +332,18 @@ mod tests {
         let (t, base) = linear();
         let mut p = plan(&t.repo, &base).unwrap();
         set(&mut p, 1, TodoAction::Squash);
-        assert_eq!(run(&t.repo, &base, &p, &HashMap::new()).unwrap(), OpOutcome::Completed);
+        assert_eq!(
+            run(&t.repo, &base, &p, &HashMap::new()).unwrap(),
+            OpOutcome::Completed
+        );
         assert_eq!(subjects(&t), ["base", "c1", "c3", "c4"]);
         let msg = t.git(&["log", "-1", "--format=%B", "HEAD~2"]);
         assert!(msg.contains("c1") && msg.contains("c2"), "{msg}");
         assert!(!msg.contains('#'), "comments stripped: {msg}");
-        assert!(t.git(&["show", "--name-only", "--format=", "HEAD~2"]).contains("f2.txt"));
+        assert!(
+            t.git(&["show", "--name-only", "--format=", "HEAD~2"])
+                .contains("f2.txt")
+        );
 
         let p = plan(&t.repo, &base).unwrap();
         let mut p = p.clone();
@@ -283,8 +352,14 @@ mod tests {
         let m = HashMap::from([(p[2].oid.clone(), "All in one\n\nbody".to_string())]);
         assert_eq!(run(&t.repo, &base, &p, &m).unwrap(), OpOutcome::Completed);
         assert_eq!(subjects(&t), ["base", "All in one"]);
-        assert_eq!(t.git(&["log", "-1", "--format=%B"]).trim_end(), "All in one\n\nbody");
-        assert_eq!(t.git(&["ls-tree", "--name-only", "HEAD"]).lines().count(), 5);
+        assert_eq!(
+            t.git(&["log", "-1", "--format=%B"]).trim_end(),
+            "All in one\n\nbody"
+        );
+        assert_eq!(
+            t.git(&["ls-tree", "--name-only", "HEAD"]).lines().count(),
+            5
+        );
     }
 
     #[test]
@@ -293,10 +368,16 @@ mod tests {
         let mut p = plan(&t.repo, &base).unwrap();
         set(&mut p, 3, TodoAction::Fixup);
         set(&mut p, 2, TodoAction::Fixup);
-        assert_eq!(run(&t.repo, &base, &p, &HashMap::new()).unwrap(), OpOutcome::Completed);
+        assert_eq!(
+            run(&t.repo, &base, &p, &HashMap::new()).unwrap(),
+            OpOutcome::Completed
+        );
         assert_eq!(subjects(&t), ["base", "c1", "c2"]);
         assert_eq!(t.git(&["log", "-1", "--format=%B"]).trim_end(), "c2");
-        assert_eq!(t.git(&["show", "--name-only", "--format=", "HEAD"]), "f2.txt\nf3.txt\nf4.txt\n");
+        assert_eq!(
+            t.git(&["show", "--name-only", "--format=", "HEAD"]),
+            "f2.txt\nf3.txt\nf4.txt\n"
+        );
     }
 
     #[test]
@@ -315,10 +396,19 @@ mod tests {
         set(&mut p, 1, TodoAction::Reword);
         set(&mut p, 3, TodoAction::Reword);
         let tricky = "It's \"quoted\" $HOME `x`\n\n# kept line\nünï";
-        let m = HashMap::from([(p[1].oid.clone(), tricky.to_string()), (p[3].oid.clone(), "last".to_string())]);
+        let m = HashMap::from([
+            (p[1].oid.clone(), tricky.to_string()),
+            (p[3].oid.clone(), "last".to_string()),
+        ]);
         assert_eq!(run(&t.repo, &base, &p, &m).unwrap(), OpOutcome::Completed);
-        assert_eq!(subjects(&t), ["base", "c1", "It's \"quoted\" $HOME `x`", "c3", "last"]);
-        assert_eq!(t.git(&["log", "-1", "--format=%B", "HEAD~2"]).trim_end(), tricky);
+        assert_eq!(
+            subjects(&t),
+            ["base", "c1", "It's \"quoted\" $HOME `x`", "c3", "last"]
+        );
+        assert_eq!(
+            t.git(&["log", "-1", "--format=%B", "HEAD~2"]).trim_end(),
+            tricky
+        );
         // Reword without a message is refused up front.
         let mut p = plan(&t.repo, &base).unwrap();
         set(&mut p, 0, TodoAction::Reword);
@@ -334,7 +424,9 @@ mod tests {
         let c2 = p[1].oid.clone();
         let out = run(&t.repo, &base, &p, &HashMap::new()).unwrap();
         assert!(matches!(out, OpOutcome::Stopped { .. }), "{out:?}");
-        let Some(OpState::Rebase(st)) = operation_state(&t.repo).unwrap() else { panic!() };
+        let Some(OpState::Rebase(st)) = operation_state(&t.repo).unwrap() else {
+            panic!()
+        };
         assert_eq!(st.stopped_at, Some(c2));
         assert_eq!((st.step, st.total), (2, 4));
         assert!(st.interactive);
@@ -368,7 +460,10 @@ mod tests {
         p.swap(0, 1);
         set(&mut p, 0, TodoAction::Reword);
         let m = HashMap::from([(p[0].oid.clone(), "b first".to_string())]);
-        assert!(matches!(run(&t.repo, &base, &p, &m).unwrap(), OpOutcome::Conflicts(_)));
+        assert!(matches!(
+            run(&t.repo, &base, &p, &m).unwrap(),
+            OpOutcome::Conflicts(_)
+        ));
         crate::conflict::resolve_with(&t.repo, "f", b"2\n").unwrap();
         let out = continue_op(&t.repo).unwrap();
         assert!(matches!(out, OpOutcome::Conflicts(_)), "{out:?}");
@@ -387,7 +482,9 @@ mod tests {
         abort_op(&t.repo).unwrap();
 
         let e = TestRepo::new();
-        assert!(plan_inner(&e.repo, None).is_err() || plan_inner(&e.repo, None).unwrap().is_empty());
+        assert!(
+            plan_inner(&e.repo, None).is_err() || plan_inner(&e.repo, None).unwrap().is_empty()
+        );
         assert!(run_inner(&e.repo, None, &[], &HashMap::new(), false).is_err());
     }
 

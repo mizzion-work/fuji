@@ -38,7 +38,10 @@ pub struct Worktree {
 impl Worktree {
     /// First 8 hex digits of HEAD, or `-`.
     pub fn short_head(&self) -> &str {
-        self.head.as_deref().map(|h| &h[..h.len().min(8)]).unwrap_or("-")
+        self.head
+            .as_deref()
+            .map(|h| &h[..h.len().min(8)])
+            .unwrap_or("-")
     }
 
     /// Directory name of the worktree.
@@ -80,7 +83,9 @@ pub fn list_worktrees(repo: &Path) -> Result<Vec<Worktree>> {
 pub fn list_worktrees_with_base(repo_path: &Path, base: Option<&str>) -> Result<Vec<Worktree>> {
     let mut worktrees = list_worktrees(repo_path)?;
     for wt in &mut worktrees {
-        let Some(head) = wt.head.clone() else { continue };
+        let Some(head) = wt.head.clone() else {
+            continue;
+        };
         let base_rev = match (base, &wt.branch) {
             (Some(b), _) => b.to_string(),
             (None, Some(branch)) => match upstream_of(repo_path, branch)? {
@@ -101,7 +106,11 @@ fn upstream_of(repo_path: &Path, branch: &str) -> Result<Option<String>> {
         .arg(format!("refs/heads/{branch}"))
         .run()?;
     let u = out.trim();
-    Ok(if u.is_empty() { None } else { Some(u.to_string()) })
+    Ok(if u.is_empty() {
+        None
+    } else {
+        Some(u.to_string())
+    })
 }
 
 /// Ahead/behind of `head` relative to `base`; `None` if `base` doesn't resolve.
@@ -120,7 +129,8 @@ pub fn ahead_behind(repo_path: &Path, base: &str, head: &str) -> Result<Option<A
         .run()?;
     let mut parts = out.split_whitespace();
     let parse = |s: Option<&str>| -> Result<usize> {
-        s.and_then(|s| s.parse().ok()).ok_or_else(|| Error::Parse(format!("rev-list --count: {out:?}")))
+        s.and_then(|s| s.parse().ok())
+            .ok_or_else(|| Error::Parse(format!("rev-list --count: {out:?}")))
     };
     let behind = parse(parts.next())?;
     let ahead = parse(parts.next())?;
@@ -129,12 +139,16 @@ pub fn ahead_behind(repo_path: &Path, base: &str, head: &str) -> Result<Option<A
 
 /// Like [`list_worktrees`] but without counting changes (one git call).
 pub fn list_worktrees_quick(repo: &Path) -> Result<Vec<Worktree>> {
-    let raw = Git::read(repo).args(["worktree", "list", "--porcelain", "-z"]).run()?;
+    let raw = Git::read(repo)
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .run()?;
     Ok(parse_porcelain_z(&raw))
 }
 
 fn count_changes(dir: &Path) -> Result<usize> {
-    let out = Git::read(dir).args(["status", "--porcelain=v1", "-z", "--untracked-files=normal"]).run()?;
+    let out = Git::read(dir)
+        .args(["status", "--porcelain=v1", "-z", "--untracked-files=normal"])
+        .run()?;
     // Renames take two NUL-separated fields; the second starts without a status code.
     let mut count = 0;
     let mut fields = out.split('\0').filter(|f| !f.is_empty());
@@ -210,7 +224,10 @@ pub fn lock_worktree(repo: &Repo, path: &Path, reason: Option<&str>) -> Result<(
 
 /// Unlocks a locked worktree.
 pub fn unlock_worktree(repo: &Repo, path: &Path) -> Result<()> {
-    repo.git().args(["worktree", "unlock", "--"]).arg(path).run()?;
+    repo.git()
+        .args(["worktree", "unlock", "--"])
+        .arg(path)
+        .run()?;
     Ok(())
 }
 
@@ -223,7 +240,10 @@ pub fn parse_porcelain(raw: &str) -> Vec<Worktree> {
 /// Parses `git worktree list --porcelain -z`: fields end in NUL, records end
 /// in an extra NUL. Handles paths with newlines.
 pub fn parse_porcelain_z(raw: &str) -> Vec<Worktree> {
-    parse_records(raw.split("\0\0").map(|b| b.split('\0').filter(|f| !f.is_empty()).collect()))
+    parse_records(
+        raw.split("\0\0")
+            .map(|b| b.split('\0').filter(|f| !f.is_empty()).collect()),
+    )
 }
 
 fn parse_records<'a>(records: impl Iterator<Item = Vec<&'a str>>) -> Vec<Worktree> {
@@ -257,7 +277,12 @@ fn parse_records<'a>(records: impl Iterator<Item = Vec<&'a str>>) -> Vec<Worktre
                             }
                         }
                         "branch" => {
-                            wt.branch = Some(value.strip_prefix("refs/heads/").unwrap_or(value).to_string())
+                            wt.branch = Some(
+                                value
+                                    .strip_prefix("refs/heads/")
+                                    .unwrap_or(value)
+                                    .to_string(),
+                            )
                         }
                         "detached" => wt.is_detached = true,
                         "bare" => wt.is_bare = true,
@@ -311,7 +336,14 @@ mod tests {
         let t = TestRepo::new();
         t.commit("init", &[]);
         let wt_path = t.dir.path().join("agent wt ü");
-        t.git(&["worktree", "add", "-q", "-b", "agent/a", wt_path.to_str().unwrap()]);
+        t.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "agent/a",
+            wt_path.to_str().unwrap(),
+        ]);
         std::fs::write(wt_path.join("new.txt"), "hi").unwrap();
 
         let wts = list_worktrees(t.path()).unwrap();
@@ -341,20 +373,37 @@ mod tests {
         let wt = add_worktree(
             &t.repo,
             &new_path,
-            WorktreeTarget::NewBranch { name: "feature".into(), start: Some("main".into()) },
+            WorktreeTarget::NewBranch {
+                name: "feature".into(),
+                start: Some("main".into()),
+            },
         )
         .unwrap();
         assert_eq!(wt.branch.as_deref(), Some("feature"));
         assert_eq!(wt.head.as_deref(), Some(c1.as_str()));
 
-        let ex = add_worktree(&t.repo, &t.dir.path().join("wt-ex"), WorktreeTarget::ExistingBranch("existing".into()))
-            .unwrap();
+        let ex = add_worktree(
+            &t.repo,
+            &t.dir.path().join("wt-ex"),
+            WorktreeTarget::ExistingBranch("existing".into()),
+        )
+        .unwrap();
         assert_eq!(ex.branch.as_deref(), Some("existing"));
         assert!(
-            add_worktree(&t.repo, &t.dir.path().join("wt-bad"), WorktreeTarget::ExistingBranch("nope".into())).is_err()
+            add_worktree(
+                &t.repo,
+                &t.dir.path().join("wt-bad"),
+                WorktreeTarget::ExistingBranch("nope".into())
+            )
+            .is_err()
         );
 
-        let det = add_worktree(&t.repo, &t.dir.path().join("wt-det"), WorktreeTarget::Detached(c1.clone())).unwrap();
+        let det = add_worktree(
+            &t.repo,
+            &t.dir.path().join("wt-det"),
+            WorktreeTarget::Detached(c1.clone()),
+        )
+        .unwrap();
         assert!(det.is_detached);
         assert_eq!(det.branch, None);
 
@@ -362,26 +411,62 @@ mod tests {
         let feature = Repo::open(&new_path).unwrap();
         for (i, msg) in ["f1", "f2"].iter().enumerate() {
             std::fs::write(new_path.join(format!("f{i}.txt")), "x").unwrap();
-            crate::testutil::test_env(feature.git()).args(["add", "-A"]).run().unwrap();
-            crate::testutil::test_env(feature.git()).args(["commit", "-qm", msg]).run().unwrap();
+            crate::testutil::test_env(feature.git())
+                .args(["add", "-A"])
+                .run()
+                .unwrap();
+            crate::testutil::test_env(feature.git())
+                .args(["commit", "-qm", msg])
+                .run()
+                .unwrap();
         }
         t.commit("main2", &[("b.txt", "2")]);
 
         let wts = list_worktrees_with_base(t.path(), Some("main")).unwrap();
-        let f = wts.iter().find(|w| w.branch.as_deref() == Some("feature")).unwrap();
-        assert_eq!(f.ahead_behind, Some(AheadBehind { ahead: 2, behind: 1 }));
+        let f = wts
+            .iter()
+            .find(|w| w.branch.as_deref() == Some("feature"))
+            .unwrap();
+        assert_eq!(
+            f.ahead_behind,
+            Some(AheadBehind {
+                ahead: 2,
+                behind: 1
+            })
+        );
         let m = wts.iter().find(|w| w.is_main).unwrap();
-        assert_eq!(m.ahead_behind, Some(AheadBehind { ahead: 0, behind: 0 }));
+        assert_eq!(
+            m.ahead_behind,
+            Some(AheadBehind {
+                ahead: 0,
+                behind: 0
+            })
+        );
         let d = wts.iter().find(|w| w.is_detached).unwrap();
-        assert_eq!(d.ahead_behind, Some(AheadBehind { ahead: 0, behind: 1 }));
+        assert_eq!(
+            d.ahead_behind,
+            Some(AheadBehind {
+                ahead: 0,
+                behind: 1
+            })
+        );
 
         // Unknown base -> None; None base uses upstream (feature tracks main).
         let wts = list_worktrees_with_base(t.path(), Some("does-not-exist")).unwrap();
         assert!(wts.iter().all(|w| w.ahead_behind.is_none()));
         t.git(&["branch", "--set-upstream-to=main", "feature"]);
         let wts = list_worktrees_with_base(t.path(), None).unwrap();
-        let f = wts.iter().find(|w| w.branch.as_deref() == Some("feature")).unwrap();
-        assert_eq!(f.ahead_behind, Some(AheadBehind { ahead: 2, behind: 1 }));
+        let f = wts
+            .iter()
+            .find(|w| w.branch.as_deref() == Some("feature"))
+            .unwrap();
+        assert_eq!(
+            f.ahead_behind,
+            Some(AheadBehind {
+                ahead: 2,
+                behind: 1
+            })
+        );
         let m = wts.iter().find(|w| w.is_main).unwrap();
         assert_eq!(m.ahead_behind, None, "main has no upstream");
     }
@@ -391,17 +476,31 @@ mod tests {
         let t = TestRepo::new();
         t.commit("one", &[("a.txt", "1")]);
         let p = t.dir.path().join("wt");
-        add_worktree(&t.repo, &p, WorktreeTarget::NewBranch { name: "x".into(), start: None }).unwrap();
+        add_worktree(
+            &t.repo,
+            &p,
+            WorktreeTarget::NewBranch {
+                name: "x".into(),
+                start: None,
+            },
+        )
+        .unwrap();
 
         lock_worktree(&t.repo, &p, Some("agent running")).unwrap();
         let wts = list_worktrees(t.path()).unwrap();
         assert_eq!(wts[1].locked.as_deref(), Some("agent running"));
-        assert!(remove_worktree(&t.repo, &p, true).is_err(), "locked worktree is kept");
+        assert!(
+            remove_worktree(&t.repo, &p, true).is_err(),
+            "locked worktree is kept"
+        );
         unlock_worktree(&t.repo, &p).unwrap();
         assert_eq!(list_worktrees(t.path()).unwrap()[1].locked, None);
 
         std::fs::write(p.join("dirty.txt"), "x").unwrap();
-        assert!(remove_worktree(&t.repo, &p, false).is_err(), "dirty worktree needs force");
+        assert!(
+            remove_worktree(&t.repo, &p, false).is_err(),
+            "dirty worktree needs force"
+        );
         remove_worktree(&t.repo, &p, true).unwrap();
         assert!(!p.exists());
         assert_eq!(list_worktrees(t.path()).unwrap().len(), 1);
