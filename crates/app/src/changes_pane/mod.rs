@@ -1,0 +1,1458 @@
+//! CONTRACT: `ChangesPane` is the right-hand detail pane when the selection
+//! is the working copy (`Selection::WorkingCopy` or a
+//! `Selection::File { origin: FileOrigin::WorkingCopy { .. }, .. }`):
+//! staged / unstaged / conflicted file lists, the diff of the selected file
+//! and the commit message box.
+//!
+//! * Construction: `ChangesPane::new(repo: Entity<RepoView>, window, cx)`,
+//!   called while `RepoView` is still being built: do not read `repo` in
+//!   `new`. It owns a [`DiffView`] created in `new`.
+//! * Data: `repo.read(cx).model().status` (`git_core::status::Status`:
+//!   `staged()`, `unstaged()`, `conflicted()`, `untracked()`), `op_state`
+//!   (merge/rebase in progress), `current_branch()`.
+//! * Events: `RepoEvent::ModelChanged` (lists changed),
+//!   `RepoEvent::SelectionChanged` (selected file changed → update the
+//!   `DiffView` source).
+//! * Selection: `RepoView::select(sel.with_file(path, staged).unwrap())` to
+//!   select a file, `sel.without_file()` to go back to the list.
+//! * Writes (stage, unstage, discard, commit, amend, resolve conflicts) go
+//!   through `RepoView::run_git_op*`; stage/unstage use
+//!   `GitOp::new(..).refresh(RefreshScope::STATUS)`, commit uses
+//!   `GitOp::undoable(..)` (default full refresh).
+//! * Colours: status letters via `theme::file_state(state, cx)` plus
+//!   `theme::file_state_glyph(state)` (A/M/D/R/U), never colour alone.
+//!
+//! Layout, top to bottom: a toolbar (list/tree, sort), the file lists
+//! (Conflicts, Unstaged, Staged; each with its own scroll area), a splitter,
+//! the [`DiffView`] of the single selected file, and the commit box.
+//!
+//! Plain, tested logic lives in the submodules: `lists` (sections, sorting,
+//! tree rows, ignore patterns), `selection` (multi-select), `commit_box`
+//! (draft, counter, button state, amend / merge prefill, per-repo drafts),
+//! `menu` (context menu contents) and `ops` (git writes, open / reveal).
+//!
+//! Keys (context `ChangesList`, the lists only, so text fields keep theirs):
+//! ↑/↓ move, ⇧↑/⇧↓ extend, Space/Enter stage or unstage, ⌘A select all,
+//! ⌘⌫ discard, ⌘↩ commit. ⌘↩ in the summary or description commits too.
+
+mod commit_box;
+mod lists;
+mod menu;
+mod ops;
+mod selection;
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use git_core::commit::CommitOptions;
+use git_core::ops::OpState;
+use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, ResizableState, Selectable as _, Sizable as _, h_flex,
+    resizable_panel, v_flex, v_resizable,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable,
+    FontWeight, Global, Hsla, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
+    MouseDownEvent, ParentElement as _, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
+    WeakEntity, Window, div, px, uniform_list,
+};
+
+use crate::actions::{Confirm, SelectNext, SelectPrevious};
+use crate::diff_view::{DiffSource, DiffView, DiffViewEvent, StagingMode};
+use crate::repo_view::{FileOrigin, GitOp, RepoEvent, RepoView, Selection, push_branch};
+use crate::theme;
+use commit_box::{
+    ButtonState, CommitContext, Concluding, CounterLevel, DraftState, DraftStore, button_state,
+    counter_hint, summary_counter,
+};
+use lists::{FileItem, Row, RowKind, Section, SortMode, ViewMode};
+use menu::{MenuCmd, MenuEntry};
+use selection::{ClickMods, FlatRow, ListSelection};
+
+const ROW_HEIGHT: f32 = 24.;
+const HEADER_HEIGHT: f32 = 28.;
+const INDENT: f32 = 14.;
+const KEY_CONTEXT: &str = "ChangesList";
+
+gpui_kit::actions!(
+    changes_pane,
+    [
+        ExtendSelectionUp,
+        ExtendSelectionDown,
+        ToggleStage,
+        SelectAllFiles,
+        DiscardSelected,
+        CommitStaged,
+    ]
+);
+
+/// Marks that the pane's key bindings are registered (once per app).
+struct KeysBound;
+impl Global for KeysBound {}
+
+/// Commit drafts of every repository opened this session.
+#[derive(Default)]
+struct Drafts(DraftStore);
+impl Global for Drafts {}
+
+fn ensure_keys(cx: &mut App) {
+    if cx.has_global::<KeysBound>() {
+        return;
+    }
+    cx.set_global(KeysBound);
+    let c = Some(KEY_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("up", SelectPrevious, c),
+        KeyBinding::new("down", SelectNext, c),
+        KeyBinding::new("shift-up", ExtendSelectionUp, c),
+        KeyBinding::new("shift-down", ExtendSelectionDown, c),
+        KeyBinding::new("space", ToggleStage, c),
+        KeyBinding::new("enter", Confirm, c),
+        KeyBinding::new("cmd-a", SelectAllFiles, c),
+        KeyBinding::new("cmd-backspace", DiscardSelected, c),
+        KeyBinding::new("cmd-enter", CommitStaged, c),
+    ]);
+}
+
+fn ix(s: Section) -> usize {
+    match s {
+        Section::Conflicts => 0,
+        Section::Unstaged => 1,
+        Section::Staged => 2,
+    }
+}
+
+/// Files being dragged from one list to the other (also the drag preview).
+#[derive(Clone)]
+struct DraggedFiles {
+    from: Section,
+    paths: Vec<String>,
+}
+
+impl Render for DraggedFiles {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let text = match self.paths.as_slice() {
+            [one] => lists::file_name(one).to_string(),
+            many => format!("{} files", many.len()),
+        };
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .text_sm()
+            .bg(cx.theme().popover)
+            .text_color(cx.theme().popover_foreground)
+            .border_1()
+            .border_color(cx.theme().border)
+            .child(text)
+    }
+}
+
+pub struct ChangesPane {
+    repo: Entity<RepoView>,
+    diff: Entity<DiffView>,
+    workdir: Option<PathBuf>,
+    items: [Vec<FileItem>; 3],
+    rows: [Vec<Row>; 3],
+    view: ViewMode,
+    sort: SortMode,
+    collapsed: HashSet<String>,
+    collapsed_sections: HashSet<Section>,
+    selection: ListSelection,
+    /// The repo selection we set last (to tell our own changes from others).
+    pushed: Option<Selection>,
+    list_focus: FocusHandle,
+    scrolls: [UniformListScrollHandle; 3],
+    split: Entity<ResizableState>,
+    summary: Entity<InputState>,
+    description: Entity<TextareaState>,
+    draft: DraftState,
+    _prefill_task: Option<Task<()>>,
+    _amend_task: Option<Task<()>>,
+    _subs: Vec<Subscription>,
+}
+
+impl Focusable for ChangesPane {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.list_focus.clone()
+    }
+}
+
+impl ChangesPane {
+    pub fn new(repo: Entity<RepoView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        ensure_keys(cx);
+        let diff = cx.new(|cx| DiffView::new(repo.clone(), window, cx));
+        let summary = cx.new(|cx| InputState::new(window, cx).placeholder("Summary (required)"));
+        let description = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Description")
+                .auto_grow(3, 10)
+        });
+        let subs = vec![
+            cx.subscribe_in(
+                &repo,
+                window,
+                |this, _, ev: &RepoEvent, window, cx| match ev {
+                    RepoEvent::ModelChanged => this.on_model_changed(window, cx),
+                    RepoEvent::SelectionChanged => this.on_selection_changed(cx),
+                    RepoEvent::OperationsChanged => cx.notify(),
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(&diff, window, |this, _, ev: &DiffViewEvent, window, cx| {
+                this.on_diff_event(ev, window, cx)
+            }),
+            cx.subscribe_in(
+                &summary,
+                window,
+                |this, state, ev: &InputEvent, window, cx| match ev {
+                    InputEvent::Change => {
+                        this.draft.draft.summary = state.read(cx).value().to_string();
+                        this.save_draft(cx);
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter {
+                        secondary: true, ..
+                    } => this.commit(false, window, cx),
+                    InputEvent::PressEnter { .. } => {
+                        this.description.update(cx, |d, cx| d.focus(window, cx))
+                    }
+                    _ => {}
+                },
+            ),
+            cx.subscribe_in(
+                &description,
+                window,
+                |this, state, ev: &InputEvent, window, cx| match ev {
+                    InputEvent::Change => {
+                        this.draft.draft.description = state.read(cx).value().to_string();
+                        this.save_draft(cx);
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter {
+                        secondary: true, ..
+                    } => this.commit(false, window, cx),
+                    _ => {}
+                },
+            ),
+        ];
+        Self {
+            repo,
+            diff,
+            workdir: None,
+            items: Default::default(),
+            rows: Default::default(),
+            view: ViewMode::default(),
+            sort: SortMode::default(),
+            collapsed: HashSet::new(),
+            collapsed_sections: HashSet::new(),
+            selection: ListSelection::default(),
+            pushed: None,
+            list_focus: cx.focus_handle(),
+            scrolls: Default::default(),
+            split: cx.new(|_| ResizableState::default()),
+            summary,
+            description,
+            draft: DraftState::default(),
+            _prefill_task: None,
+            _amend_task: None,
+            _subs: subs,
+        }
+    }
+
+    // ------------------------------------------------------------- model
+
+    fn on_model_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workdir.is_none() {
+            let workdir = self.repo.read(cx).repo().workdir.clone();
+            self.draft = cx.default_global::<Drafts>().0.get(&workdir);
+            self.workdir = Some(workdir);
+            self.push_draft_to_inputs(window, cx);
+        }
+        let old = self.flat();
+        {
+            let status = &self.repo.read(cx).model().status;
+            for s in Section::ALL {
+                self.items[ix(s)] = lists::section_items(status, s);
+            }
+        }
+        self.rebuild_rows();
+        let new = self.flat();
+        self.selection.revalidate(&old, &new, true);
+        self.sync_selection(cx);
+        self.load_prefill(window, cx);
+        cx.notify();
+    }
+
+    fn rebuild_rows(&mut self) {
+        for s in Section::ALL {
+            self.rows[ix(s)] =
+                lists::build_rows(s, &self.items[ix(s)], self.sort, self.view, &self.collapsed);
+        }
+    }
+
+    /// Rebuilds after a view change (sort, view mode, folder toggles):
+    /// rows that disappeared are deselected, nothing else moves.
+    fn relayout(&mut self, cx: &mut Context<Self>) {
+        let old = self.flat();
+        self.rebuild_rows();
+        let new = self.flat();
+        self.selection.revalidate(&old, &new, false);
+        self.sync_selection(cx);
+        cx.notify();
+    }
+
+    fn section_visible(&self, s: Section) -> bool {
+        s != Section::Conflicts || !self.items[ix(s)].is_empty()
+    }
+
+    /// Every navigable row, top to bottom.
+    fn flat(&self) -> Vec<FlatRow> {
+        Section::ALL
+            .into_iter()
+            .filter(|s| self.section_visible(*s) && !self.collapsed_sections.contains(s))
+            .flat_map(|s| self.rows[ix(s)].iter().map(move |r| (s, r.key.clone())))
+            .collect()
+    }
+
+    fn keys(&self, s: Section) -> Vec<String> {
+        self.rows[ix(s)].iter().map(|r| r.key.clone()).collect()
+    }
+
+    fn selected_rows(&self) -> Vec<Row> {
+        let Some(s) = self.selection.section() else {
+            return Vec::new();
+        };
+        self.rows[ix(s)]
+            .iter()
+            .filter(|r| self.selection.contains(&r.key))
+            .cloned()
+            .collect()
+    }
+
+    fn single_selected_file(&self) -> Option<(Section, FileItem)> {
+        let s = self.selection.section()?;
+        let key = self.selection.single()?;
+        let row = self.rows[ix(s)].iter().find(|r| r.key == key)?;
+        row.file().map(|f| (s, f.clone()))
+    }
+
+    // ------------------------------------------------------------- selection
+
+    /// Pushes the local selection to the repo selection and the diff view.
+    fn sync_selection(&mut self, cx: &mut Context<Self>) {
+        let single = self.single_selected_file();
+        let (source, mode) = match &single {
+            Some((s, f)) => (
+                Some(DiffSource::WorkingCopy {
+                    path: f.path.clone(),
+                    staged: s.is_staged(),
+                }),
+                match s {
+                    Section::Unstaged => Some(StagingMode::Unstaged),
+                    Section::Staged => Some(StagingMode::Staged),
+                    Section::Conflicts => None,
+                },
+            ),
+            None => (None, None),
+        };
+        self.diff.update(cx, |d, cx| {
+            d.set_staging_mode(mode, cx);
+            d.set_source(source, cx);
+        });
+        // Only steer the shared selection while the working copy is shown.
+        if !self.repo.read(cx).selection().is_working_copy() {
+            return;
+        }
+        let wanted = match single {
+            Some((s, f)) => Selection::File {
+                origin: FileOrigin::WorkingCopy {
+                    staged: s.is_staged(),
+                },
+                path: f.path,
+            },
+            None => Selection::WorkingCopy,
+        };
+        self.pushed = Some(wanted.clone());
+        if self.repo.read(cx).selection() != &wanted {
+            self.repo.update(cx, |rv, cx| rv.select(wanted, cx));
+        }
+    }
+
+    /// Someone else changed the repo selection: follow it.
+    fn on_selection_changed(&mut self, cx: &mut Context<Self>) {
+        let sel = self.repo.read(cx).selection().clone();
+        if self.pushed.as_ref() == Some(&sel) {
+            return;
+        }
+        match sel.file() {
+            Some((FileOrigin::WorkingCopy { staged }, path)) => {
+                let conflicted = self.items[ix(Section::Conflicts)]
+                    .iter()
+                    .any(|i| i.path == path);
+                let section = if conflicted {
+                    Section::Conflicts
+                } else if *staged {
+                    Section::Staged
+                } else {
+                    Section::Unstaged
+                };
+                self.selection.select_only(section, &section.file_key(path));
+                self.scroll_to_focus();
+            }
+            _ if sel == Selection::WorkingCopy => self.selection.clear(),
+            _ => return,
+        }
+        self.sync_selection(cx);
+        cx.notify();
+    }
+
+    fn scroll_to_focus(&self) {
+        let (Some(s), Some(key)) = (self.selection.section(), self.selection.focus()) else {
+            return;
+        };
+        if let Some(i) = self.rows[ix(s)].iter().position(|r| r.key == key) {
+            self.scrolls[ix(s)].scroll_to_item(i, ScrollStrategy::Nearest);
+        }
+    }
+
+    fn click_row(
+        &mut self,
+        section: Section,
+        row_ix: usize,
+        ev: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.rows[ix(section)].get(row_ix).cloned() else {
+            return;
+        };
+        window.focus(&self.list_focus, cx);
+        let m = ev.modifiers();
+        let mods = ClickMods {
+            toggle: m.secondary(cx),
+            range: m.shift,
+        };
+        if ev.click_count() >= 2 && !mods.toggle && !mods.range {
+            match &row.kind {
+                RowKind::Folder { .. } => self.toggle_folder(&row.key, cx),
+                RowKind::File(f) if section == Section::Conflicts => {
+                    // The conflict tool will open here; for now select the file.
+                    self.selection.select_only(section, &row.key);
+                    self.pushed = None;
+                    let sel = Selection::File {
+                        origin: FileOrigin::WorkingCopy { staged: false },
+                        path: f.path.clone(),
+                    };
+                    self.repo.update(cx, |rv, cx| rv.select(sel, cx));
+                }
+                RowKind::File(_) => {
+                    let cmd = menu::toggle_cmd(section, row.paths(), &self.items[ix(section)]);
+                    self.run_cmd(cmd, window, cx);
+                }
+            }
+            return;
+        }
+        let keys = self.keys(section);
+        self.selection.click(section, &row.key, &keys, mods);
+        self.sync_selection(cx);
+        cx.notify();
+    }
+
+    fn right_click(&mut self, section: Section, row_ix: usize, cx: &mut Context<Self>) {
+        let Some(key) = self.rows[ix(section)].get(row_ix).map(|r| r.key.clone()) else {
+            return;
+        };
+        if !self.selection.contains(&key) {
+            self.selection.select_only(section, &key);
+            self.sync_selection(cx);
+            cx.notify();
+        }
+    }
+
+    fn step(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+        if self.selection.step(&self.flat(), delta, extend) {
+            self.scroll_to_focus();
+            self.sync_selection(cx);
+            cx.notify();
+        }
+    }
+
+    fn select_all(&mut self, cx: &mut Context<Self>) {
+        let s = self.selection.section().unwrap_or(Section::Unstaged);
+        let keys = self.keys(s);
+        self.selection.select_all(s, &keys);
+        self.sync_selection(cx);
+        cx.notify();
+    }
+
+    fn toggle_folder(&mut self, key: &str, cx: &mut Context<Self>) {
+        if !self.collapsed.remove(key) {
+            self.collapsed.insert(key.to_string());
+        }
+        self.relayout(cx);
+    }
+
+    fn toggle_section(&mut self, s: Section, cx: &mut Context<Self>) {
+        if !self.collapsed_sections.remove(&s) {
+            self.collapsed_sections.insert(s);
+            if self.selection.section() == Some(s) {
+                self.selection.clear();
+                self.sync_selection(cx);
+            }
+        }
+        cx.notify();
+    }
+
+    fn set_view(&mut self, view: ViewMode, cx: &mut Context<Self>) {
+        if self.view != view {
+            self.view = view;
+            self.relayout(cx);
+        }
+    }
+
+    fn set_sort(&mut self, sort: SortMode, cx: &mut Context<Self>) {
+        if self.sort != sort {
+            self.sort = sort;
+            self.relayout(cx);
+        }
+    }
+
+    // ------------------------------------------------------------- actions
+
+    /// Space / Enter: stage the selected unstaged files, unstage the staged
+    /// ones, mark conflicts resolved.
+    fn toggle_stage_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(s) = self.selection.section() else {
+            return;
+        };
+        if self.selection.is_empty() {
+            return;
+        }
+        let paths = menu::row_paths(&self.selected_rows());
+        if paths.is_empty() {
+            return;
+        }
+        let cmd = menu::toggle_cmd(s, paths, &self.items[ix(s)]);
+        self.run_cmd(cmd, window, cx);
+    }
+
+    fn discard_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selection.section() != Some(Section::Unstaged) {
+            return;
+        }
+        let paths = menu::row_paths(&self.selected_rows());
+        let (tracked, untracked) =
+            menu::split_untracked(&paths, &self.items[ix(Section::Unstaged)]);
+        self.run_cmd(MenuCmd::Discard { tracked, untracked }, window, cx);
+    }
+
+    fn drop_files(
+        &mut self,
+        to: Section,
+        d: &DraggedFiles,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let cmd = match (d.from, to) {
+            (Section::Unstaged, Section::Staged) => MenuCmd::Stage(d.paths.clone()),
+            (Section::Conflicts, Section::Staged) => MenuCmd::MarkResolved(d.paths.clone()),
+            (Section::Staged, Section::Unstaged) => menu::toggle_cmd(
+                Section::Staged,
+                d.paths.clone(),
+                &self.items[ix(Section::Staged)],
+            ),
+            _ => return,
+        };
+        self.run_cmd(cmd, window, cx);
+    }
+
+    fn run_cmd(&mut self, cmd: MenuCmd, window: &mut Window, cx: &mut Context<Self>) {
+        let workdir = self.repo.read(cx).repo().workdir.clone();
+        match cmd {
+            MenuCmd::Stage(p) => self.repo.update(cx, |rv, cx| ops::stage(rv, p, window, cx)),
+            MenuCmd::Unstage(p) => self
+                .repo
+                .update(cx, |rv, cx| ops::unstage(rv, p, window, cx)),
+            MenuCmd::StageAll => self
+                .repo
+                .update(cx, |rv, cx| ops::stage_all(rv, window, cx)),
+            MenuCmd::UnstageAll => self
+                .repo
+                .update(cx, |rv, cx| ops::unstage_all(rv, window, cx)),
+            MenuCmd::MarkResolved(p) => self
+                .repo
+                .update(cx, |rv, cx| ops::mark_resolved(rv, p, window, cx)),
+            MenuCmd::Resolve(path) => {
+                let key = Section::Conflicts.file_key(&path);
+                self.selection.select_only(Section::Conflicts, &key);
+                self.sync_selection(cx);
+            }
+            MenuCmd::Discard { tracked, untracked } => self.repo.update(cx, |rv, cx| {
+                ops::discard(rv, tracked, untracked, window, cx)
+            }),
+            MenuCmd::Ignore(pattern, target) => self
+                .repo
+                .update(cx, |rv, cx| ops::ignore(rv, pattern, target, window, cx)),
+            MenuCmd::Open(p) => ops::open_path(ops::OpenKind::Open, workdir.join(p), window, cx),
+            MenuCmd::Reveal(p) => {
+                ops::open_path(ops::OpenKind::Reveal, workdir.join(p), window, cx)
+            }
+            MenuCmd::CopyPaths(p) => ops::copy_text(p.join("\n"), cx),
+            MenuCmd::CopyFullPaths(p) => ops::copy_text(
+                p.iter()
+                    .map(|p| workdir.join(p).display().to_string())
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                cx,
+            ),
+        }
+        cx.notify();
+    }
+
+    fn on_diff_event(&mut self, ev: &DiffViewEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            DiffViewEvent::LinesAction {
+                file,
+                selection,
+                action,
+            } => {
+                let (file, selection, action) = (file.clone(), selection.clone(), *action);
+                self.repo.update(cx, |rv, cx| {
+                    ops::line_action(rv, file, selection, action, window, cx)
+                });
+            }
+        }
+    }
+
+    fn context_menu(
+        &self,
+        pane: WeakEntity<Self>,
+        section: Section,
+        row_ix: usize,
+        menu: PopupMenu,
+    ) -> PopupMenu {
+        let Some(row) = self.rows[ix(section)].get(row_ix) else {
+            return menu;
+        };
+        let rows = if self.selection.contains(&row.key) {
+            self.selected_rows()
+        } else {
+            vec![row.clone()]
+        };
+        let entries = menu::menu_entries(section, &rows, &self.items[ix(section)]);
+        fill_menu(pane, entries, menu)
+    }
+
+    fn header_menu(&self, pane: WeakEntity<Self>, s: Section, menu: PopupMenu) -> PopupMenu {
+        let entries = menu::header_menu_entries(s, &self.items[ix(s)]);
+        fill_menu(pane, entries, menu)
+    }
+
+    // ------------------------------------------------------------- commit
+
+    fn save_draft(&self, cx: &mut Context<Self>) {
+        if let Some(w) = &self.workdir {
+            cx.default_global::<Drafts>().0.put(w, self.draft.clone());
+        }
+    }
+
+    fn push_draft_to_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (s, d) = (
+            self.draft.draft.summary.clone(),
+            self.draft.draft.description.clone(),
+        );
+        self.summary.update(cx, |i, cx| {
+            if i.value().as_ref() != s {
+                i.set_value(s, window, cx)
+            }
+        });
+        self.description.update(cx, |i, cx| {
+            if i.value().as_ref() != d {
+                i.set_value(d, window, cx)
+            }
+        });
+        cx.notify();
+    }
+
+    /// Loads git's prepared message (merge, cherry-pick, revert, squash) in
+    /// the background and fills an empty box with it.
+    fn load_prefill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let repo = self.repo.read(cx).repo().clone();
+        let work =
+            cx.background_spawn(
+                async move { git_core::commit::prefill_message(&repo).ok().flatten() },
+            );
+        self._prefill_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let prefill = work.await;
+            this.update_in(cx, |this, window, cx| {
+                let before = this.draft.clone();
+                this.draft.apply_prefill(prefill.as_deref());
+                if this.draft != before {
+                    this.save_draft(cx);
+                    this.push_draft_to_inputs(window, cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn set_amend(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !on {
+            self.draft.set_amend(false, None);
+            self.save_draft(cx);
+            self.push_draft_to_inputs(window, cx);
+            return;
+        }
+        let repo = self.repo.read(cx).repo().clone();
+        let work = cx
+            .background_spawn(async move { git_core::commit::head_message(&repo).ok().flatten() });
+        self._amend_task = Some(cx.spawn_in(window, async move |this, cx| {
+            let message = work.await;
+            this.update_in(cx, |this, window, cx| {
+                this.draft.set_amend(true, message.as_deref());
+                this.save_draft(cx);
+                this.push_draft_to_inputs(window, cx);
+            })
+            .ok();
+        }));
+    }
+
+    fn commit_context(&self, cx: &App) -> CommitContext {
+        let rv = self.repo.read(cx);
+        let model = rv.model();
+        CommitContext {
+            staged: self.items[ix(Section::Staged)].len(),
+            conflicts: self.items[ix(Section::Conflicts)].len(),
+            branch: model.current_branch().map(str::to_string),
+            head_short: model.head_oid().map(|o| o.short().to_string()),
+            concluding: match &model.op_state {
+                Some(OpState::Merge { .. }) => Some(Concluding::Merge),
+                Some(OpState::CherryPick { .. }) => Some(Concluding::CherryPick),
+                Some(OpState::Revert { .. }) => Some(Concluding::Revert),
+                Some(OpState::Rebase(_)) => Some(Concluding::Rebase),
+                _ => None,
+            },
+            busy: !rv.running_ops().is_empty(),
+        }
+    }
+
+    fn commit(&mut self, push: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let ctx = self.commit_context(cx);
+        let state = button_state(&self.draft.draft, &ctx);
+        if !state.enabled || (push && !state.can_push) {
+            return;
+        }
+        let d = &self.draft.draft;
+        let opts = CommitOptions {
+            summary: d.summary.trim().to_string(),
+            description: d.description.clone(),
+            amend: d.amend,
+            signoff: d.signoff,
+            no_verify: d.no_verify,
+            ..Default::default()
+        };
+        let label = if d.amend {
+            "Amend commit".to_string()
+        } else {
+            format!("Commit {}", opts.summary)
+        };
+        let pane = cx.entity().downgrade();
+        let branch = ctx.branch.clone();
+        self.repo.update(cx, |rv, cx| {
+            rv.run_git_op_then(
+                GitOp::undoable(label),
+                move |c| Ok(git_core::commit::commit(&c.repo, &opts)?),
+                move |rv, _oid, window, cx| {
+                    pane.update(cx, |p, cx| p.after_commit(window, cx)).ok();
+                    if push && let Some(b) = branch {
+                        push_branch(rv, b, window, cx);
+                    }
+                },
+                window,
+                cx,
+            )
+            .detach();
+        });
+    }
+
+    fn after_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.draft.clear_after_commit();
+        self.save_draft(cx);
+        self.push_draft_to_inputs(window, cx);
+    }
+
+    // ------------------------------------------------------------- render
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let total: usize = Section::ALL.iter().map(|s| self.items[ix(*s)].len()).sum();
+        let sort = self.sort;
+        let pane = cx.entity().downgrade();
+        h_flex()
+            .h(px(32.))
+            .px_2()
+            .gap_1()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Working Copy"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(if total == 1 {
+                        "1 change".to_string()
+                    } else {
+                        format!("{total} changes")
+                    }),
+            )
+            .child(
+                Button::new("view-list")
+                    .label("List")
+                    .ghost()
+                    .xsmall()
+                    .selected(self.view == ViewMode::List)
+                    .tooltip("Show files as a flat list")
+                    .on_click(cx.listener(|this, _, _, cx| this.set_view(ViewMode::List, cx))),
+            )
+            .child(
+                Button::new("view-tree")
+                    .label("Tree")
+                    .ghost()
+                    .xsmall()
+                    .selected(self.view == ViewMode::Tree)
+                    .tooltip("Group files by folder")
+                    .on_click(cx.listener(|this, _, _, cx| this.set_view(ViewMode::Tree, cx))),
+            )
+            .child(
+                Button::new("sort")
+                    .label("Sort")
+                    .ghost()
+                    .xsmall()
+                    .dropdown_caret(true)
+                    .dropdown_menu(move |menu, _, _| {
+                        let mut menu = menu;
+                        for mode in SortMode::ALL {
+                            let pane = pane.clone();
+                            menu = menu.item(
+                                PopupMenuItem::new(mode.label())
+                                    .checked(sort == mode)
+                                    .on_click(move |_, _, cx| {
+                                        pane.update(cx, |p, cx| p.set_sort(mode, cx)).ok();
+                                    }),
+                            );
+                        }
+                        menu
+                    }),
+            )
+            .into_any_element()
+    }
+
+    fn render_header(&self, s: Section, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let count = self.items[ix(s)].len();
+        let collapsed = self.collapsed_sections.contains(&s);
+        let title_color = if s == Section::Conflicts {
+            theme::conflict(cx)
+        } else {
+            theme.foreground
+        };
+        let mut row = h_flex()
+            .id(SharedString::from(format!("header-{}", s.title())))
+            .h(px(HEADER_HEIGHT))
+            .flex_none()
+            .px_2()
+            .gap_1()
+            .bg(theme.secondary)
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .w(px(12.))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(if collapsed { "▸" } else { "▾" }),
+            )
+            .when(s == Section::Conflicts, |d| {
+                d.child(status_badge("U", theme::conflict(cx)))
+            })
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(title_color)
+                    .child(s.title()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(count.to_string()),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(s, cx)));
+        match s {
+            Section::Unstaged => {
+                row = row.child(
+                    Button::new("stage-all")
+                        .label("Stage All")
+                        .ghost()
+                        .xsmall()
+                        .disabled(count == 0)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.repo
+                                .update(cx, |rv, cx| ops::stage_all(rv, window, cx));
+                        })),
+                );
+            }
+            Section::Staged => {
+                row = row.child(
+                    Button::new("unstage-all")
+                        .label("Unstage All")
+                        .ghost()
+                        .xsmall()
+                        .disabled(count == 0)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.repo
+                                .update(cx, |rv, cx| ops::unstage_all(rv, window, cx));
+                        })),
+                );
+            }
+            Section::Conflicts => {
+                row = row.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("double-click to resolve"),
+                );
+            }
+        }
+        let pane = cx.entity().downgrade();
+        row.context_menu(move |menu, _, cx| match pane.upgrade() {
+            Some(p) => p.read(cx).header_menu(pane.clone(), s, menu),
+            None => menu,
+        })
+        .into_any_element()
+    }
+
+    fn render_row(
+        &self,
+        s: Section,
+        row_ix: usize,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let row = &self.rows[ix(s)][row_ix];
+        let theme = cx.theme();
+        let selected = self.selection.contains(&row.key);
+        let muted = theme.muted_foreground;
+        let bg = if focused {
+            theme.list_active
+        } else {
+            theme.list_active.opacity(0.6)
+        };
+        let hover = theme.list_hover;
+
+        let mut el = h_flex()
+            .id(SharedString::from(row.key.clone()))
+            .h(px(ROW_HEIGHT))
+            .w_full()
+            .gap_1p5()
+            .pl(px(8. + row.depth as f32 * INDENT))
+            .pr_2()
+            .text_sm()
+            .when(selected, |d| d.bg(bg))
+            .when(!selected, |d| d.hover(move |st| st.bg(hover)));
+
+        let mut tooltip: Option<SharedString> = None;
+        match &row.kind {
+            RowKind::Folder {
+                name,
+                expanded,
+                files,
+                ..
+            } => {
+                let key = row.key.clone();
+                el = el
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("chev-{}", row.key)))
+                            .w(px(12.))
+                            .flex_none()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(if *expanded { "▾" } else { "▸" })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_folder(&key, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(format!("{name}/")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(files.len().to_string()),
+                    );
+            }
+            RowKind::File(f) => {
+                let color = if f.conflict.is_some() {
+                    theme::conflict(cx)
+                } else {
+                    theme::file_state(f.state, cx)
+                };
+                tooltip = Some(format!("{} — {}", f.describe(), f.path).into());
+                let show_dir = self.view == ViewMode::List && !f.dir().is_empty();
+                el = el
+                    .child(status_badge(f.letter(), color))
+                    .when_some(f.rename_from(), |d, from| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .max_w(px(160.))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_color(muted)
+                                .child(format!("{from} →")),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .when(f.state == git_core::status::FileState::Deleted, |d| {
+                                d.line_through()
+                            })
+                            .child(f.name().to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .text_xs()
+                            .text_color(muted)
+                            .when(show_dir, |d| d.child(f.dir().to_string())),
+                    )
+                    .when(f.submodule, |d| {
+                        d.child(div().text_xs().text_color(muted).child("submodule"))
+                    });
+            }
+        }
+
+        // Dragging a selected row drags the whole selection.
+        let paths = if selected {
+            menu::row_paths(&self.selected_rows())
+        } else {
+            row.paths()
+        };
+        let drag = DraggedFiles { from: s, paths };
+        let pane = cx.entity().downgrade();
+        el.when_some(tooltip, |d, t| {
+            d.tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(t.clone()).build(window, cx)
+            })
+        })
+        .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+            this.click_row(s, row_ix, ev, window, cx)
+        }))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, _: &MouseDownEvent, _, cx| this.right_click(s, row_ix, cx)),
+        )
+        .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
+        .context_menu(move |menu, _, cx| match pane.upgrade() {
+            Some(p) => p.read(cx).context_menu(pane.clone(), s, row_ix, menu),
+            None => menu,
+        })
+        .into_any_element()
+    }
+
+    fn render_section(&self, s: Section, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let count = self.rows[ix(s)].len();
+        let collapsed = self.collapsed_sections.contains(&s);
+        let empty_text = match s {
+            Section::Unstaged => "No unstaged changes",
+            Section::Staged => "Nothing staged. Drag files here or press Space.",
+            Section::Conflicts => "",
+        };
+        let accepts = move |from: Section| {
+            matches!(
+                (from, s),
+                (Section::Unstaged, Section::Staged)
+                    | (Section::Conflicts, Section::Staged)
+                    | (Section::Staged, Section::Unstaged)
+            )
+        };
+        let drop_bg = theme.drop_target;
+        let body: Option<AnyElement> = if collapsed {
+            None
+        } else if count == 0 {
+            Some(
+                div()
+                    .h(px(ROW_HEIGHT + 8.))
+                    .flex_none()
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(empty_text)
+                    .into_any_element(),
+            )
+        } else {
+            let list = uniform_list(
+                SharedString::from(format!("rows-{}", s.title())),
+                count,
+                cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
+                    let focused = this.list_focus.contains_focused(window, cx);
+                    range
+                        .map(|i| this.render_row(s, i, focused, cx))
+                        .collect::<Vec<_>>()
+                }),
+            )
+            .size_full()
+            .track_scroll(&self.scrolls[ix(s)]);
+            Some(match s {
+                Section::Conflicts => div()
+                    .flex_none()
+                    .h(px(count.min(5) as f32 * ROW_HEIGHT))
+                    .child(list)
+                    .into_any_element(),
+                _ => div()
+                    .flex_1()
+                    .min_h(px(ROW_HEIGHT * 2.))
+                    .child(list)
+                    .into_any_element(),
+            })
+        };
+        let grows = !collapsed && count > 0 && s != Section::Conflicts;
+        v_flex()
+            .id(SharedString::from(format!("section-{}", s.title())))
+            .when(grows, |d| {
+                d.flex_1().min_h(px(HEADER_HEIGHT + ROW_HEIGHT * 2.))
+            })
+            .when(!grows, |d| d.flex_none())
+            .child(self.render_header(s, cx))
+            .children(body)
+            .drag_over::<DraggedFiles>(move |style, d, _, _| {
+                if accepts(d.from) {
+                    style.bg(drop_bg)
+                } else {
+                    style
+                }
+            })
+            .on_drop(cx.listener(move |this, d: &DraggedFiles, window, cx| {
+                if accepts(d.from) {
+                    this.drop_files(s, d, window, cx);
+                }
+            }))
+            .into_any_element()
+    }
+
+    fn render_lists(&self, cx: &mut Context<Self>) -> AnyElement {
+        let sections: Vec<AnyElement> = Section::ALL
+            .into_iter()
+            .filter(|s| self.section_visible(*s))
+            .map(|s| self.render_section(s, cx))
+            .collect();
+        v_flex()
+            .key_context(KEY_CONTEXT)
+            .track_focus(&self.list_focus)
+            .size_full()
+            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, false, cx)))
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, false, cx)))
+            .on_action(cx.listener(|this, _: &ExtendSelectionUp, _, cx| this.step(-1, true, cx)))
+            .on_action(cx.listener(|this, _: &ExtendSelectionDown, _, cx| this.step(1, true, cx)))
+            .on_action(cx.listener(|this, _: &ToggleStage, window, cx| {
+                this.toggle_stage_selected(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &Confirm, window, cx| this.toggle_stage_selected(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &SelectAllFiles, _, cx| this.select_all(cx)))
+            .on_action(cx.listener(|this, _: &DiscardSelected, window, cx| {
+                this.discard_selected(window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &CommitStaged, window, cx| this.commit(false, window, cx)),
+            )
+            .children(sections)
+            .into_any_element()
+    }
+
+    fn render_diff(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.single_selected_file().is_some() {
+            return self.diff.clone().into_any_element();
+        }
+        let text = match self.selection.len() {
+            0 => "Select a file to see its changes.".to_string(),
+            1 => "Folder selected. Space stages or unstages its files.".to_string(),
+            n => format!("{n} items selected. Space stages or unstages them."),
+        };
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(text)
+            .into_any_element()
+    }
+
+    fn render_commit_box(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let ctx = self.commit_context(cx);
+        let state: ButtonState = button_state(&self.draft.draft, &ctx);
+        let draft = &self.draft.draft;
+        let (count, level) = summary_counter(&draft.summary);
+        let counter_color: Hsla = match level {
+            CounterLevel::Normal => muted,
+            CounterLevel::Long => theme::modified(cx),
+            CounterLevel::TooLong => theme::removed(cx),
+        };
+        let amend_note = draft.amend.then(|| {
+            let model = self.repo.read(cx).model();
+            match model.head_oid() {
+                Some(oid) => {
+                    let subject = model
+                        .commit(&oid)
+                        .map(|c| c.subject.clone())
+                        .unwrap_or_default();
+                    format!("Amending {}  {subject}", oid.short())
+                }
+                None => "Nothing to amend yet".to_string(),
+            }
+        });
+        let concluding_note = match ctx.concluding {
+            Some(Concluding::Merge) => Some("Concluding a merge"),
+            Some(Concluding::CherryPick) => Some("Concluding a cherry-pick"),
+            Some(Concluding::Revert) => Some("Concluding a revert"),
+            Some(Concluding::Rebase) => {
+                Some("Rebase in progress: commit, then Continue the rebase")
+            }
+            None => None,
+        };
+        let can_push = state.can_push;
+        let commit_button = Button::new("commit")
+            .primary()
+            .label(state.label.clone())
+            .disabled(!state.enabled)
+            .tooltip("Commit (⌘↩)")
+            .on_click(cx.listener(|this, _, window, cx| this.commit(false, window, cx)));
+        let pane = cx.entity().downgrade();
+        let commit = DropdownButton::new("commit-dropdown")
+            .button(commit_button)
+            .disabled(!state.enabled)
+            .dropdown_menu(move |menu, _, _| {
+                let pane = pane.clone();
+                menu.item(
+                    PopupMenuItem::new("Commit and Push")
+                        .disabled(!can_push)
+                        .on_click(move |_, window, cx| {
+                            pane.update(cx, |p, cx| p.commit(true, window, cx)).ok();
+                        }),
+                )
+            });
+
+        v_flex()
+            .flex_none()
+            .p_2()
+            .gap_1p5()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.summary).small()))
+                    .child(
+                        div()
+                            .min_w(px(28.))
+                            .text_xs()
+                            .text_color(counter_color)
+                            .when(level != CounterLevel::Normal, |d| {
+                                d.font_weight(FontWeight::BOLD)
+                            })
+                            .child(count.to_string()),
+                    ),
+            )
+            .when_some(counter_hint(level), |d, hint| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(counter_color)
+                        .child(format!("Summary {hint} characters")),
+                )
+            })
+            .child(Textarea::new(&self.description).small())
+            .child(
+                h_flex()
+                    .gap_3()
+                    .flex_wrap()
+                    .child(
+                        Checkbox::new("amend")
+                            .label("Amend")
+                            .checked(draft.amend)
+                            .on_click(cx.listener(|this, checked: &bool, window, cx| {
+                                this.set_amend(*checked, window, cx)
+                            })),
+                    )
+                    .child(
+                        Checkbox::new("signoff")
+                            .label("Sign-off")
+                            .checked(draft.signoff)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.draft.draft.signoff = *checked;
+                                this.save_draft(cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Checkbox::new("no-verify")
+                            .label("Skip hooks")
+                            .checked(draft.no_verify)
+                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                this.draft.draft.no_verify = *checked;
+                                this.save_draft(cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .when_some(amend_note, |d, note| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme::modified(cx))
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(note),
+                )
+            })
+            .when_some(concluding_note, |d, note| {
+                d.child(div().text_xs().text_color(theme::conflict(cx)).child(note))
+            })
+            .child(h_flex().justify_end().child(commit))
+            .when_some(state.reason, |d, reason| {
+                d.child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .flex()
+                        .justify_end()
+                        .child(reason),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+/// The boxed status letter (colour plus letter, never colour alone).
+fn status_badge(letter: &'static str, color: Hsla) -> impl IntoElement {
+    div()
+        .size(px(16.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(3.))
+        .border_1()
+        .border_color(color.opacity(0.7))
+        .bg(color.opacity(0.12))
+        .text_color(color)
+        .text_xs()
+        .font_weight(FontWeight::BOLD)
+        .child(letter)
+}
+
+impl Render for ChangesPane {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lists = self.render_lists(cx);
+        let diff = self.render_diff(cx);
+        let commit_box = self.render_commit_box(cx);
+        v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .child(self.render_toolbar(cx))
+            .child(
+                div().flex_1().min_h_0().child(
+                    v_resizable("changes-split")
+                        .with_state(&self.split)
+                        .child(
+                            resizable_panel()
+                                .size(px(240.))
+                                .size_range(px(90.)..px(2000.))
+                                .child(lists),
+                        )
+                        .child(
+                            resizable_panel()
+                                .size_range(px(80.)..gpui_kit::Pixels::MAX)
+                                .child(diff),
+                        ),
+                ),
+            )
+            .child(commit_box)
+    }
+}
+
+/// Adds `entries` to `menu`; a click runs [`ChangesPane::run_cmd`].
+fn fill_menu(pane: WeakEntity<ChangesPane>, entries: Vec<MenuEntry>, menu: PopupMenu) -> PopupMenu {
+    let mut menu = menu;
+    for e in entries {
+        menu = match e {
+            MenuEntry::Separator => menu.separator(),
+            MenuEntry::Item {
+                label,
+                enabled,
+                danger,
+                cmd,
+            } => {
+                let pane = pane.clone();
+                let mut item =
+                    PopupMenuItem::new(label)
+                        .disabled(!enabled)
+                        .on_click(move |_, window, cx| {
+                            let cmd = cmd.clone();
+                            pane.update(cx, |p, cx| p.run_cmd(cmd, window, cx)).ok();
+                        });
+                if danger {
+                    item = item.danger();
+                }
+                menu.item(item)
+            }
+        };
+    }
+    menu
+}

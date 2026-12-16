@@ -20,8 +20,8 @@
 use git_core::Oid;
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::{
-    Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, Subscription, Window,
-    div,
+    Context, Entity, EventEmitter, IntoElement, ParentElement as _, Render, Styled as _,
+    Subscription, Window, div,
 };
 
 use crate::repo_view::{RepoEvent, RepoView};
@@ -37,10 +37,44 @@ pub enum DiffSource {
     Stash { index: usize, path: Option<String> },
 }
 
+/// Which line actions the view offers for a working-copy diff (minimal stub
+/// of the shared contract; the real implementation replaces this file).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StagingMode {
+    /// Unstaged diff: stage and discard lines/hunks.
+    Unstaged,
+    /// Staged diff: unstage lines/hunks.
+    Staged,
+}
+
+/// What the user asked to do with selected lines.
+#[allow(dead_code)] // emitted by the real implementation
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineAction {
+    Stage,
+    Unstage,
+    Discard,
+}
+
+/// Events a [`DiffView`] emits; the owner runs the git operation.
+#[allow(dead_code)] // emitted by the real implementation
+#[derive(Debug, Clone)]
+pub enum DiffViewEvent {
+    LinesAction {
+        file: git_core::diff::FileDiff,
+        selection: git_core::stage::LineSelection,
+        action: LineAction,
+    },
+}
+
+impl EventEmitter<DiffViewEvent> for DiffView {}
+
 pub struct DiffView {
     #[allow(dead_code)] // used by the real implementation
     repo: Entity<RepoView>,
     source: Option<DiffSource>,
+    #[allow(dead_code)] // used by the real implementation
+    staging_mode: Option<StagingMode>,
     _subs: Vec<Subscription>,
 }
 
@@ -54,6 +88,7 @@ impl DiffView {
         Self {
             repo,
             source: None,
+            staging_mode: None,
             _subs: subs,
         }
     }
@@ -67,6 +102,16 @@ impl DiffView {
     pub fn set_source(&mut self, source: Option<DiffSource>, cx: &mut Context<Self>) {
         if self.source != source {
             self.source = source;
+            cx.notify();
+        }
+    }
+}
+
+impl DiffView {
+    /// Which line actions to offer (`None`: read-only).
+    pub fn set_staging_mode(&mut self, mode: Option<StagingMode>, cx: &mut Context<Self>) {
+        if self.staging_mode != mode {
+            self.staging_mode = mode;
             cx.notify();
         }
     }
