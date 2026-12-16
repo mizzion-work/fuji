@@ -1055,6 +1055,7 @@ impl Render for RepoView {
             .on_action(cx.listener(|_, _: &CommandPalette, w, cx| {
                 crate::palette::open(cx.entity(), w, cx);
             }))
+            .map(|d| crate::terminal::repo_view_actions(d, cx))
             .child(div().flex_1().min_h_0().child(body))
             .child(crate::status_bar::render(self, window, cx))
     }

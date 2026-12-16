@@ -229,6 +229,16 @@ pub fn context_menu(repo: &Entity<RepoView>, row: &Row, menu: PopupMenu, cx: &Ap
                     rv.open_repository(p.clone(), cx)
                 });
             }
+            if !prunable {
+                let p = path.clone();
+                m.item("Open Terminal Here", move |rv, w, cx| {
+                    crate::terminal::open_terminal_in(rv, p.clone(), None, w, cx)
+                });
+                let p = path.clone();
+                m.item("Start Agent Here…", move |rv, w, cx| {
+                    crate::terminal::start_agent_dialog(rv, Some(p.clone()), w, cx)
+                });
+            }
             let p = path.clone();
             if locked {
                 m.item("Unlock", move |rv, w, cx| {
