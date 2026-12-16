@@ -14,6 +14,7 @@ mod file_history;
 mod graph_pane;
 mod model;
 mod palette;
+mod rebase_view;
 mod repo_view;
 mod sidebar;
 mod state;

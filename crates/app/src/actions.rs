@@ -42,6 +42,7 @@ gpui_kit::actions!(
         SkipOperation,
         AbortOperation,
         FileHistory,
+        InteractiveRebase,
         // Edit
         Undo,
         Redo,
@@ -122,6 +123,7 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Stash Changes", Stash),
             MenuItem::action("New Branch…", NewBranch),
+            MenuItem::action("Interactive Rebase…", InteractiveRebase),
             MenuItem::separator(),
             MenuItem::action("Continue Operation", ContinueOperation),
             MenuItem::action("Skip Commit", SkipOperation),
@@ -174,6 +176,7 @@ pub fn all_commands() -> Vec<CommandEntry> {
         e("Repository", "Skip Commit", || Box::new(SkipOperation)),
         e("Repository", "Abort Operation", || Box::new(AbortOperation)),
         e("Repository", "File History…", || Box::new(FileHistory)),
+        e("Repository", "Interactive Rebase…", || Box::new(InteractiveRebase)),
         e("Edit", "Undo", || Box::new(Undo)),
         e("Edit", "Redo", || Box::new(Redo)),
     ]
