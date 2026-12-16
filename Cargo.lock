@@ -1433,6 +1433,8 @@ name = "git-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "serde",
+ "serde_json",
  "similar",
  "tempfile",
  "thiserror",
