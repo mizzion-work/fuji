@@ -1,34 +1,45 @@
-//! `Workspace`: the window root. Owns the repository tabs, the persisted
-//! [`AppState`], the app-wide askpass server and the theme.
+//! `Workspace`: the window root. Owns the repository tabs and their tab
+//! groups, the persisted [`AppState`], the askpass server, the theme, the
+//! background fetch schedule, clones in progress and the window title.
 //!
-//! Handles File/View/tab actions; Repository/Edit actions are handled by
-//! the active [`RepoView`] (deeper key context).
+//! Handles Fuji/File/View/tab actions; Repository/Edit actions are handled
+//! by the active [`RepoView`] (deeper key context).
+//!
+//! The primary window (the first one) restores and saves state.json and
+//! receives paths from later `fuji` invocations ([`open_in_primary`]).
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use git_core::Repo;
 use git_core::remote::NetOptions;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, Theme, ThemeMode, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Global,
+    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
+    Window, div, px,
 };
 
 use crate::actions::*;
 use crate::askpass::{self, AskpassBridge};
+use crate::background_fetch::{self, FetchScheduler};
+use crate::dialogs::{self, Field};
 use crate::repo_view::{PaneLayout, RepoEvent, RepoView};
-use crate::state::{AppState, ThemePref, WindowGeometry};
+use crate::state::{AppState, Settings, TabGroupState, ThemePref, WindowGeometry};
+use crate::tab_groups::{self, BarItem, GroupId, GroupSet, Member};
+use crate::theme;
 
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
 
@@ -36,21 +47,93 @@ struct OpenTab {
     view: Entity<RepoView>,
     /// Workdir, the identity of the tab (no duplicates).
     path: PathBuf,
+    group: Option<GroupId>,
     _sub: Subscription,
+}
+
+impl Member for OpenTab {
+    fn group(&self) -> Option<GroupId> {
+        self.group
+    }
+    fn set_group(&mut self, group: Option<GroupId>) {
+        self.group = group;
+    }
+}
+
+/// A clone in progress (shown next to the tabs).
+struct CloneJob {
+    id: u64,
+    name: String,
+    progress: Option<String>,
 }
 
 pub struct Workspace {
     tabs: Vec<OpenTab>,
     active: usize,
+    groups: GroupSet,
+    /// Restored group memberships of tabs still being opened.
+    pending_groups: Vec<(PathBuf, GroupId)>,
     state: AppState,
     state_path: Option<PathBuf>,
     net: Arc<NetOptions>,
     focus_handle: FocusHandle,
     opening: usize,
+    fetch: FetchScheduler,
+    clones: Vec<CloneJob>,
+    next_clone_id: u64,
+    window_title: String,
     _askpass: AskpassBridge,
     _askpass_task: Task<()>,
     _save_task: Option<Task<()>>,
+    _fetch_task: Task<()>,
     _subs: Vec<Subscription>,
+}
+
+/// The primary window's workspace (receives `fuji` command line requests).
+struct PrimaryWorkspace {
+    window: AnyWindowHandle,
+    workspace: WeakEntity<Workspace>,
+}
+
+impl Global for PrimaryWorkspace {}
+
+/// Whether the primary window still exists.
+pub fn has_primary(cx: &App) -> bool {
+    cx.try_global::<PrimaryWorkspace>()
+        .is_some_and(|p| p.workspace.upgrade().is_some())
+}
+
+/// Opens (or activates) `paths` as tabs of the primary window and brings
+/// it to the front. False if there is no primary window.
+pub fn open_in_primary(paths: Vec<PathBuf>, cx: &mut App) -> bool {
+    let Some((window, ws)) = cx
+        .try_global::<PrimaryWorkspace>()
+        .map(|p| (p.window, p.workspace.clone()))
+    else {
+        return false;
+    };
+    window
+        .update(cx, |_, window, cx| {
+            let ok = ws
+                .update(cx, |ws, cx| ws.open_paths(paths, Some(0), window, cx))
+                .is_ok();
+            window.activate_window();
+            ok
+        })
+        .unwrap_or(false)
+}
+
+/// "repo — branch" for the window title ("Fuji" without a tab).
+pub fn window_title(repo: Option<&str>, head: Option<&git_core::refs::HeadState>) -> String {
+    use git_core::refs::HeadState;
+    let Some(repo) = repo else {
+        return "Fuji".into();
+    };
+    match head {
+        Some(HeadState::Branch(b)) | Some(HeadState::Unborn(b)) => format!("{repo} — {b}"),
+        Some(HeadState::Detached(oid)) => format!("{repo} — detached at {}", oid.short()),
+        None => repo.to_string(),
+    }
 }
 
 impl Focusable for Workspace {
@@ -83,14 +166,25 @@ impl Render for DraggedTab {
 impl Workspace {
     /// `state` was loaded from `state_path`; `open_now` are paths from the
     /// command line (opened after the restored tabs, the first one active).
+    /// The `primary` window receives later command line requests.
     pub fn new(
         state: AppState,
         state_path: Option<PathBuf>,
         open_now: Vec<PathBuf>,
+        primary: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        crate::state::init_ui_prefs(state.ui.clone(), cx);
+        if !cx.has_global::<crate::state::UiPrefsStore>() {
+            crate::state::init_ui_prefs(state.ui.clone(), cx);
+        }
+        if primary {
+            let workspace = cx.entity().downgrade();
+            cx.set_global(PrimaryWorkspace {
+                window: window.window_handle(),
+                workspace,
+            });
+        }
         let (bridge, mut prompts, err) = AskpassBridge::start();
         if let Some(err) = err {
             eprintln!("fuji: askpass unavailable: {err}");
@@ -106,10 +200,15 @@ impl Workspace {
 
         let subs = vec![
             cx.observe_window_activation(window, |this, window, cx| {
-                if window.is_window_active()
-                    && let Some(tab) = this.tabs.get(this.active)
-                {
-                    tab.view.update(cx, |rv, cx| rv.on_window_activated(cx));
+                let now = Instant::now();
+                if window.is_window_active() {
+                    if let Some(tab) = this.tabs.get(this.active) {
+                        tab.view.update(cx, |rv, cx| rv.on_window_activated(cx));
+                    }
+                    let due = this.fetch.window_activated(now);
+                    this.fetch_repos(due, cx);
+                } else {
+                    this.fetch.window_deactivated(now);
                 }
             }),
             cx.observe_window_bounds(window, |this, window, cx| {
@@ -136,17 +235,42 @@ impl Workspace {
 
         apply_theme(state.theme, window, cx);
 
+        // Groups come back empty; tabs join them as they open.
+        let mut groups = GroupSet::default();
+        let mut pending_groups = Vec::new();
+        for g in &state.tab_groups {
+            let id = groups.create(&g.name, Some(g.color), g.collapsed);
+            pending_groups.extend(g.tabs.iter().map(|p| (p.clone(), id)));
+        }
+
+        let fetch_task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(background_fetch::TICK).await;
+                if this.update(cx, |this, cx| this.fetch_tick(cx)).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let fetch = FetchScheduler::new(state.settings.fetch_interval_minutes);
         let mut this = Self {
             tabs: Vec::new(),
             active: 0,
+            groups,
+            pending_groups,
             state,
             state_path,
             net: bridge.net.clone(),
             focus_handle: cx.focus_handle(),
             opening: 0,
+            fetch,
+            clones: Vec::new(),
+            next_clone_id: 0,
+            window_title: String::new(),
             _askpass: bridge,
             _askpass_task: askpass_task,
             _save_task: None,
+            _fetch_task: fetch_task,
             _subs: subs,
         };
 
@@ -181,6 +305,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.open_paths_in(paths, activate, None, window, cx);
+    }
+
+    /// [`Self::open_paths`]; newly opened tabs join `group` (if it exists).
+    fn open_paths_in(
+        &mut self,
+        paths: Vec<PathBuf>,
+        activate: Option<usize>,
+        group: Option<GroupId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if paths.is_empty() {
             return;
         }
@@ -201,9 +337,16 @@ impl Workspace {
                 for (i, (result, path)) in opened.into_iter().enumerate() {
                     match result {
                         Ok(repo) => {
+                            let before = this.tabs.len();
                             let ix = this.add_tab(repo, window, cx);
+                            if this.tabs.len() > before
+                                && let Some(g) = group.filter(|g| this.groups.get(*g).is_some())
+                                && this.tabs[ix].group.is_none()
+                            {
+                                this.tabs[ix].group = Some(g);
+                            }
                             if activate == Some(i) {
-                                target = Some(ix);
+                                target = Some(this.tabs[ix].path.clone());
                             }
                         }
                         Err(e) => {
@@ -216,7 +359,14 @@ impl Workspace {
                         }
                     }
                 }
+                // The first batch (restore) has run: forget memberships of
+                // tabs that didn't open, then make groups contiguous.
+                this.pending_groups.clear();
+                let target = target.or_else(|| this.tabs.get(this.active).map(|t| t.path.clone()));
+                tab_groups::normalize(&mut this.tabs);
+                tab_groups::prune(&mut this.tabs, &mut this.groups);
                 let ix = target
+                    .and_then(|p| this.tabs.iter().position(|t| t.path == p))
                     .unwrap_or(this.active)
                     .min(this.tabs.len().saturating_sub(1));
                 this.activate(ix, window, cx);
@@ -244,7 +394,13 @@ impl Workspace {
             window,
             |this, view, ev: &RepoEvent, window, cx| match ev {
                 RepoEvent::OpenRepository(path) => {
-                    this.open_paths(vec![path.clone()], Some(0), window, cx)
+                    // Worktrees and submodules join the opener's group.
+                    let group = this
+                        .tabs
+                        .iter()
+                        .find(|t| t.view == *view)
+                        .and_then(|t| t.group);
+                    this.open_paths_in(vec![path.clone()], Some(0), group, window, cx)
                 }
                 RepoEvent::LayoutChanged => {
                     let sizes = view.read(cx).pane_sizes(cx);
@@ -261,9 +417,18 @@ impl Workspace {
             },
         );
         self.state.push_recent(&path);
+        let group = self
+            .pending_groups
+            .iter()
+            .position(|(p, _)| same_path(p, &path))
+            .map(|i| self.pending_groups.remove(i).1);
+        if self.fetch.repo_opened(&path) && view.update(cx, |rv, cx| rv.quiet_fetch(cx)) {
+            self.fetch.started(&path, Instant::now());
+        }
         self.tabs.push(OpenTab {
             view,
             path,
+            group,
             _sub: sub,
         });
         self.tabs.len() - 1
@@ -283,41 +448,279 @@ impl Workspace {
     }
 
     pub fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if ix >= self.tabs.len() {
+        self.close_tabs(vec![ix], window, cx);
+    }
+
+    /// Closes the tabs at `indices` (any order), keeping the active tab if
+    /// it stays, else its neighbour.
+    fn close_tabs(&mut self, mut indices: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        indices.sort_unstable();
+        indices.dedup();
+        indices.retain(|i| *i < self.tabs.len());
+        if indices.is_empty() {
             return;
         }
-        self.tabs.remove(ix);
-        let next = if self.active > ix || self.active >= self.tabs.len() {
-            self.active.saturating_sub(1)
-        } else {
-            self.active
-        };
+        let active_path = self.tabs.get(self.active).map(|t| t.path.clone());
+        let mut next = self.active;
+        for &ix in indices.iter().rev() {
+            let tab = self.tabs.remove(ix);
+            self.fetch.repo_closed(&tab.path);
+            if next > ix || (next == ix && next >= self.tabs.len()) {
+                next = next.saturating_sub(1);
+            }
+        }
+        tab_groups::prune(&mut self.tabs, &mut self.groups);
+        let next = active_path
+            .and_then(|p| self.tabs.iter().position(|t| t.path == p))
+            .unwrap_or(next);
         self.activate(next, window, cx);
     }
 
     fn close_others(&mut self, keep: usize, window: &mut Window, cx: &mut Context<Self>) {
         if keep < self.tabs.len() {
-            let tab = self.tabs.swap_remove(keep);
-            self.tabs = vec![tab];
-            self.activate(0, window, cx);
+            let others = (0..self.tabs.len()).filter(|i| *i != keep).collect();
+            self.close_tabs(others, window, cx);
         }
     }
 
-    /// Moves tab `from` to position `to`, keeping the active tab active.
-    pub fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
-            return;
+    /// Changes tabs/groups with `f`, then keeps groups contiguous, drops
+    /// empty groups, keeps the active tab active and saves.
+    fn regroup(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl FnOnce(&mut Vec<OpenTab>, &mut GroupSet),
+    ) {
+        let active_path = self.tabs.get(self.active).map(|t| t.path.clone());
+        f(&mut self.tabs, &mut self.groups);
+        tab_groups::normalize(&mut self.tabs);
+        tab_groups::prune(&mut self.tabs, &mut self.groups);
+        if let Some(p) = active_path {
+            self.active = self.tabs.iter().position(|t| t.path == p).unwrap_or(0);
         }
-        let active_path = self.tabs[self.active].path.clone();
-        let tab = self.tabs.remove(from);
-        self.tabs.insert(to, tab);
-        self.active = self
-            .tabs
-            .iter()
-            .position(|t| t.path == active_path)
-            .unwrap_or(0);
         self.schedule_save(cx);
         cx.notify();
+    }
+
+    /// Drag and drop of tab `from` onto tab `to` (joins `to`'s group).
+    pub fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        self.regroup(cx, |tabs, groups| {
+            tab_groups::move_tab(tabs, groups, from, to);
+        });
+    }
+
+    // ------------------------------------------------------------- groups
+
+    /// Asks for a name, then puts tab `ix` into a new group.
+    fn new_group_with_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let weak = cx.entity().downgrade();
+        let name = self.groups.default_name();
+        dialogs::prompt(
+            window,
+            cx,
+            "New Tab Group",
+            vec![Field::new("Name").initial(name)],
+            "Create",
+            move |values, _, cx| {
+                let name = values.into_iter().next().unwrap_or_default();
+                weak.update(cx, |this, cx| {
+                    this.regroup(cx, |tabs, groups| {
+                        tab_groups::new_group_with_tab(tabs, groups, ix, &name);
+                    })
+                })
+                .ok();
+            },
+        );
+    }
+
+    fn rename_group(&mut self, group: GroupId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.groups.get(group).map(|g| g.name.clone()) else {
+            return;
+        };
+        let weak = cx.entity().downgrade();
+        dialogs::prompt(
+            window,
+            cx,
+            "Rename Tab Group",
+            vec![Field::new("Name").initial(name)],
+            "Rename",
+            move |values, _, cx| {
+                let name = values.into_iter().next().unwrap_or_default();
+                weak.update(cx, |this, cx| {
+                    this.regroup(cx, |_, groups| groups.rename(group, &name))
+                })
+                .ok();
+            },
+        );
+    }
+
+    fn toggle_group(&mut self, group: GroupId, window: &mut Window, cx: &mut Context<Self>) {
+        self.regroup(cx, |_, groups| groups.toggle_collapsed(group));
+        // Collapsing hides the active tab only once another tab is active;
+        // keep focus on it so keyboard shortcuts still work.
+        let ix = self.active;
+        self.activate(ix, window, cx);
+    }
+
+    /// Closes every tab of `group` (and the group).
+    fn close_group(&mut self, group: GroupId, window: &mut Window, cx: &mut Context<Self>) {
+        let indices = tab_groups::group_tab_indices(&self.tabs, group);
+        self.groups.remove(group);
+        self.close_tabs(indices, window, cx);
+    }
+
+    // ------------------------------------------------------------- fetch
+
+    /// Starts the periodic fetches that are due; refreshes "N min ago".
+    fn fetch_tick(&mut self, cx: &mut Context<Self>) {
+        let due = self.fetch.due(Instant::now());
+        self.fetch_repos(due, cx);
+        if let Some(tab) = self.tabs.get(self.active) {
+            tab.view.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    /// Starts a quiet fetch in each tab of `paths` that isn't busy.
+    fn fetch_repos(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        for path in paths {
+            if let Some(tab) = self.tabs.iter().find(|t| t.path == path)
+                && tab.view.update(cx, |rv, cx| rv.quiet_fetch(cx))
+            {
+                self.fetch.started(&path, now);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------- settings
+
+    pub fn settings(&self) -> &Settings {
+        &self.state.settings
+    }
+
+    pub fn theme_pref(&self) -> ThemePref {
+        self.state.theme
+    }
+
+    pub fn set_theme(&mut self, pref: ThemePref, window: &mut Window, cx: &mut Context<Self>) {
+        self.state.theme = pref;
+        apply_theme(pref, window, cx);
+        self.schedule_save(cx);
+        window.refresh();
+    }
+
+    pub fn set_fetch_interval(&mut self, minutes: u32, cx: &mut Context<Self>) {
+        if self.state.settings.fetch_interval_minutes != minutes {
+            self.state.settings.fetch_interval_minutes = minutes;
+            self.fetch.set_interval_minutes(minutes);
+            self.schedule_save(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn set_clone_dir(&mut self, dir: Option<PathBuf>, cx: &mut Context<Self>) {
+        if self.state.settings.clone_dir != dir {
+            self.state.settings.clone_dir = dir;
+            self.schedule_save(cx);
+        }
+    }
+
+    // ------------------------------------------------------------- clone
+
+    /// Clones `url` into `parent` (from the Clone dialog) and opens it.
+    pub fn start_clone(
+        &mut self,
+        url: String,
+        parent: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dest = match crate::clone::clone_destination(&parent, &url) {
+            Ok(d) => d,
+            Err(e) => {
+                window.push_notification(Notification::error(e).title("Clone Repository"), cx);
+                return;
+            }
+        };
+        self.next_clone_id += 1;
+        let id = self.next_clone_id;
+        let name = dest
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.clones.push(CloneJob {
+            id,
+            name,
+            progress: None,
+        });
+        cx.notify();
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<String>();
+        cx.spawn(async move |this, cx| {
+            while let Some(p) = rx.next().await {
+                let ok = this.update(cx, |this, cx| {
+                    if let Some(job) = this.clones.iter_mut().find(|j| j.id == id) {
+                        job.progress = Some(p);
+                        cx.notify();
+                    }
+                });
+                if ok.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let net = self.net.clone();
+        let url = url.trim().to_string();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    git_core::remote::clone(&url, &dest, &net, &mut |p| {
+                        let text = match p.percent {
+                            Some(pc) => format!("{} {pc}%", p.phase),
+                            None => p.phase,
+                        };
+                        let _ = tx.unbounded_send(text);
+                    })
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.clones.retain(|j| j.id != id);
+                match result {
+                    Ok(repo) => this.open_paths(vec![repo.workdir], Some(0), window, cx),
+                    Err(e) => window.push_notification(
+                        Notification::error(e.stderr.trim().to_string()).title("Clone failed"),
+                        cx,
+                    ),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn render_clones(&self, cx: &App) -> Option<gpui_kit::AnyElement> {
+        if self.clones.is_empty() {
+            return None;
+        }
+        let muted = cx.theme().muted_foreground;
+        Some(
+            h_flex()
+                .gap_3()
+                .px_2()
+                .text_xs()
+                .text_color(muted)
+                .children(self.clones.iter().map(|j| {
+                    let text = match &j.progress {
+                        Some(p) => format!("Cloning {} — {p}", j.name),
+                        None => format!("Cloning {}…", j.name),
+                    };
+                    h_flex()
+                        .gap_1()
+                        .child(Spinner::new().xsmall())
+                        .child(div().child(text))
+                }))
+                .into_any_element(),
+        )
     }
 
     // ------------------------------------------------------------- state
@@ -327,6 +730,29 @@ impl Workspace {
         s.ui = crate::state::ui_prefs(cx);
         s.open_repos = self.tabs.iter().map(|t| t.path.clone()).collect();
         s.active_tab = self.active;
+        s.tab_groups = self
+            .groups
+            .iter()
+            .map(|g| TabGroupState {
+                name: g.name.clone(),
+                color: g.color,
+                collapsed: g.collapsed,
+                tabs: self
+                    .tabs
+                    .iter()
+                    .filter(|t| t.group == Some(g.id))
+                    .map(|t| &t.path)
+                    .chain(
+                        self.pending_groups
+                            .iter()
+                            .filter(|(_, id)| *id == g.id)
+                            .map(|(p, _)| p),
+                    )
+                    .cloned()
+                    .collect(),
+            })
+            .filter(|g| !g.tabs.is_empty())
+            .collect();
         s
     }
 
@@ -382,6 +808,68 @@ impl Workspace {
         .detach();
     }
 
+    fn clone_repository(
+        &mut self,
+        _: &CloneRepository,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dir = self.state.settings.effective_clone_dir();
+        crate::clone::open_dialog(cx.entity().downgrade(), &dir, window, cx);
+    }
+
+    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        crate::settings::open(cx.entity(), window, cx);
+    }
+
+    /// Fuji ▸ Install 'fuji' Command…: writes the launcher (asking for an
+    /// administrator password on macOS when /usr/local/bin isn't writable).
+    fn install_command(&mut self, _: &InstallCommand, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = crate::cli::launcher_target() else {
+            window.push_notification(
+                Notification::error("No home directory.").title("Install 'fuji' Command"),
+                cx,
+            );
+            return;
+        };
+        let exe = match std::env::current_exe() {
+            Ok(e) => e.canonicalize().unwrap_or(e),
+            Err(e) => {
+                window.push_notification(
+                    Notification::error(e.to_string()).title("Install 'fuji' Command"),
+                    cx,
+                );
+                return;
+            }
+        };
+        cx.spawn_in(window, async move |_, cx| {
+            let result = cx
+                .background_spawn(
+                    async move { crate::cli::install_with_admin_fallback(&exe, &target) },
+                )
+                .await;
+            cx.update(|window, cx| {
+                let n = match result {
+                    Ok(path) => {
+                        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+                        let mut text = format!(
+                            "Installed {}. Run `fuji .` in a repository.",
+                            path.display()
+                        );
+                        if !crate::cli::on_path(&dir) {
+                            text.push_str(&format!(" Add {} to your PATH.", dir.display()));
+                        }
+                        Notification::success(text)
+                    }
+                    Err(e) => Notification::error(e),
+                };
+                window.push_notification(n.title("Install 'fuji' Command"), cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
         self.state.sidebar_collapsed = !self.state.sidebar_collapsed;
         let visible = !self.state.sidebar_collapsed;
@@ -398,16 +886,13 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.state.theme = self.state.theme.next();
-        apply_theme(self.state.theme, window, cx);
+        self.set_theme(self.state.theme.next(), window, cx);
         let name = match self.state.theme {
             ThemePref::System => "Appearance: follow system",
             ThemePref::Light => "Appearance: light",
             ThemePref::Dark => "Appearance: dark",
         };
         window.push_notification(Notification::info(name), cx);
-        self.schedule_save(cx);
-        window.refresh();
     }
 
     fn step_tab(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -422,68 +907,174 @@ impl Workspace {
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.entity().downgrade();
-        let tabs = self.tabs.iter().enumerate().map(|(ix, tab)| {
-            let rv = tab.view.read(cx);
-            let label: SharedString = rv.title().into();
-            let busy = !rv.running_ops().is_empty();
-            let close = {
-                let weak = weak.clone();
-                Button::new(("close-tab", ix))
-                    .ghost()
-                    .xsmall()
-                    .label("×")
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        weak.update(cx, |this, cx| this.close_tab(ix, window, cx))
-                            .ok();
-                    })
-            };
-            let drop_weak = weak.clone();
-            Tab::new()
-                .label(label.clone())
-                .when(busy, |t| t.prefix(div().pl_2().text_xs().child("●")))
-                .suffix(close)
-                .on_drag(DraggedTab { ix, label }, |d, _, _, cx| {
-                    cx.new(|_| d.clone())
-                })
-                .drag_over::<DraggedTab>(|s, _, _, cx| s.bg(cx.theme().drop_target))
-                .on_drop(move |d: &DraggedTab, _, cx| {
-                    drop_weak
-                        .update(cx, |this, cx| this.move_tab(d.ix, ix, cx))
-                        .ok();
-                })
-        });
-        let w_click = weak.clone();
-        let w_menu = weak.clone();
-        TabBar::new("repo-tabs")
-            .children(tabs)
-            .selected_index(self.active)
-            .on_click(move |ix, window, cx| {
+        let items = Rc::new(tab_groups::bar_items(&self.tabs, &self.groups, self.active));
+        // (id, name, colour) of every group, for the "Move to Group" menu.
+        let group_list: Rc<Vec<(GroupId, String, usize)>> = Rc::new(
+            self.groups
+                .iter()
+                .map(|g| (g.id, g.name.clone(), g.color))
+                .collect(),
+        );
+        let children: Vec<Tab> = items
+            .iter()
+            .map(|item| match *item {
+                BarItem::Chip(gid) => self.render_group_chip(gid, &weak, cx),
+                BarItem::Tab(ix) => self.render_tab(ix, &weak, cx),
+            })
+            .collect();
+        let selected = items
+            .iter()
+            .position(|i| *i == BarItem::Tab(self.active))
+            .unwrap_or(0);
+        let (w_click, items_click) = (weak.clone(), items.clone());
+        let (w_menu, items_menu) = (weak.clone(), items.clone());
+        let tab_groups_of: Rc<Vec<Option<GroupId>>> =
+            Rc::new(self.tabs.iter().map(|t| t.group).collect());
+        let collapsed_of: Rc<Vec<(GroupId, bool)>> =
+            Rc::new(self.groups.iter().map(|g| (g.id, g.collapsed)).collect());
+        let mut bar = TabBar::new("repo-tabs")
+            .children(children)
+            .selected_index(selected)
+            .on_click(move |bi, window, cx| {
+                let Some(item) = items_click.get(*bi).copied() else {
+                    return;
+                };
                 w_click
-                    .update(cx, |this, cx| this.activate(*ix, window, cx))
+                    .update(cx, |this, cx| match item {
+                        BarItem::Tab(ix) => this.activate(ix, window, cx),
+                        BarItem::Chip(g) => this.toggle_group(g, window, cx),
+                    })
                     .ok();
             })
-            .context_menu(move |ix, menu, _, _| {
-                let (a, b) = (w_menu.clone(), w_menu.clone());
-                menu.item(
-                    PopupMenuItem::new("Close Tab").on_click(move |_, window, cx| {
-                        a.update(cx, |this, cx| this.close_tab(ix, window, cx)).ok();
-                    }),
-                )
-                .item(
-                    PopupMenuItem::new("Close Other Tabs").on_click(move |_, window, cx| {
-                        b.update(cx, |this, cx| this.close_others(ix, window, cx))
-                            .ok();
-                    }),
-                )
-            })
-            .suffix(
+            .context_menu(
+                move |bi, menu, window, cx| match items_menu.get(bi).copied() {
+                    Some(BarItem::Tab(ix)) => tab_menu(
+                        ix,
+                        tab_groups_of.get(ix).copied().flatten(),
+                        &group_list,
+                        &w_menu,
+                        menu,
+                        window,
+                        cx,
+                    ),
+                    Some(BarItem::Chip(g)) => {
+                        let collapsed = collapsed_of
+                            .iter()
+                            .find(|(id, _)| *id == g)
+                            .is_some_and(|(_, c)| *c);
+                        chip_menu(g, collapsed, &w_menu, menu, window, cx)
+                    }
+                    None => menu,
+                },
+            );
+        let clones = self.render_clones(cx);
+        bar = bar.suffix(
+            h_flex().when_some(clones, |d, c| d.child(c)).child(
                 Button::new("add-tab")
                     .ghost()
                     .small()
                     .label("+")
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenRepository), cx)),
+            ),
+        );
+        bar
+    }
+
+    /// A repository tab; tabs in a group carry the group's colour bar.
+    fn render_tab(&self, ix: usize, weak: &WeakEntity<Self>, cx: &mut Context<Self>) -> Tab {
+        let tab = &self.tabs[ix];
+        let rv = tab.view.read(cx);
+        let label: SharedString = rv.title().into();
+        let busy = !rv.running_ops().is_empty();
+        let color = tab
+            .group
+            .and_then(|g| self.groups.get(g))
+            .map(|g| theme::lane(g.color, cx));
+        let close = {
+            let weak = weak.clone();
+            Button::new(("close-tab", ix))
+                .ghost()
+                .xsmall()
+                .label("×")
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    weak.update(cx, |this, cx| this.close_tab(ix, window, cx))
+                        .ok();
+                })
+        };
+        let drop_weak = weak.clone();
+        let prefix = h_flex()
+            .pl_2()
+            .gap_1()
+            .items_center()
+            .when_some(color, |d, c| {
+                d.child(div().w(px(3.)).h(px(14.)).rounded_sm().bg(c))
+            })
+            .when(busy, |d| d.child(div().text_xs().child("●")));
+        Tab::new()
+            .label(label.clone())
+            .prefix(prefix)
+            .suffix(close)
+            .when_some(color, |t, c| t.border_b_2().border_color(c))
+            .on_drag(DraggedTab { ix, label }, |d, _, _, cx| {
+                cx.new(|_| d.clone())
+            })
+            .drag_over::<DraggedTab>(|s, _, _, cx| s.bg(cx.theme().drop_target))
+            .on_drop(move |d: &DraggedTab, _, cx| {
+                drop_weak
+                    .update(cx, |this, cx| this.move_tab(d.ix, ix, cx))
+                    .ok();
+            })
+    }
+
+    /// A group's chip: colour + name (+ tab count when collapsed). Click
+    /// collapses / expands; dropping a tab on it adds the tab to the group.
+    fn render_group_chip(
+        &self,
+        gid: GroupId,
+        weak: &WeakEntity<Self>,
+        cx: &mut Context<Self>,
+    ) -> Tab {
+        let Some(g) = self.groups.get(gid) else {
+            return Tab::new();
+        };
+        let color = theme::lane(g.color, cx);
+        let count = self.tabs.iter().filter(|t| t.group == Some(gid)).count();
+        let label: SharedString = if g.collapsed {
+            format!("{} · {count}", g.name).into()
+        } else {
+            g.name.clone().into()
+        };
+        let drop_weak = weak.clone();
+        Tab::new()
+            .label(label)
+            .prefix(
+                h_flex()
+                    .pl_2()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(if g.collapsed { "▸" } else { "▾" }),
+                    )
+                    .child(div().size(px(10.)).rounded_full().bg(color)),
             )
+            .bg(color.opacity(0.16))
+            .border_b_2()
+            .border_color(color)
+            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+            .drag_over::<DraggedTab>(|s, _, _, cx| s.bg(cx.theme().drop_target))
+            .on_drop(move |d: &DraggedTab, _, cx| {
+                drop_weak
+                    .update(cx, |this, cx| {
+                        this.regroup(cx, |tabs, groups| {
+                            tab_groups::move_to_group(tabs, groups, d.ix, gid);
+                        })
+                    })
+                    .ok();
+            })
     }
 
     fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -507,6 +1098,7 @@ impl Workspace {
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child("Fuji"),
             )
+            .when_some(self.render_clones(cx), |d, c| d.child(c))
             .when(self.opening > 0, |d| {
                 d.child(
                     div()
@@ -516,10 +1108,23 @@ impl Workspace {
                 )
             })
             .child(
-                Button::new("open-repo")
-                    .primary()
-                    .label("Open Repository…")
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenRepository), cx)),
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("open-repo")
+                            .primary()
+                            .label("Open Repository…")
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(OpenRepository), cx)
+                            }),
+                    )
+                    .child(
+                        Button::new("clone-repo")
+                            .label("Clone Repository…")
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(CloneRepository), cx)
+                            }),
+                    ),
             )
             .when(!recent.is_empty(), |d| {
                 d.child(
@@ -572,7 +1177,21 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let title = match self.tabs.get(self.active) {
+            Some(tab) => {
+                let model = tab.view.read(cx).model();
+                window_title(
+                    Some(&model.display_name()),
+                    model.refs.as_ref().map(|r| &r.head),
+                )
+            }
+            None => window_title(None, None),
+        };
+        if title != self.window_title {
+            window.set_window_title(&title);
+            self.window_title = title;
+        }
         let body = match self.tabs.get(self.active) {
             Some(tab) => v_flex()
                 .size_full()
@@ -588,6 +1207,9 @@ impl Render for Workspace {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(Self::open_repository))
+            .on_action(cx.listener(Self::clone_repository))
+            .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::install_command))
             .on_action(cx.listener(|this, _: &CloseTab, w, cx| this.close_tab(this.active, w, cx)))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_appearance))
@@ -624,6 +1246,139 @@ impl Workspace {
     }
 }
 
+/// Context menu of repository tab `ix` (in `group`).
+fn tab_menu(
+    ix: usize,
+    group: Option<GroupId>,
+    groups: &Rc<Vec<(GroupId, String, usize)>>,
+    weak: &WeakEntity<Workspace>,
+    menu: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let w = weak.clone();
+    let on = move |f: fn(&mut Workspace, usize, &mut Window, &mut Context<Workspace>)| {
+        let w = w.clone();
+        move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+            w.update(cx, |this, cx| f(this, ix, window, cx)).ok();
+        }
+    };
+    let mut menu = menu
+        .item(
+            PopupMenuItem::new("Close Tab")
+                .on_click(on(|this, ix, w, cx| this.close_tab(ix, w, cx))),
+        )
+        .item(
+            PopupMenuItem::new("Close Other Tabs")
+                .on_click(on(|this, ix, w, cx| this.close_others(ix, w, cx))),
+        )
+        .separator()
+        .item(
+            PopupMenuItem::new("New Group with Tab")
+                .on_click(on(|this, ix, w, cx| this.new_group_with_tab(ix, w, cx))),
+        );
+    let targets: Vec<(GroupId, String, usize)> = groups
+        .iter()
+        .filter(|(id, _, _)| Some(*id) != group)
+        .cloned()
+        .collect();
+    if !targets.is_empty() {
+        let w = weak.clone();
+        menu = menu.submenu("Move to Group", window, cx, move |mut sub, _, _| {
+            for (gid, name, color) in &targets {
+                let (w, gid) = (w.clone(), *gid);
+                let name = format!(
+                    "{name} ({})",
+                    tab_groups::COLOR_NAMES[*color % theme::LANE_COUNT]
+                );
+                sub = sub.item(PopupMenuItem::new(name).on_click(move |_, _, cx| {
+                    w.update(cx, |this, cx| {
+                        this.regroup(cx, |tabs, groups| {
+                            tab_groups::move_to_group(tabs, groups, ix, gid);
+                        })
+                    })
+                    .ok();
+                }));
+            }
+            sub
+        });
+    }
+    if group.is_some() {
+        let w = weak.clone();
+        menu = menu.item(
+            PopupMenuItem::new("Remove from Group").on_click(move |_, _, cx| {
+                w.update(cx, |this, cx| {
+                    this.regroup(cx, |tabs, groups| {
+                        tab_groups::remove_from_group(tabs, groups, ix);
+                    })
+                })
+                .ok();
+            }),
+        );
+    }
+    menu
+}
+
+/// Context menu of a group chip.
+fn chip_menu(
+    gid: GroupId,
+    collapsed: bool,
+    weak: &WeakEntity<Workspace>,
+    menu: PopupMenu,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let w = weak.clone();
+    let on = move |f: fn(&mut Workspace, GroupId, &mut Window, &mut Context<Workspace>)| {
+        let w = w.clone();
+        move |_: &gpui_kit::ClickEvent, window: &mut Window, cx: &mut App| {
+            w.update(cx, |this, cx| f(this, gid, window, cx)).ok();
+        }
+    };
+    let colors_weak = weak.clone();
+    menu.item(
+        PopupMenuItem::new("Rename Group…")
+            .on_click(on(|this, g, w, cx| this.rename_group(g, w, cx))),
+    )
+    .submenu("Colour", window, cx, move |mut sub, _, _| {
+        for (i, name) in tab_groups::COLOR_NAMES.iter().enumerate() {
+            let w = colors_weak.clone();
+            let name = *name;
+            sub = sub.item(
+                PopupMenuItem::element(move |_, cx| {
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().size(px(10.)).rounded_full().bg(theme::lane(i, cx)))
+                        .child(name)
+                })
+                .on_click(move |_, _, cx| {
+                    w.update(cx, |this, cx| {
+                        this.regroup(cx, |_, groups| groups.set_color(gid, i))
+                    })
+                    .ok();
+                }),
+            );
+        }
+        sub
+    })
+    .item(
+        PopupMenuItem::new(if collapsed {
+            "Expand Group"
+        } else {
+            "Collapse Group"
+        })
+        .on_click(on(|this, g, w, cx| this.toggle_group(g, w, cx))),
+    )
+    .separator()
+    .item(PopupMenuItem::new("Ungroup").on_click(on(|this, g, _, cx| {
+        this.regroup(cx, |tabs, groups| tab_groups::ungroup(tabs, groups, g))
+    })))
+    .item(
+        PopupMenuItem::new("Close Group").on_click(on(|this, g, w, cx| this.close_group(g, w, cx))),
+    )
+}
+
 /// Applies a theme preference to the app.
 pub fn apply_theme(pref: ThemePref, window: &mut Window, cx: &mut App) {
     match pref {
@@ -635,4 +1390,32 @@ pub fn apply_theme(pref: ThemePref, window: &mut Window, cx: &mut App) {
 
 fn same_path(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use git_core::Oid;
+    use git_core::refs::HeadState;
+
+    #[test]
+    fn window_titles() {
+        assert_eq!(window_title(None, None), "Fuji");
+        assert_eq!(window_title(Some("fuji"), None), "fuji");
+        assert_eq!(
+            window_title(Some("fuji"), Some(&HeadState::Branch("main".into()))),
+            "fuji — main"
+        );
+        assert_eq!(
+            window_title(Some("fuji"), Some(&HeadState::Unborn("trunk".into()))),
+            "fuji — trunk"
+        );
+        assert_eq!(
+            window_title(
+                Some("fuji"),
+                Some(&HeadState::Detached(Oid("abcdef0123".into())))
+            ),
+            "fuji — detached at abcdef0"
+        );
+    }
 }
