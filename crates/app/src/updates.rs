@@ -656,7 +656,9 @@ mod tests {
 
     #[test]
     fn error_lines() {
-        assert!(error_text(&Error::NotFound("mizzion-work/fuji".into())).contains("mizzion-work/fuji"));
+        assert!(
+            error_text(&Error::NotFound("mizzion-work/fuji".into())).contains("mizzion-work/fuji")
+        );
         assert_eq!(
             error_text(&Error::RateLimited),
             "GitHub rate limit reached, try again later"

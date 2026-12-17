@@ -249,9 +249,7 @@ impl Client {
         if let Some(token) = &self.token {
             req = req.header("Authorization", &format!("Bearer {token}"));
         }
-        let resp = req
-            .call()
-            .map_err(|e| Error::Network(e.to_string()))?;
+        let resp = req.call().map_err(|e| Error::Network(e.to_string()))?;
         let status = resp.status().as_u16();
         if (200..300).contains(&status) {
             return Ok(resp);
@@ -642,23 +640,36 @@ mod tests {
         for token in [None, Some(""), Some("  ")] {
             let client = Client::new(source(&base), token);
             assert!(!client.has_token());
-            let u = pick(&client.releases().unwrap(), Channel::Stable, &Version::new(0, 1, 0), &format!("macos-{}.zip", arch())).unwrap();
+            let u = pick(
+                &client.releases().unwrap(),
+                Channel::Stable,
+                &Version::new(0, 1, 0),
+                &format!("macos-{}.zip", arch()),
+            )
+            .unwrap();
             let dir = tempfile::tempdir().unwrap();
             let path = fetch_verified(&client, &u, dir.path(), &mut |_, _| {}).unwrap();
             assert_eq!(std::fs::read(&path).unwrap(), data);
         }
         let seen = seen.lock().unwrap();
         assert!(!seen.is_empty());
-        assert!(seen.iter().all(|(_, auth)| auth.is_none()), "no Authorization header without a token");
+        assert!(
+            seen.iter().all(|(_, auth)| auth.is_none()),
+            "no Authorization header without a token"
+        );
     }
 
     #[test]
     fn http_errors() {
         let (base, _) = serve(Vec::new(), String::new(), 401);
-        let e = Client::new(source(&base), Some("bad")).releases().unwrap_err();
+        let e = Client::new(source(&base), Some("bad"))
+            .releases()
+            .unwrap_err();
         assert_eq!(e, Error::Unauthorized("Bad credentials".into()));
         let (base, _) = serve(Vec::new(), String::new(), 404);
-        let e = Client::new(source(&base), Some("t")).releases().unwrap_err();
+        let e = Client::new(source(&base), Some("t"))
+            .releases()
+            .unwrap_err();
         assert_eq!(e, Error::NotFound("o/r".into()));
     }
 }
