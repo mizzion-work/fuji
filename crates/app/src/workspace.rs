@@ -1212,54 +1212,11 @@ impl Workspace {
         crate::updates::restart_to_update(Some(window.window_handle()), cx);
     }
 
-    /// Fuji ▸ Install 'fuji' Command…: writes the launcher (asking for an
-    /// administrator password on macOS when /usr/local/bin isn't writable).
+    /// Fuji ▸ Install 'fuji' Command… (menu, palette). Settings calls
+    /// [`install_cli`] directly: its dialog sits outside the workspace's
+    /// element tree, so an action dispatched there never reaches this.
     fn install_command(&mut self, _: &InstallCommand, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(target) = crate::cli::launcher_target() else {
-            let why = if cfg!(windows) {
-                "On Windows, Fuji's installer can add the `fuji` command to your PATH."
-            } else {
-                "No home directory."
-            };
-            window.push_notification(Notification::error(why).title("Install 'fuji' Command"), cx);
-            return;
-        };
-        let exe = match std::env::current_exe() {
-            Ok(e) => git_core::cli::canonicalize(&e).unwrap_or(e),
-            Err(e) => {
-                window.push_notification(
-                    Notification::error(e.to_string()).title("Install 'fuji' Command"),
-                    cx,
-                );
-                return;
-            }
-        };
-        cx.spawn_in(window, async move |_, cx| {
-            let result = cx
-                .background_spawn(
-                    async move { crate::cli::install_with_admin_fallback(&exe, &target) },
-                )
-                .await;
-            cx.update(|window, cx| {
-                let n = match result {
-                    Ok(path) => {
-                        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-                        let mut text = format!(
-                            "Installed {}. Run `fuji .` in a repository.",
-                            path.display()
-                        );
-                        if !crate::cli::on_path(&dir) {
-                            text.push_str(&format!(" Add {} to your PATH.", dir.display()));
-                        }
-                        Notification::success(text)
-                    }
-                    Err(e) => Notification::error(e),
-                };
-                window.push_notification(n.title("Install 'fuji' Command"), cx);
-            })
-            .ok();
-        })
-        .detach();
+        install_cli(window, cx);
     }
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
@@ -2159,4 +2116,69 @@ mod tests {
             "fuji — detached at abcdef0"
         );
     }
+}
+
+/// One install at a time (a second click while the password prompt is up
+/// does nothing).
+static INSTALLING_CLI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Writes the `fuji` launcher (asking for an administrator password on
+/// macOS when /usr/local/bin isn't writable) and reports the outcome as a
+/// notification in `window`.
+pub(crate) fn install_cli(window: &mut Window, cx: &mut App) {
+    use std::sync::atomic::Ordering;
+    const TITLE: &str = "Install 'fuji' Command";
+    let fail = |text: String, window: &mut Window, cx: &mut App| {
+        window.push_notification(Notification::error(text).title(TITLE), cx);
+    };
+    let Some(target) = crate::cli::launcher_target() else {
+        let why = if cfg!(windows) {
+            "On Windows, Fuji's installer adds the `fuji` command to your PATH \
+             (the “Add fuji to PATH” option). Run the installer again to add it."
+        } else {
+            "Couldn't find your home folder."
+        };
+        return fail(why.to_string(), window, cx);
+    };
+    let exe = match std::env::current_exe() {
+        Ok(e) => git_core::cli::canonicalize(&e).unwrap_or(e),
+        Err(e) => return fail(format!("Couldn't find Fuji's own program: {e}"), window, cx),
+    };
+    if let Err(why) = crate::cli::check_install_location(&exe) {
+        return fail(why, window, cx);
+    }
+    if INSTALLING_CLI.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    window
+        .spawn(cx, async move |cx| {
+            let result = cx
+                .background_spawn(
+                    async move { crate::cli::install_with_admin_fallback(&exe, &target) },
+                )
+                .await;
+            INSTALLING_CLI.store(false, Ordering::SeqCst);
+            cx.update(|window, cx| {
+                let n = match result {
+                    Ok(path) => {
+                        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+                        let mut text = format!(
+                            "Installed {}. Open a new terminal and run `fuji .` in a repository.",
+                            path.display()
+                        );
+                        if !crate::cli::on_path(&dir) {
+                            text.push_str(&format!(
+                                " {} isn't on your PATH yet: add it in your shell profile.",
+                                dir.display()
+                            ));
+                        }
+                        Notification::success(text)
+                    }
+                    Err(e) => Notification::error(e),
+                };
+                window.push_notification(n.title(TITLE), cx);
+            })
+            .ok();
+        })
+        .detach();
 }

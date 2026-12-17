@@ -200,7 +200,14 @@ pub fn install_launcher(exe: &Path, target: &Path, temp_dir: &Path) -> Result<In
     })();
     match direct {
         Ok(()) => Ok(Install::Installed(target.to_path_buf())),
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+        // /usr/local/bin missing on a new Apple Silicon Mac: creating it
+        // can fail either way, and the administrator copy makes it.
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
             let temp = temp_dir.join(format!("fuji-launcher-{}", std::process::id()));
             std::fs::write(&temp, &script).map_err(|e| e.to_string())?;
             set_executable(&temp).map_err(|e| e.to_string())?;
@@ -284,11 +291,67 @@ pub fn install_with_admin_fallback(exe: &Path, target: &Path) -> Result<PathBuf,
     }
 }
 
-/// Whether `dir` is on `PATH`.
+/// Whether `dir` is on `PATH` in a new terminal. Apps opened from the
+/// Finder get a bare PATH (no /usr/local/bin), so on macOS the folders that
+/// login shells add from /etc/paths and /etc/paths.d count too.
 pub fn on_path(dir: &Path) -> bool {
-    std::env::var_os("PATH")
+    let in_env = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).any(|d| d == dir))
-        .unwrap_or(false)
+        .unwrap_or(false);
+    in_env || (cfg!(target_os = "macos") && system_paths().iter().any(|d| d == dir))
+}
+
+/// The folders listed in /etc/paths and /etc/paths.d/* (macOS `path_helper`).
+fn system_paths() -> Vec<PathBuf> {
+    let mut files = vec![PathBuf::from("/etc/paths")];
+    if let Ok(rd) = std::fs::read_dir("/etc/paths.d") {
+        files.extend(rd.flatten().map(|e| e.path()));
+    }
+    files
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(f).ok())
+        .flat_map(|text| paths_file_entries(&text))
+        .collect()
+}
+
+/// The folders in one path_helper file: one per line, blanks skipped.
+fn paths_file_entries(text: &str) -> Vec<PathBuf> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// Whether the launcher may point at `exe`. On macOS a Fuji opened straight
+/// from Downloads runs from a random, read-only copy (App Translocation), and
+/// one opened from the disk image runs from /Volumes: a launcher pointing
+/// there breaks once macOS cleans up or the image is ejected.
+pub fn check_install_location(exe: &Path) -> Result<(), String> {
+    if !cfg!(target_os = "macos") {
+        return Ok(());
+    }
+    location_problem(exe).map_or(Ok(()), Err)
+}
+
+fn location_problem(exe: &Path) -> Option<String> {
+    let s = exe.to_string_lossy();
+    if s.contains("/AppTranslocation/") {
+        return Some(
+            "Fuji is running from a temporary copy that macOS made because it was \
+             opened straight from Downloads. Move Fuji.app to Applications, open it \
+             from there, then install the command again."
+                .to_string(),
+        );
+    }
+    if let Some(rest) = s.strip_prefix("/Volumes/") {
+        let volume = rest.split('/').next().unwrap_or_default();
+        return Some(format!(
+            "Fuji is running from the disk “{volume}”. Drag Fuji.app to Applications, \
+             open it from there, then install the command again."
+        ));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -409,6 +472,46 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&foreign).unwrap(),
             "#!/bin/sh\necho hi\n"
+        );
+    }
+
+    #[test]
+    fn install_location_problems() {
+        assert!(
+            location_problem(Path::new(
+                "/private/var/folders/x/T/AppTranslocation/ABC/d/Fuji.app/Contents/MacOS/fuji"
+            ))
+            .unwrap()
+            .contains("Applications")
+        );
+        assert!(
+            location_problem(Path::new(
+                "/Volumes/Fuji 1.0.0/Fuji.app/Contents/MacOS/fuji"
+            ))
+            .unwrap()
+            .contains("“Fuji 1.0.0”")
+        );
+        assert_eq!(
+            location_problem(Path::new("/Applications/Fuji.app/Contents/MacOS/fuji")),
+            None
+        );
+        assert_eq!(
+            location_problem(Path::new(
+                "/Users/mee/Applications/Fuji.app/Contents/MacOS/fuji"
+            )),
+            None
+        );
+    }
+
+    #[test]
+    fn path_helper_files() {
+        assert_eq!(
+            paths_file_entries("/usr/local/bin\n/usr/bin\n\n  /bin  \n# x\n"),
+            vec![
+                PathBuf::from("/usr/local/bin"),
+                PathBuf::from("/usr/bin"),
+                PathBuf::from("/bin")
+            ]
         );
     }
 

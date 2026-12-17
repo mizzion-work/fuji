@@ -28,7 +28,6 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, px,
 };
 
-use crate::actions::InstallCommand;
 use crate::icons::IconName;
 use crate::state::{
     COMMITS_PER_PAGE_CHOICES, ChangesSortPref, DateStylePref, DiffContextPref, DiffLayoutPref,
@@ -855,9 +854,7 @@ impl SettingsView {
                             .small()
                             .icon(IconName::SquareTerminal)
                             .label("Install Command Line Tool")
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(InstallCommand), cx)
-                            }),
+                            .on_click(|_, window, cx| crate::workspace::install_cli(window, cx)),
                     )
                     .into_any_element(),
                 cx,
