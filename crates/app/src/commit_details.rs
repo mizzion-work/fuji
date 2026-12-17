@@ -1165,7 +1165,7 @@ pub struct CommitDetails {
 
 impl CommitDetails {
     pub fn new(repo: Entity<RepoView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let diff = cx.new(|cx| DiffView::new(repo.clone(), window, cx));
+        let diff = cx.new(|cx| DiffView::new(repo.clone(), window, cx).with_host_controls());
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files"));
         let subs = vec![
             cx.subscribe(&repo, |this, rv, ev: &RepoEvent, cx| match ev {
@@ -1553,10 +1553,15 @@ impl CommitDetails {
 
     /// File index of the selected file, if any.
     fn selected_file(&self, cx: &App) -> Option<usize> {
+        self.selected_file_in(self.repo.read(cx).selection())
+    }
+
+    /// [`Self::selected_file`] for a caller that holds the repo view (it
+    /// can't be read while it is being updated).
+    fn selected_file_in(&self, sel: &crate::model::Selection) -> Option<usize> {
         if let LoadState::Loaded(Content::Multi { .. }) = &self.state {
             return self.multi_file;
         }
-        let sel = self.repo.read(cx).selection();
         let (_, path) = sel.file()?;
         self.files().iter().position(|f| f.path == path)
     }
@@ -1578,7 +1583,7 @@ impl CommitDetails {
         });
     }
 
-    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+    pub(crate) fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
         let current = self.selected_file(cx);
         if let Some((row, file)) = step_file(&self.rows, current, delta) {
             self.select_file(file, cx);
@@ -1626,6 +1631,109 @@ impl CommitDetails {
             }
             _ => None,
         }
+    }
+
+    // ------------------------------------------------- expanded / popped out
+
+    /// The pane's diff (also shown in the centre when expanded).
+    pub(crate) fn diff(&self) -> &Entity<DiffView> {
+        &self.diff
+    }
+
+    /// False for several commits that aren't one chain (no combined diff).
+    pub(crate) fn has_diff(&self) -> bool {
+        !matches!(
+            &self.state,
+            LoadState::Loaded(Content::Multi { summary, .. }) if !summary.contiguous
+        )
+    }
+
+    /// The selected file's place among the listed files and their count
+    /// (`(0, n)` when none is selected).
+    pub(crate) fn file_position(&self, sel: &crate::model::Selection) -> (usize, usize) {
+        let listed: Vec<usize> = self
+            .rows
+            .iter()
+            .filter_map(|r| match r.kind {
+                FileRowKind::File(ix) => Some(ix),
+                FileRowKind::Dir { .. } => None,
+            })
+            .collect();
+        let current = self.selected_file_in(sel);
+        let at = current
+            .and_then(|c| listed.iter().position(|&ix| ix == c))
+            .map_or(0, |p| p + 1);
+        (at, listed.len())
+    }
+
+    /// What is shown, in a few words: "a1b2c3d Fix the build",
+    /// "stash@{0} WIP on main", "a1b2c3d..e4f5a6b (3 commits)".
+    pub(crate) fn context_label(&self) -> Option<(String, String)> {
+        match &self.state {
+            LoadState::Loaded(Content::Commit {
+                header,
+                stash: Some(s),
+                ..
+            }) => Some((format!("stash@{{{}}}", s.index), header.subject.clone())),
+            LoadState::Loaded(Content::Commit { header, .. }) => {
+                Some((header.oid.short().to_string(), header.subject.clone()))
+            }
+            LoadState::Loaded(Content::Multi { summary, .. }) => {
+                Some((summary.range_label(), format!("{} commits", summary.count)))
+            }
+            _ => None,
+        }
+    }
+
+    /// The diff of `path` (`None`: every file) in what is shown.
+    fn source_for(&self, path: Option<String>) -> Option<DiffSource> {
+        match &self.state {
+            LoadState::Loaded(Content::Commit { stash: Some(s), .. }) => Some(DiffSource::Stash {
+                index: s.index,
+                path,
+            }),
+            LoadState::Loaded(Content::Commit { header, .. }) => Some(DiffSource::Commit {
+                oid: header.oid.clone(),
+                path,
+            }),
+            LoadState::Loaded(Content::Multi { summary, .. }) => {
+                let to = summary.newest.clone().filter(|_| summary.contiguous)?;
+                Some(DiffSource::Range {
+                    from: summary.base.clone(),
+                    to,
+                    path,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// What a popped-out diff window shows: every file of what is shown
+    /// here, with the selected one open.
+    pub(crate) fn snapshot(
+        &self,
+        sel: &crate::model::Selection,
+    ) -> Option<crate::diff_focus::Snapshot> {
+        let whole = self.source_for(None)?;
+        let selected_path = self
+            .selected_file_in(sel)
+            .and_then(|ix| self.files().get(ix))
+            .map(|f| f.path.clone());
+        let (files, sources): (Vec<FileEntry>, Vec<DiffSource>) = self
+            .files()
+            .iter()
+            .filter_map(|f| Some((f.clone(), self.source_for(Some(f.path.clone()))?)))
+            .unzip();
+        let selected = selected_path.and_then(|p| files.iter().position(|f| f.path == p));
+        let (id, subject) = self.context_label().unwrap_or_default();
+        Some(crate::diff_focus::Snapshot {
+            context_id: id,
+            context_subject: subject,
+            files,
+            sources,
+            whole: Some(whole),
+            selected,
+        })
     }
 
     // ------------------------------------------------------------- render
@@ -2268,9 +2376,16 @@ impl CommitDetails {
                                 )
                             }),
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                         window.focus(&this.focus, cx);
                         this.select_file(ix, cx);
+                        // Double click: read it at full size in the centre.
+                        if ev.click_count() == 2 {
+                            let repo = this.repo.clone();
+                            window.defer(cx, move |window, cx| {
+                                repo.update(cx, |rv, cx| rv.set_diff_expanded(true, window, cx));
+                            });
+                        }
                     }))
                     .context_menu(move |menu, _, _| match &target {
                         Some(t) => file_menu(menu, &repo, t),
@@ -2531,6 +2646,7 @@ impl Render for CommitDetails {
             &self.state,
             LoadState::Loaded(Content::Multi { summary, .. }) if !summary.contiguous
         );
+        let expanded = self.repo.read(cx).diff_expanded();
         let bottom: AnyElement = if is_multi {
             crate::ui::empty_state(
                 IconName::GitCompare,
@@ -2582,21 +2698,37 @@ impl Render for CommitDetails {
                     ),
             )
             .child(div().flex_1().min_h_0().child(files));
-        v_flex().size_full().bg(theme.background).child(
-            v_resizable("commit-details-split")
-                .with_state(&self.split)
-                .child(
-                    resizable_panel()
-                        .size(px(380.))
-                        .size_range(px(140.)..gpui_kit::Pixels::MAX)
-                        .child(top),
-                )
-                .child(
-                    resizable_panel()
-                        .size_range(px(120.)..gpui_kit::Pixels::MAX)
-                        .child(bottom),
-                ),
-        )
+        if expanded {
+            // The diff is in the centre: the header and files get the room.
+            return v_flex()
+                .size_full()
+                .bg(theme.background)
+                .child(div().flex_1().min_h_0().child(top))
+                .child(crate::diff_focus::shown_in_center_bar(
+                    self.repo.clone(),
+                    cx,
+                ))
+                .into_any_element();
+        }
+        v_flex()
+            .size_full()
+            .bg(theme.background)
+            .child(
+                v_resizable("commit-details-split")
+                    .with_state(&self.split)
+                    .child(
+                        resizable_panel()
+                            .size(px(380.))
+                            .size_range(px(140.)..gpui_kit::Pixels::MAX)
+                            .child(top),
+                    )
+                    .child(
+                        resizable_panel()
+                            .size_range(px(120.)..gpui_kit::Pixels::MAX)
+                            .child(bottom),
+                    ),
+            )
+            .into_any_element()
     }
 }
 

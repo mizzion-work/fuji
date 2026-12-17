@@ -21,6 +21,7 @@ mod commit_details;
 mod conflict_view;
 mod crash;
 mod dialogs;
+mod diff_focus;
 mod diff_view;
 mod editor;
 mod file_history;

@@ -34,6 +34,8 @@ gpui_kit::actions!(
         ShowFiles,
         ShowPullRequests,
         ToggleTerminal,
+        ExpandDiff,
+        PopOutDiff,
         ZoomIn,
         ZoomOut,
         ResetZoom,
@@ -117,6 +119,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-alt-2", ShowFiles, Some("RepoView")),
         KeyBinding::new("cmd-alt-3", ShowPullRequests, Some("RepoView")),
         KeyBinding::new("ctrl-`", ToggleTerminal, Some("RepoView")),
+        KeyBinding::new("cmd-shift-enter", ExpandDiff, Some("RepoView")),
+        KeyBinding::new("cmd-alt-enter", PopOutDiff, Some("RepoView")),
     ]);
     cx.bind_keys(crate::terminal::key_bindings());
     cx.bind_keys(crate::editor::key_bindings());
@@ -162,6 +166,9 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Files", ShowFiles),
             MenuItem::action("Pull Requests", ShowPullRequests),
             MenuItem::action("Toggle Terminal", ToggleTerminal),
+            MenuItem::separator(),
+            MenuItem::action("Expand Diff", ExpandDiff),
+            MenuItem::action("Open Diff in New Window", PopOutDiff),
             MenuItem::separator(),
             MenuItem::action("Zoom In", ZoomIn),
             MenuItem::action("Zoom Out", ZoomOut),
@@ -259,6 +266,8 @@ pub fn all_commands() -> Vec<CommandEntry> {
         e("View", "Show Files", || Box::new(ShowFiles)),
         e("View", "Show Pull Requests", || Box::new(ShowPullRequests)),
         e("View", "Toggle Terminal", || Box::new(ToggleTerminal)),
+        e("View", "Expand Diff", || Box::new(ExpandDiff)),
+        e("View", "Open Diff in New Window", || Box::new(PopOutDiff)),
     ];
     list.extend(crate::terminal::commands());
     list.extend(crate::editor::commands());

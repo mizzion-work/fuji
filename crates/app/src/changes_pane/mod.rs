@@ -224,7 +224,7 @@ impl Focusable for ChangesPane {
 impl ChangesPane {
     pub fn new(repo: Entity<RepoView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         ensure_keys(cx);
-        let diff = cx.new(|cx| DiffView::new(repo.clone(), window, cx));
+        let diff = cx.new(|cx| DiffView::new(repo.clone(), window, cx).with_host_controls());
         let summary = cx.new(|cx| InputState::new(window, cx).placeholder("Summary (required)"));
         let description = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -412,6 +412,62 @@ impl ChangesPane {
             .filter(|r| self.selection.contains(&r.key))
             .cloned()
             .collect()
+    }
+
+    /// The pane's diff (also shown in the centre when expanded).
+    pub(crate) fn diff(&self) -> &Entity<DiffView> {
+        &self.diff
+    }
+
+    /// One file is selected, so the diff shows something.
+    pub(crate) fn has_diff(&self) -> bool {
+        self.single_selected_file().is_some()
+    }
+
+    /// The selected file's side, in a few words.
+    pub(crate) fn context_label(&self) -> (String, String) {
+        let side = match self.single_selected_file() {
+            Some((Section::Staged, _)) => "Staged",
+            Some((Section::Conflicts, _)) => "Conflict",
+            Some(_) => "Unstaged",
+            None => "",
+        };
+        ("Working copy".into(), side.into())
+    }
+
+    /// What a popped-out diff window shows: the selected file.
+    pub(crate) fn snapshot(&self) -> Option<crate::diff_focus::Snapshot> {
+        use git_core::log::ChangeStatus;
+        use git_core::status::FileState;
+        let (section, f) = self.single_selected_file()?;
+        let status = match f.state {
+            FileState::Added | FileState::Untracked => ChangeStatus::Added,
+            FileState::Deleted => ChangeStatus::Deleted,
+            FileState::Renamed => ChangeStatus::Renamed(100),
+            FileState::Copied => ChangeStatus::Copied(100),
+            FileState::TypeChanged => ChangeStatus::TypeChanged,
+            _ => ChangeStatus::Modified,
+        };
+        let (id, subject) = self.context_label();
+        Some(crate::diff_focus::Snapshot {
+            context_id: id,
+            context_subject: subject,
+            files: vec![crate::commit_details::FileEntry {
+                path: f.path.clone(),
+                old_path: f.orig_path.clone(),
+                status,
+                additions: 0,
+                deletions: 0,
+                binary: false,
+                untracked: f.is_untracked(),
+            }],
+            sources: vec![DiffSource::WorkingCopy {
+                path: f.path.clone(),
+                staged: section.is_staged(),
+            }],
+            whole: None,
+            selected: Some(0),
+        })
     }
 
     fn single_selected_file(&self) -> Option<(Section, FileItem)> {
@@ -1608,32 +1664,44 @@ impl Render for ChangesPane {
         } else {
             (split_h - DIFF_MIN_H).max(LISTS_MIN_H)
         };
+        // While the diff is in the centre, the lists get the room.
+        let expanded = self.repo.read(cx).diff_expanded();
         let content = v_flex()
             .w_full()
             .map(|d| if short { d.h(px(PANE_FULL_H)) } else { d.h_full() })
             .child(self.render_toolbar(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
-                    .child(
-                        v_resizable("changes-split")
-                            .with_state(&self.split)
-                            .child(
-                                resizable_panel()
-                                    .size(px(240.))
-                                    .size_range(px(LISTS_MIN_H)..px(lists_max))
-                                    .child(lists),
-                            )
-                            .child(
-                                resizable_panel()
-                                    .size_range(px(DIFF_MIN_H)..gpui_kit::Pixels::MAX)
-                                    .child(diff),
-                            ),
-                    )
-                    .child(crate::ui::measure(&self.split_size, this.clone())),
-            )
+            .map(|d| {
+                if expanded {
+                    return d
+                        .child(div().flex_1().min_h_0().child(lists))
+                        .child(crate::diff_focus::shown_in_center_bar(
+                            self.repo.clone(),
+                            cx,
+                        ));
+                }
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .relative()
+                        .child(
+                            v_resizable("changes-split")
+                                .with_state(&self.split)
+                                .child(
+                                    resizable_panel()
+                                        .size(px(240.))
+                                        .size_range(px(LISTS_MIN_H)..px(lists_max))
+                                        .child(lists),
+                                )
+                                .child(
+                                    resizable_panel()
+                                        .size_range(px(DIFF_MIN_H)..gpui_kit::Pixels::MAX)
+                                        .child(diff),
+                                ),
+                        )
+                        .child(crate::ui::measure(&self.split_size, this.clone())),
+                )
+            })
             .child(commit_box);
         div()
             .id("changes-pane")

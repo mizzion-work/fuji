@@ -252,6 +252,8 @@ pub struct DiffView {
     /// columns: Split then shows as Unified (the preference is kept).
     size: crate::ui::Measured,
     narrow: bool,
+    /// Expand / Pop out buttons in the header (the details panels' diffs).
+    host_controls: bool,
     content: Option<Content>,
     state: LoadState,
     generation: u64,
@@ -317,6 +319,7 @@ impl DiffView {
             staging: None,
             size: Default::default(),
             narrow: false,
+            host_controls: false,
             content: None,
             state: LoadState::Idle,
             generation: 0,
@@ -332,6 +335,12 @@ impl DiffView {
             _load_task: None,
             _subs: subs,
         }
+    }
+
+    /// Shows the Expand and Pop out buttons (a details panel's diff).
+    pub fn with_host_controls(mut self) -> Self {
+        self.host_controls = true;
+        self
     }
 
     #[allow(dead_code)] // shared API for the pane modules
@@ -1355,7 +1364,8 @@ impl DiffView {
                             .disabled(!has_hunks)
                             .on_click(cx.listener(|this, _, _, cx| this.goto_hunk(true, cx))),
                     ),
-            );
+            )
+            .children(self.render_host_controls(cx));
 
         // ---- toolbar row: layout, whitespace, wrap, context
         let prefs = self.prefs;
@@ -1485,6 +1495,48 @@ impl DiffView {
             .child(title_row)
             .child(toolbar)
             .into_any_element()
+    }
+
+    /// Expand (into the centre pane, or back) and Pop out (own window).
+    fn render_host_controls(&self, cx: &App) -> Option<AnyElement> {
+        let repo = self.repo.clone().filter(|_| self.host_controls)?;
+        let expanded = repo.read(cx).diff_expanded();
+        let (r1, r2) = (repo.clone(), repo);
+        Some(
+            h_flex()
+                .flex_none()
+                .gap_0p5()
+                .child(separator(cx))
+                .child(
+                    Button::new("diff-expand")
+                        .xsmall()
+                        .ghost()
+                        .icon(if expanded {
+                            IconName::Minimize2
+                        } else {
+                            IconName::Maximize2
+                        })
+                        .tooltip(if expanded {
+                            "Back to the details panel   ⇧⌘↩  or  Esc"
+                        } else {
+                            "Expand into the center   ⇧⌘↩"
+                        })
+                        .on_click(move |_, window, cx| {
+                            r1.update(cx, |rv, cx| rv.toggle_diff_expanded(window, cx));
+                        }),
+                )
+                .child(
+                    Button::new("diff-pop-out")
+                        .xsmall()
+                        .ghost()
+                        .icon(IconName::PictureInPicture2)
+                        .tooltip("Open in a new window   ⌥⌘↩")
+                        .on_click(move |_, _, cx| {
+                            r2.update(cx, |rv, cx| rv.pop_out_diff(cx));
+                        }),
+                )
+                .into_any_element(),
+        )
     }
 
     /// The muted strip under the diff for line staging: how to select

@@ -189,6 +189,11 @@ pub struct RepoView {
     prs: Entity<PullRequestsPane>,
     terminal: Entity<TerminalPanel>,
     center: CenterMode,
+    /// The details/changes diff is shown in the centre pane in place of
+    /// `center` (see `diff_focus.rs`).
+    diff_expanded: bool,
+    /// Bumped on every expand/collapse so the centre's entrance plays again.
+    center_gen: usize,
     terminal_visible: bool,
     /// The bottom split's sizes (terminal height).
     terminal_layout: Entity<ResizableState>,
@@ -331,6 +336,8 @@ impl RepoView {
             prs,
             terminal,
             center: CenterMode::Graph,
+            diff_expanded: false,
+            center_gen: 0,
             terminal_visible: false,
             terminal_layout: cx.new(|_| ResizableState::default()),
             slide: PaneSlide::new(layout),
@@ -364,6 +371,12 @@ impl RepoView {
 
     /// Switches the centre pane (Graph / Files / Pull Requests).
     pub fn set_center_mode(&mut self, mode: CenterMode, cx: &mut Context<Self>) {
+        // Picking a mode (even the current one) closes an expanded diff.
+        if self.diff_expanded {
+            self.diff_expanded = false;
+            self.center_gen += 1;
+            cx.notify();
+        }
         if self.center != mode {
             self.center = mode;
             cx.emit(RepoEvent::LayoutChanged);
@@ -522,6 +535,11 @@ impl RepoView {
     pub fn select(&mut self, selection: Selection, cx: &mut Context<Self>) {
         if self.model.selection != selection {
             self.model.selection = selection;
+            // Nothing left to show in the centre: back to the graph.
+            if self.diff_expanded && self.diff_owner().is_none() {
+                self.diff_expanded = false;
+                self.center_gen += 1;
+            }
             cx.emit(RepoEvent::SelectionChanged);
             cx.notify();
         }
@@ -1030,6 +1048,67 @@ impl RepoView {
         );
     }
 
+    // ------------------------------------------------------ expanded diff
+
+    /// Which panel's diff the details side shows now, if any.
+    pub fn diff_owner(&self) -> Option<crate::diff_focus::DiffOwner> {
+        use crate::diff_focus::DiffOwner;
+        match self.model.selection.detail() {
+            DetailKind::Changes { .. } => Some(DiffOwner::Changes),
+            DetailKind::Commit { .. } | DetailKind::MultipleCommits(_) => Some(DiffOwner::Details),
+            DetailKind::Empty => None,
+        }
+    }
+
+    pub fn details_pane(&self) -> &Entity<CommitDetails> {
+        &self.details
+    }
+
+    pub fn changes_pane(&self) -> &Entity<ChangesPane> {
+        &self.changes
+    }
+
+    /// The diff shows in the centre pane instead of the details panel.
+    pub fn diff_expanded(&self) -> bool {
+        self.diff_expanded && self.diff_owner().is_some()
+    }
+
+    /// Moves the details diff into the centre pane (`true`) or back.
+    pub fn set_diff_expanded(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let on = on && self.diff_owner().is_some();
+        if self.diff_expanded == on {
+            return;
+        }
+        self.diff_expanded = on;
+        self.center_gen += 1;
+        if on && let Some(owner) = self.diff_owner() {
+            let diff = owner.diff(self, cx);
+            window.focus(&diff.focus_handle(cx), cx);
+        } else {
+            window.focus(&self.focus_handle, cx);
+        }
+        cx.emit(RepoEvent::LayoutChanged);
+        cx.notify();
+    }
+
+    pub fn toggle_diff_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on = !self.diff_expanded();
+        self.set_diff_expanded(on, window, cx);
+    }
+
+    /// Opens what the details diff shows in a window of its own.
+    pub fn pop_out_diff(&mut self, cx: &mut Context<Self>) {
+        let Some(owner) = self.diff_owner() else {
+            return;
+        };
+        let Some(snapshot) = owner.snapshot(self, cx) else {
+            return;
+        };
+        // Outside this update: the new window's diff view reads this view.
+        let repo = cx.entity();
+        cx.defer(move |cx| crate::diff_focus::open_window(repo, snapshot, cx));
+    }
+
     fn render_detail(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         match self.model.selection.detail() {
             DetailKind::Changes { .. } => self.changes.clone().into_any_element(),
@@ -1044,19 +1123,35 @@ impl RepoView {
     /// The centre pane: the graph, the file browser/editor or the pull
     /// requests. The mode switch lives in the toolbar (`toolbar.rs`).
     fn render_center(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        if self.diff_expanded
+            && let Some(active) = self.diff_owner()
+        {
+            // The diff grows out of the details panel: it slides in from
+            // the right edge and fades up.
+            let frame = crate::diff_focus::render_expanded(self, active, cx);
+            return div()
+                .size_full()
+                .bg(cx.theme().background)
+                .child(div().relative().size_full().child(frame).with_animation(
+                    ("center-diff-in", self.center_gen),
+                    crate::motion::animation(crate::motion::PANEL, crate::motion::GROW_CURVE),
+                    |el, t| el.opacity(t).left(px(28. * (1. - t))),
+                ))
+                .into_any_element();
+        }
         let content = match self.center {
             CenterMode::Graph => self.graph.clone().into_any_element(),
             CenterMode::Files => self.files.clone().into_any_element(),
             CenterMode::PullRequests => self.prs.clone().into_any_element(),
         };
-        // Switching Graph / Files / Pull requests fades the new view in and
-        // lifts it a few pixels into place.
+        // Switching Graph / Files / Pull requests (or closing an expanded
+        // diff) fades the view in and lifts it a few pixels into place.
         let mode = self.center as usize;
         div()
             .size_full()
             .bg(cx.theme().background)
             .child(div().relative().size_full().child(content).with_animation(
-                ("center-in", mode),
+                ("center-in", mode * 1_000_000 + self.center_gen),
                 crate::motion::animation(crate::motion::TOGGLE, crate::motion::SWAP_CURVE),
                 |el, t| el.opacity(t).top(px(6. * (1. - t))),
             ))
@@ -1383,6 +1478,8 @@ impl Render for RepoView {
             .on_action(cx.listener(|this, _: &ShowPullRequests, _, cx| {
                 this.set_center_mode(CenterMode::PullRequests, cx)
             }))
+            .on_action(cx.listener(|this, _: &ExpandDiff, w, cx| this.toggle_diff_expanded(w, cx)))
+            .on_action(cx.listener(|this, _: &PopOutDiff, _, cx| this.pop_out_diff(cx)))
             .on_action(cx.listener(|this, _: &ToggleTerminal, _, cx| {
                 let v = !this.terminal_visible;
                 this.set_terminal_visible(v, cx)

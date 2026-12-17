@@ -91,6 +91,10 @@ gpui_kit::assets::icon_assets!(
         X,
         // Git LFS
         Lock,
+        // Expanded and popped-out diffs
+        Maximize2,
+        Minimize2,
+        PictureInPicture2,
     ]
 );
 
