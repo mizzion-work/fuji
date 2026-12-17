@@ -849,7 +849,9 @@ mod tests {
         let t = TestRepo::new();
         t.commit("one", &[("f", "1")]);
         t.git(&["remote", "add", "up", "/nonexistent"]);
-        t.git(&["remote", "add", "up/stream", "/nonexistent"]);
+        // Git 2.56 refuses `remote add` for a name nested under another
+        // remote, but older repositories can still have one.
+        t.git(&["config", "remote.up/stream.url", "/nonexistent"]);
         assert_eq!(
             split_remote_branch(&t.repo, "up/stream/feat/x").unwrap(),
             Some(("up/stream".into(), "feat/x".into()))

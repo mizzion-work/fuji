@@ -420,9 +420,12 @@ fn remote_refs(repo: &Repo) -> Result<BTreeMap<String, Oid>> {
             "refs/remotes",
         ])
         .run()?;
+    // `<remote>/HEAD` only points at another remote branch (git 2.48+
+    // creates it on every fetch); its moves would repeat that branch's.
     Ok(out
         .lines()
         .filter_map(|l| l.split_once(' '))
+        .filter(|(_, name)| !name.ends_with("/HEAD"))
         .map(|(oid, name)| (name.to_string(), Oid::from(oid)))
         .collect())
 }

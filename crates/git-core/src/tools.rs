@@ -89,10 +89,11 @@ fn candidates(program: &str) -> Vec<String> {
 
 /// `PATH` followed by the usual install locations, without duplicates.
 pub fn search_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+    let path: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
-    for d in extra_dirs() {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for d in path.into_iter().chain(extra_dirs()) {
         if !dirs.contains(&d) {
             dirs.push(d);
         }
