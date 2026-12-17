@@ -894,6 +894,10 @@ impl Forge for GitHub {
         Ok(p.to_pr())
     }
 
+    fn commit_checks(&self, sha: &str) -> Result<Vec<Check>> {
+        self.checks(sha)
+    }
+
     fn fetch_spec(&self, pr: &PullRequest) -> FetchSpec {
         let local_ref = format!("refs/fuji/pr/{}", pr.number);
         FetchSpec {

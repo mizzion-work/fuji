@@ -24,7 +24,23 @@ Git tools (see `fuji <command> --help`):
   fuji setup         make Fuji git's difftool and mergetool
   fuji uninstall     put git's previous difftool/mergetool back
   fuji difftool      compare two files or folders (git difftool runs this)
-  fuji mergetool     resolve one conflicted file (git mergetool runs this)";
+  fuji mergetool     resolve one conflicted file (git mergetool runs this)
+
+Agents:
+  fuji mcp           MCP server for coding agents in a worktree (stdio)";
+
+/// `fuji mcp --help`.
+pub const MCP_USAGE: &str = "\
+Usage: fuji mcp
+
+Runs Fuji's worktree board MCP server on stdin/stdout for a coding agent
+working in a git worktree. Start it in the worktree (the agent's working
+directory). Agents can report their status, read review comments, answer
+them and see their diff against the base. They can't merge, rebase the
+base branch or delete worktrees.
+
+Add it to Claude Code:
+  claude mcp add fuji -- fuji mcp";
 
 /// Set by the launcher script: start the GUI detached from the terminal.
 pub const DETACH_ENV: &str = "FUJI_DETACH";

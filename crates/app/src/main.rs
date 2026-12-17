@@ -17,6 +17,7 @@ mod app_icon;
 mod askpass;
 mod background_fetch;
 mod blame_view;
+mod board;
 mod branch_ops;
 mod changes_pane;
 mod chrome;
@@ -137,6 +138,36 @@ fn run_tool(parsed: Result<tool_cli::ToolCommand, String>) -> i32 {
     }
 }
 
+/// `fuji mcp`: the worktree board's MCP server for coding agents, on
+/// stdin/stdout (no GUI, no network). See docs/worktree-board.md.
+fn run_mcp(rest: &[std::ffi::OsString]) -> i32 {
+    match rest.first().and_then(|a| a.to_str()) {
+        None => {}
+        Some("-h" | "--help") => {
+            println!("{}", cli::MCP_USAGE);
+            return 0;
+        }
+        Some(other) => {
+            eprintln!(
+                "fuji mcp: unexpected argument '{other}'\n\n{}",
+                cli::MCP_USAGE
+            );
+            return 2;
+        }
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let server = git_core::board_mcp::Server::new(cwd, env!("CARGO_PKG_VERSION"));
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    match server.serve(stdin.lock(), stdout.lock()) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("fuji mcp: {e}");
+            1
+        }
+    }
+}
+
 /// Windows: `fuji --help`, `fuji setup` and friends print to the console
 /// they were typed in (a GUI-subsystem program has none of its own).
 /// Output that git or a pipe captures needs nothing: those handles are
@@ -168,6 +199,9 @@ fn main() {
     attach_parent_console();
 
     let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if argv.first().and_then(|a| a.to_str()) == Some("mcp") {
+        std::process::exit(run_mcp(&argv[1..]));
+    }
     if let Some(parsed) = tool_cli::parse(&argv) {
         std::process::exit(run_tool(parsed));
     }

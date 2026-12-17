@@ -418,11 +418,13 @@ fn mode_switch(
                 CenterMode::Graph => (IconName::GitGraph, "Graph"),
                 CenterMode::Files => (IconName::Files, "Files"),
                 CenterMode::PullRequests => (IconName::GitPullRequest, "Pull Requests"),
+                CenterMode::Worktrees => (IconName::Layers, "Worktrees"),
             };
             let action: Box<dyn Action> = match mode {
                 CenterMode::Graph => Box::new(ShowGraph),
                 CenterMode::Files => Box::new(ShowFiles),
                 CenterMode::PullRequests => Box::new(ShowPullRequests),
+                CenterMode::Worktrees => Box::new(ShowWorktrees),
             };
             let tip_action = action.boxed_clone();
             let focus = focus.clone();

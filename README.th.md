@@ -91,6 +91,16 @@ Shortcut: ⌘O เปิด repo, ⌘R refresh, ⌘Q ออก (Linux/Windows: C
 
 Diff mode **Syntax** (diff ตาม syntax ของภาษา) ใช้ [difftastic](https://difftastic.wilfred.me.uk) ซึ่งต้องติดตั้งแยก: `brew install difftastic` (Linux/Windows: `cargo install difftastic` หรือ package manager ของคุณ) (หรือชี้ไปที่ตัวที่มีอยู่เองด้วย env var `FUJI_DIFFT`)
 
+### Worktree board และ agent
+
+ถ้ารัน AI agent แยก git worktree ละตัว หน้า **Worktrees** (toolbar, ⌘⌥4) จะแสดงทุก worktree พร้อมสถานะ, diff เทียบ main, CI และ activity ล่าสุด กด Enter เปิด diff เพื่อ comment ทีละบรรทัด **A**/**R** approve หรือขอให้แก้ และ **M** land branch (rebase, merge หรือ squash) แล้วลบ worktree กับ branch หลังจากกดยืนยัน agent รายงานสถานะและอ่าน comment ผ่าน MCP server ของ fuji:
+
+```sh
+claude mcp add fuji -- fuji mcp
+```
+
+server รันผ่าน stdio ไม่เปิด network port และ agent merge, rebase หรือลบอะไรผ่านมันไม่ได้ ปุ่มลัด, search syntax และรายการ tool: [docs/worktree-board.md](docs/worktree-board.md)
+
 ### ใช้เป็น git difftool / mergetool
 
 ```sh

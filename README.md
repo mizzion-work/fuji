@@ -92,6 +92,16 @@ Shortcuts: ⌘O open repo, ⌘R refresh, ⌘Q quit (Linux/Windows: Ctrl+O, Ctrl+
 
 The **Syntax** diff mode (diff by language syntax) uses [difftastic](https://difftastic.wilfred.me.uk), which you install separately: `brew install difftastic` (Linux/Windows: `cargo install difftastic` or your package manager) (or point to it yourself with the `FUJI_DIFFT` env var)
 
+### Worktree board and agents
+
+If you run AI agents in their own git worktrees, the **Worktrees** view (toolbar, ⌘⌥4) lists every worktree with its state, diff against main, CI and last activity. Enter opens the diff to comment on lines, **A**/**R** approve or request changes, and **M** lands the branch (rebase, merge or squash) and removes the worktree and branch, after you confirm. Agents report their status and read your comments through fuji's MCP server:
+
+```sh
+claude mcp add fuji -- fuji mcp
+```
+
+The server runs over stdio with no network port, and agents can't merge, rebase or delete anything through it. Keys, search syntax and the tool list: [docs/worktree-board.md](docs/worktree-board.md).
+
 ### Use as git difftool / mergetool
 
 ```sh

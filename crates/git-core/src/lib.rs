@@ -45,6 +45,11 @@ pub mod remote;
 pub mod undo;
 pub mod worktree;
 
+// The worktree board
+pub mod board;
+pub mod board_mcp;
+pub mod board_store;
+
 #[cfg(test)]
 pub mod testutil;
 

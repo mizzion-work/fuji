@@ -354,6 +354,12 @@ pub trait Forge: Send + Sync {
     ) -> Result<PullRequest>;
     /// How to fetch this PR's head into a local ref.
     fn fetch_spec(&self, pr: &PullRequest) -> FetchSpec;
+    /// CI checks of any commit `sha` that was pushed (the worktree board
+    /// shows them per branch head, PR or not). `Unsupported` by default.
+    fn commit_checks(&self, sha: &str) -> Result<Vec<Check>> {
+        let _ = sha;
+        Err(Error::Unsupported("CI checks of a commit"))
+    }
 }
 
 /// Build the right [`Forge`] for a detected repo with credentials.
