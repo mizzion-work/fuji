@@ -157,6 +157,8 @@ pub fn shell_segment(
             muted
         }))
         .child(label.into())
+}
+
 // ---- graph / commit / pull-request helpers (agent C) ----------------------
 
 /// Near-black or white, whichever reads better on a solid `bg`.
