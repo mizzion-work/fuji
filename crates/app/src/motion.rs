@@ -17,8 +17,9 @@
 //! * [`pop`] `cubic-bezier(0.34, 1.56, 0.64, 1)`: overshoots a little and
 //!   settles. Small things that appear: badges, switches, new graph nodes.
 //!
-//! Everything here stops moving when macOS has *Reduce motion* on
-//! (System Settings ▸ Accessibility ▸ Display): [`sync_reduce_motion`]
+//! Everything here stops moving when the system asks for less motion
+//! (macOS *Reduce motion*, Windows *Animation effects* off, GNOME *Reduce
+//! animation*): [`sync_reduce_motion`]
 //! copies that setting into GPUI, whose animation and transition helpers
 //! then render the end state straight away.
 //!
@@ -98,7 +99,8 @@ pub fn install(cx: &mut App) {
     sync_reduce_motion(cx);
 }
 
-/// Copies macOS's *Reduce motion* into GPUI. Cheap; call it when the app
+/// Copies the system's *Reduce motion* (macOS), *Animation effects*
+/// (Windows) or *Reduce animation* (GNOME) into GPUI. Cheap; call it when the app
 /// starts and whenever a window becomes active (the setting can change
 /// while fuji runs).
 pub fn sync_reduce_motion(cx: &mut App) {
@@ -115,10 +117,68 @@ fn system_reduce_motion() -> bool {
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
 fn system_reduce_motion() -> bool {
-    // Elsewhere: an explicit opt-out for testing and screenshots.
-    std::env::var_os("FUJI_REDUCE_MOTION").is_some_and(|v| v != "0")
+    if let Some(forced) = forced_reduce_motion() {
+        return forced;
+    }
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
+    };
+    // Settings ▸ Accessibility ▸ Visual effects ▸ Animation effects.
+    let mut on: i32 = 1;
+    // SAFETY: SPI_GETCLIENTAREAANIMATION writes one BOOL to the pointer.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut on as *mut i32).cast(),
+            0,
+        )
+    };
+    ok != 0 && on == 0
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn system_reduce_motion() -> bool {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+    if let Some(forced) = forced_reduce_motion() {
+        return forced;
+    }
+    // GNOME's (and most GTK desktops') *Reduce animation* switch. Read at
+    // most every few seconds: this runs whenever a window becomes active.
+    static CACHE: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, value)) = *cache
+        && at.elapsed() < Duration::from_secs(5)
+    {
+        return value;
+    }
+    let value = git_core::tools::find("gsettings").is_some_and(|gsettings| {
+        let mut cmd = git_core::tools::command(&gsettings);
+        cmd.args(["get", "org.gnome.desktop.interface", "enable-animations"])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        cmd.output()
+            .ok()
+            .filter(|o| o.status.success())
+            .is_some_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "false")
+    });
+    *cache = Some((Instant::now(), value));
+    value
+}
+
+#[cfg(not(any(unix, windows)))]
+fn system_reduce_motion() -> bool {
+    forced_reduce_motion().unwrap_or(false)
+}
+
+/// `FUJI_REDUCE_MOTION=1` (or `0`) overrides the system setting off macOS,
+/// for testing and screenshots.
+#[cfg(not(target_os = "macos"))]
+fn forced_reduce_motion() -> Option<bool> {
+    std::env::var_os("FUJI_REDUCE_MOTION").map(|v| v != "0")
 }
 
 /// A colour with no alpha, for fading `color` in from nothing.

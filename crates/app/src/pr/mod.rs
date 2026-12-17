@@ -81,7 +81,7 @@ const LIST_W: f32 = 340.;
 /// Key bindings owned by this module.
 pub fn key_bindings() -> Vec<KeyBinding> {
     vec![KeyBinding::new(
-        "cmd-alt-n",
+        crate::ui::sk("secondary-alt-n"),
         CreatePullRequest,
         Some("RepoView"),
     )]
@@ -1713,7 +1713,7 @@ impl PullRequestsPane {
                             .outline()
                             .icon(IconName::Plus)
                             .label("New")
-                            .tooltip("Create Pull Request… (⌘⌥N)")
+                            .tooltip(crate::ui::keys("Create Pull Request… (⌘⌥N)"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_create(window, cx)),
                             ),

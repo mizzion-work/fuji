@@ -37,7 +37,7 @@ function Hero() {
           <div className="rise max-w-2xl">
             <p className="inline-flex items-center gap-2 rounded-full border border-line bg-card/70 px-3 py-1 font-mono text-xs text-muted backdrop-blur">
               <span className="size-1.5 rounded-full bg-sun" />
-              v{site.version} · Rust + GPUI · macOS
+              v{site.version} · Rust + GPUI · macOS, Linux, Windows
             </p>
             <h1 className="mt-6 font-display text-[clamp(2.6rem,6vw,4.6rem)] font-semibold leading-[1.02] tracking-[-0.035em]">
               See every branch
@@ -45,8 +45,8 @@ function Hero() {
               <span className="text-navy dark:text-[#9dbde0]">from the summit.</span>
             </h1>
             <p className="mt-6 max-w-lg text-lg leading-relaxed text-muted">
-              fuji is a native Git client for your Mac. Give each coding agent its own worktree, then review, stage and
-              merge what they built, in one calm window.
+              fuji is a native Git client for macOS, Linux and Windows. Give each coding agent its own worktree, then
+              review, stage and merge what they built, in one calm window.
             </p>
             <div className="mt-8 flex flex-wrap items-start gap-4">
               <DownloadButton />
@@ -273,8 +273,8 @@ function Everything() {
     ["Your fonts", "Pick the interface and code fonts you like to read."],
     ["difftool and mergetool", "Run fuji setup once, then git difftool opens in fuji."],
     ["Small windows", "Panels fold into drawers when you make the window narrow."],
-    ["Updates", "Signed, notarized updates on a Stable or Beta channel."],
-    ["Crash reports stay home", "Logs are written on your Mac. Nothing is sent anywhere."],
+    ["Updates", "Checked updates on a Stable or Beta channel, on every platform."],
+    ["Crash reports stay home", "Logs stay on your computer. Nothing is sent anywhere."],
   ];
   return (
     <div className="border-y border-line bg-paper">

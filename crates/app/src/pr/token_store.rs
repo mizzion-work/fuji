@@ -1,11 +1,16 @@
-//! Tokens the user typed into the sign-in panel. On macOS they go to the
-//! login Keychain (service `fuji-forge`, account `{provider}:{host}`); on
-//! other systems they live in memory for this session only.
+//! Tokens the user typed into the sign-in panel, in the system's secret
+//! store under service `fuji-forge`, account `{provider}:{host}`: the login
+//! Keychain on macOS, Credential Manager on Windows, the Secret Service
+//! (GNOME Keyring, KWallet) on Linux. Where there is none (a Linux session
+//! without a keyring, other systems) they live in memory until Fuji quits.
 
 use forge::ProviderKind;
 
 /// Keychain service name.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux", windows)),
+    allow(dead_code)
+)]
 const SERVICE: &str = "fuji-forge";
 
 /// Account name for a provider and host.
@@ -23,13 +28,23 @@ pub fn account(kind: ProviderKind, host: &str) -> String {
 pub fn storage_name() -> &'static str {
     if cfg!(target_os = "macos") {
         "your login Keychain"
+    } else if cfg!(windows) {
+        "Windows Credential Manager"
+    } else if cfg!(target_os = "linux") {
+        "your keyring (or memory until Fuji quits if there is none)"
     } else {
         "memory until Fuji quits"
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod imp {
+    pub use super::keychain::{delete, load, save};
+}
+
+/// The system's secret store, through `keyring`.
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+mod keychain {
     use super::SERVICE;
 
     pub fn load(account: &str) -> Option<String> {
@@ -53,8 +68,9 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-mod imp {
+/// Tokens kept for this session only.
+#[cfg(not(any(target_os = "macos", windows)))]
+mod memory {
     use std::collections::HashMap;
     use std::sync::LazyLock;
 
@@ -75,6 +91,39 @@ mod imp {
     pub fn delete(account: &str) {
         TOKENS.lock().remove(account);
     }
+}
+
+/// Linux: the Secret Service when the session has one, else memory.
+#[cfg(target_os = "linux")]
+mod imp {
+    use super::{keychain, memory};
+
+    pub fn load(account: &str) -> Option<String> {
+        memory::load(account).or_else(|| keychain::load(account))
+    }
+
+    pub fn save(account: &str, token: &str) -> Result<(), String> {
+        match keychain::save(account, token) {
+            Ok(()) => {
+                memory::delete(account);
+                Ok(())
+            }
+            Err(e) => {
+                log::warn!("no keyring to save the token in ({e}); keeping it until Fuji quits");
+                memory::save(account, token)
+            }
+        }
+    }
+
+    pub fn delete(account: &str) {
+        memory::delete(account);
+        keychain::delete(account);
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+mod imp {
+    pub use super::memory::{delete, load, save};
 }
 
 /// The saved token for `host`, if any. Blocking (Keychain): call it on the
@@ -109,15 +158,16 @@ mod tests {
         );
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", windows)))]
     #[test]
     fn memory_store_round_trip() {
-        let host = "store-test.invalid";
-        assert_eq!(load(ProviderKind::GitLab, host), None);
-        save(ProviderKind::GitLab, host, "abc").unwrap();
-        assert_eq!(load(ProviderKind::GitLab, host).as_deref(), Some("abc"));
-        assert_eq!(load(ProviderKind::GitHub, host), None);
-        delete(ProviderKind::GitLab, host);
-        assert_eq!(load(ProviderKind::GitLab, host), None);
+        let a = account(ProviderKind::GitLab, "store-test.invalid");
+        let b = account(ProviderKind::GitHub, "store-test.invalid");
+        assert_eq!(memory::load(&a), None);
+        memory::save(&a, "abc").unwrap();
+        assert_eq!(memory::load(&a).as_deref(), Some("abc"));
+        assert_eq!(memory::load(&b), None);
+        memory::delete(&a);
+        assert_eq!(memory::load(&a), None);
     }
 }

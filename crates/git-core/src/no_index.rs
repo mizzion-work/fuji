@@ -293,7 +293,7 @@ fn diff_dirs(sides: &Sides, opts: &DiffOptions) -> Result<Vec<FileDiff>> {
 /// diff the way [`diff_paths`] does. Returns git's exit status: 1 means
 /// the sides differ.
 pub fn print_diff(sides: &Sides) -> std::io::Result<std::process::ExitStatus> {
-    let mut cmd = std::process::Command::new("git");
+    let mut cmd = crate::tools::command("git");
     // `git difftool` puts GIT_EXTERNAL_DIFF in our environment: without
     // --no-ext-diff this `git diff` would run the difftool again.
     cmd.args(["diff", "--no-index", "--no-ext-diff"])

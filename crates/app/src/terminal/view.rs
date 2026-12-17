@@ -535,10 +535,10 @@ impl Render for TerminalView {
             .child(TerminalElement { view: cx.entity() })
             .when_some(exit, |d, exit| {
                 let text = if exit.success() {
-                    "Process finished. ⌘W closes this tab.".to_string()
+                    format!("Process finished. {CLOSE_TAB} closes this tab.")
                 } else {
                     format!(
-                        "Process {}. ⌘W closes this tab.",
+                        "Process {}. {CLOSE_TAB} closes this tab.",
                         TabStatus::Exited(exit).word()
                     )
                 };
@@ -942,6 +942,13 @@ impl InputHandler for TerminalInputHandler {
         true
     }
 }
+
+/// The terminal's Close Tab shortcut, as written in its exit line.
+const CLOSE_TAB: &str = if cfg!(target_os = "macos") {
+    "⌘W"
+} else {
+    "Ctrl+Shift+W"
+};
 
 #[cfg(test)]
 mod tests {

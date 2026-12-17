@@ -101,32 +101,34 @@ pub struct Update {
     pub notes: String,
     /// The release on github.com.
     pub page: String,
-    /// The zipped app.
+    /// The download for this platform (see [`crate::install::Layout::asset_suffix`]).
     pub archive: Asset,
     /// `<archive>.sha256`.
     pub checksum: Option<Asset>,
 }
 
 /// Architecture as it appears in asset names (`arm64`, `x86_64`).
-pub fn mac_arch() -> &'static str {
+pub fn arch() -> &'static str {
     match std::env::consts::ARCH {
         "aarch64" => "arm64",
         other => other,
     }
 }
 
-/// `Fuji-0.2.0-macos-arm64.zip`.
-pub fn archive_name(version: &Version, arch: &str) -> String {
-    format!("Fuji-{version}-macos-{arch}.zip")
+/// `Fuji-0.2.0-macos-arm64.zip` for suffix `macos-arm64.zip`.
+pub fn archive_name(version: &Version, suffix: &str) -> String {
+    format!("Fuji-{version}-{suffix}")
 }
 
-/// The newest release on `channel` that is newer than `current` and has an
-/// app for `arch`. Drafts never count (a token with push access sees them).
+/// The newest release on `channel` that is newer than `current` and has a
+/// download ending in `suffix` (`macos-arm64.zip`,
+/// `linux-x86_64.AppImage`…). Drafts never count (a token with push
+/// access sees them).
 pub fn pick(
     releases: &[Release],
     channel: Channel,
     current: &Version,
-    arch: &str,
+    suffix: &str,
 ) -> Option<Update> {
     releases
         .iter()
@@ -138,7 +140,7 @@ pub fn pick(
         })
         .filter(|(_, v)| v > current)
         .filter_map(|(r, v)| {
-            let name = archive_name(&v, arch);
+            let name = archive_name(&v, suffix);
             let archive = r.assets.iter().find(|a| a.name == name)?.clone();
             let sum_name = format!("{name}.sha256");
             let checksum = r.assets.iter().find(|a| a.name == sum_name).cloned();
@@ -378,7 +380,7 @@ mod tests {
 
     fn release(tag: &str, prerelease: bool, draft: bool, arch: &str) -> Release {
         let v = parse_version(tag).unwrap();
-        let zip = archive_name(&v, arch);
+        let zip = archive_name(&v, &format!("macos-{arch}.zip"));
         Release {
             tag_name: tag.into(),
             name: None,
@@ -393,8 +395,12 @@ mod tests {
     #[test]
     fn asset_names() {
         assert_eq!(
-            archive_name(&Version::parse("0.2.0-beta.1").unwrap(), "arm64"),
+            archive_name(&Version::parse("0.2.0-beta.1").unwrap(), "macos-arm64.zip"),
             "Fuji-0.2.0-beta.1-macos-arm64.zip"
+        );
+        assert_eq!(
+            archive_name(&Version::new(1, 0, 0), "linux-x86_64.AppImage"),
+            "Fuji-1.0.0-linux-x86_64.AppImage"
         );
     }
 
@@ -409,12 +415,12 @@ mod tests {
             release("v0.1.5", false, false, "arm64"),
         ];
         let cur = Version::new(0, 1, 0);
-        let u = pick(&rels, Channel::Stable, &cur, "arm64").unwrap();
+        let u = pick(&rels, Channel::Stable, &cur, "macos-arm64.zip").unwrap();
         assert_eq!(u.version, Version::new(0, 2, 0));
         assert!(!u.prerelease);
         assert_eq!(u.notes, "notes for v0.2.0");
         assert!(u.checksum.is_some());
-        let b = pick(&rels, Channel::Beta, &cur, "arm64").unwrap();
+        let b = pick(&rels, Channel::Beta, &cur, "macos-arm64.zip").unwrap();
         assert_eq!(b.tag, "v0.3.0-rc.1");
         assert!(b.prerelease);
     }
@@ -423,11 +429,11 @@ mod tests {
     fn nothing_newer() {
         let rels = vec![release("v0.2.0", false, false, "arm64")];
         assert_eq!(
-            pick(&rels, Channel::Beta, &Version::new(0, 2, 0), "arm64"),
+            pick(&rels, Channel::Beta, &Version::new(0, 2, 0), "macos-arm64.zip"),
             None
         );
         assert_eq!(
-            pick(&rels, Channel::Stable, &Version::new(0, 3, 0), "arm64"),
+            pick(&rels, Channel::Stable, &Version::new(0, 3, 0), "macos-arm64.zip"),
             None
         );
     }
@@ -439,7 +445,7 @@ mod tests {
             release("v0.3.0-beta.2", true, false, "arm64"),
         ];
         let cur = parse_version("0.3.0-beta.2").unwrap();
-        let u = pick(&rels, Channel::Stable, &cur, "arm64").unwrap();
+        let u = pick(&rels, Channel::Stable, &cur, "macos-arm64.zip").unwrap();
         assert_eq!(u.tag, "v0.3.0");
     }
 
@@ -449,12 +455,12 @@ mod tests {
             release("v0.3.0", false, false, "x86_64"),
             release("v0.2.0", false, false, "arm64"),
         ];
-        let u = pick(&rels, Channel::Stable, &Version::new(0, 1, 0), "arm64").unwrap();
+        let u = pick(&rels, Channel::Stable, &Version::new(0, 1, 0), "macos-arm64.zip").unwrap();
         assert_eq!(u.tag, "v0.2.0");
         let mut bad = release("v0.5.0", false, false, "arm64");
         bad.tag_name = "latest".into();
         assert_eq!(
-            pick(&[bad], Channel::Beta, &Version::new(0, 1, 0), "arm64"),
+            pick(&[bad], Channel::Beta, &Version::new(0, 1, 0), "macos-arm64.zip"),
             None
         );
     }
@@ -516,9 +522,9 @@ mod tests {
                         "html_url": "https://github.com/o/r/releases/tag/v9.0.0",
                         "body": "new",
                         "assets": [
-                            {"id": 1, "name": format!("Fuji-9.0.0-macos-{}.zip", mac_arch()),
+                            {"id": 1, "name": format!("Fuji-9.0.0-macos-{}.zip", arch()),
                              "size": archive.len(), "url": format!("{base2}/assets/1")},
-                            {"id": 2, "name": format!("Fuji-9.0.0-macos-{}.zip.sha256", mac_arch()),
+                            {"id": 2, "name": format!("Fuji-9.0.0-macos-{}.zip.sha256", arch()),
                              "size": 90, "url": format!("{base2}/assets/2")},
                         ]
                     }]);
@@ -549,12 +555,12 @@ mod tests {
         let data = b"pretend this is Fuji.app".repeat(1000);
         let mut h = Sha256::new();
         h.update(&data);
-        let name = format!("Fuji-9.0.0-macos-{}.zip", mac_arch());
+        let name = format!("Fuji-9.0.0-macos-{}.zip", arch());
         let sum = format!("{}  {name}\n", hex(&h.finalize()));
         let (base, seen) = serve(data.clone(), sum, 200);
         let client = Client::new(source(&base), "tok");
         let rels = client.releases().unwrap();
-        let u = pick(&rels, Channel::Stable, &Version::new(0, 1, 0), mac_arch()).unwrap();
+        let u = pick(&rels, Channel::Stable, &Version::new(0, 1, 0), &format!("macos-{}.zip", arch())).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let mut last = (0, 0);
         let path = fetch_verified(&client, &u, dir.path(), &mut |d, t| last = (d, t)).unwrap();
@@ -572,14 +578,14 @@ mod tests {
 
     #[test]
     fn damaged_download_is_removed() {
-        let name = format!("Fuji-9.0.0-macos-{}.zip", mac_arch());
+        let name = format!("Fuji-9.0.0-macos-{}.zip", arch());
         let (base, _) = serve(b"data".to_vec(), format!("{}  {name}", "0".repeat(64)), 200);
         let client = Client::new(source(&base), "tok");
         let u = pick(
             &client.releases().unwrap(),
             Channel::Beta,
             &Version::new(0, 1, 0),
-            mac_arch(),
+            &format!("macos-{}.zip", arch()),
         )
         .unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -596,7 +602,7 @@ mod tests {
             &client.releases().unwrap(),
             Channel::Beta,
             &Version::new(0, 1, 0),
-            mac_arch(),
+            &format!("macos-{}.zip", arch()),
         )
         .unwrap();
         let dir = tempfile::tempdir().unwrap();

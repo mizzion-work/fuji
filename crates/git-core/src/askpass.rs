@@ -72,40 +72,12 @@ pub const SOCKET_ENV: &str = "FUJI_ASKPASS_SOCKET";
 /// Handler the server calls for each prompt; `None` means cancelled.
 pub type AskpassHandler = std::sync::Arc<dyn Fn(AskpassRequest) -> Option<String> + Send + Sync>;
 
-#[cfg(unix)]
 pub use imp::{AskpassServer, client_main, client_request};
 
-#[cfg(not(unix))]
-/// Askpass is only supported on unix; always returns `None`.
-pub fn client_main() -> Option<i32> {
-    None
-}
-
-#[cfg(not(unix))]
-/// Placeholder on non-unix platforms; [`AskpassServer::start`] always fails.
-#[derive(Debug)]
-pub struct AskpassServer;
-
-#[cfg(not(unix))]
-impl AskpassServer {
-    /// Not supported on this platform.
-    pub fn start(_handler: AskpassHandler) -> crate::Result<Self> {
-        Err(crate::Error::Other(
-            "askpass is not supported on this platform".into(),
-        ))
-    }
-    /// Empty: no askpass on this platform.
-    pub fn env(&self) -> Vec<(String, OsString)> {
-        Vec::new()
-    }
-}
-
-#[cfg(unix)]
 mod imp {
     use super::*;
+    use crate::local_ipc::{self, LocalListener, LocalStream};
     use std::io::{self, Read, Write};
-    use std::os::unix::fs::DirBuilderExt;
-    use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -113,12 +85,12 @@ mod imp {
 
     const MAX_MSG: u32 = 1 << 20;
 
-    fn write_frame(s: &mut UnixStream, data: &[u8]) -> io::Result<()> {
+    fn write_frame(s: &mut LocalStream, data: &[u8]) -> io::Result<()> {
         s.write_all(&(data.len() as u32).to_be_bytes())?;
         s.write_all(data)
     }
 
-    fn read_frame(s: &mut UnixStream) -> io::Result<Vec<u8>> {
+    fn read_frame(s: &mut LocalStream) -> io::Result<Vec<u8>> {
         let mut len = [0u8; 4];
         s.read_exact(&mut len)?;
         let len = u32::from_be_bytes(len);
@@ -136,7 +108,7 @@ mod imp {
     /// Sends one prompt to the server at `socket` and waits for the answer.
     /// `Ok(None)` means the user cancelled.
     pub fn client_request(socket: &Path, prompt: &str) -> io::Result<Option<String>> {
-        let mut s = UnixStream::connect(socket)?;
+        let mut s = local_ipc::connect(socket)?;
         write_frame(&mut s, prompt.as_bytes())?;
         let mut status = [0u8; 1];
         s.read_exact(&mut status)?;
@@ -191,6 +163,20 @@ mod imp {
         }
     }
 
+    /// A new directory only this user can open (0700 on unix; on Windows
+    /// the per-user temp folder already is).
+    fn create_private(dir: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            std::fs::DirBuilder::new().mode(0o700).create(dir)
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::create_dir(dir)
+        }
+    }
+
     fn private_dir() -> io::Result<PathBuf> {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let base = std::env::temp_dir();
@@ -202,7 +188,7 @@ mod imp {
             let n = COUNTER.fetch_add(1, Ordering::Relaxed);
             // Short name: unix socket paths are limited to ~104 bytes on macOS.
             let dir = base.join(format!("fuji-ap-{}-{:x}{}", std::process::id(), nanos, n));
-            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            match create_private(&dir) {
                 Ok(()) => return Ok(dir),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e),
@@ -211,7 +197,7 @@ mod imp {
         Err(io::Error::other("could not create askpass directory"))
     }
 
-    fn serve(mut stream: UnixStream, handler: AskpassHandler) {
+    fn serve(mut stream: LocalStream, handler: AskpassHandler) {
         let Ok(prompt) = read_frame(&mut stream) else {
             return;
         };
@@ -239,7 +225,7 @@ mod imp {
         ) -> crate::Result<Self> {
             let dir = private_dir()?;
             let socket = dir.join("s");
-            let listener = match UnixListener::bind(&socket) {
+            let listener = match LocalListener::bind(&socket) {
                 Ok(l) => l,
                 Err(e) => {
                     let _ = std::fs::remove_dir_all(&dir);
@@ -251,7 +237,8 @@ mod imp {
             let thread = std::thread::Builder::new()
                 .name("fuji-askpass".into())
                 .spawn(move || {
-                    for conn in listener.incoming() {
+                    loop {
+                        let conn = listener.accept();
                         if stop2.load(Ordering::SeqCst) {
                             break;
                         }
@@ -279,17 +266,21 @@ mod imp {
 
         /// Environment to pass to git (e.g. via `NetOptions`).
         pub fn env(&self) -> Vec<(String, OsString)> {
-            let display = std::env::var_os("DISPLAY")
-                .filter(|d| !d.is_empty())
-                .unwrap_or_else(|| OsString::from(":0"));
-            vec![
+            let mut env = vec![
                 ("GIT_ASKPASS".into(), self.program.clone().into_os_string()),
                 ("SSH_ASKPASS".into(), self.program.clone().into_os_string()),
                 ("SSH_ASKPASS_REQUIRE".into(), "force".into()),
-                ("DISPLAY".into(), display),
-                (SOCKET_ENV.into(), self.socket.clone().into_os_string()),
-                ("GIT_TERMINAL_PROMPT".into(), "0".into()),
-            ]
+            ];
+            // OpenSSH on unix only uses SSH_ASKPASS with a DISPLAY set.
+            if cfg!(unix) {
+                let display = std::env::var_os("DISPLAY")
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or_else(|| OsString::from(":0"));
+                env.push(("DISPLAY".into(), display));
+            }
+            env.push((SOCKET_ENV.into(), self.socket.clone().into_os_string()));
+            env.push(("GIT_TERMINAL_PROMPT".into(), "0".into()));
+            env
         }
     }
 
@@ -297,10 +288,11 @@ mod imp {
         fn drop(&mut self) {
             self.stop.store(true, Ordering::SeqCst);
             // Wake the accept loop so it sees the stop flag.
-            let _ = UnixStream::connect(&self.socket);
+            let _ = local_ipc::connect(&self.socket);
             if let Some(t) = self.thread.take() {
                 let _ = t.join();
             }
+            local_ipc::remove(&self.socket);
             let _ = std::fs::remove_dir_all(&self.dir);
         }
     }

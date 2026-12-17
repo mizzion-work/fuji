@@ -1,6 +1,6 @@
 # fuji
 
-Git client สำหรับ macOS เขียนด้วย Rust + [GPUI](https://github.com/zed-industries/gpui) เน้น review และ merge worktree ที่ agent ทำไว้
+Git client สำหรับ macOS, Linux และ Windows เขียนด้วย Rust + [GPUI](https://github.com/zed-industries/gpui) เน้น review และ merge worktree ที่ agent ทำไว้
 
 ดู scope และ architecture ที่ [docs/v0-scope.md](docs/v0-scope.md)
 
@@ -22,6 +22,36 @@ cargo run -p fuji -- ~/path/to/repo
 
 ถ้าไม่อยากลง Xcode เต็ม: `cargo run -p fuji --features runtime_shaders -- ~/path/to/repo` (compile shader ตอนเปิดแอปแทน)
 
+## Build บน Linux
+
+```sh
+# Debian / Ubuntu (Fedora: pkgconf openssl-devel fontconfig-devel libxkbcommon-x11-devel
+#   libxcb-devel wayland-devel vulkan-loader-devel dbus-devel)
+sudo apt install pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev \
+  libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libxcb-xkb-dev \
+  libwayland-dev libvulkan-dev libdbus-1-dev
+rustup update stable
+cargo run -p fuji -- ~/path/to/repo
+```
+
+ต้องมี Vulkan driver (Mesa ก็ได้) รันได้ทั้ง X11 และ Wayland GitHub token เก็บใน Secret Service
+(GNOME Keyring / KWallet) menu อยู่ในแถบบนของ window แทน menu bar ของระบบ และ shortcut ใช้ Ctrl แทน ⌘
+
+## Build บน Windows
+
+ลง Rust (MSVC toolchain + Visual Studio Build Tools) กับ Git for Windows แล้ว
+
+```powershell
+rustup update stable
+cargo run -p fuji -- C:\path\to\repo
+```
+
+Terminal ในแอปใช้ PowerShell 7 (`pwsh`) ถ้ามี ไม่งั้นใช้ Windows PowerShell, ตั้ง `SHELL` เป็น path ของ shell อื่นได้
+shortcut ใช้ Ctrl แทน ⌘ ส่วน shortcut ของ terminal ในแอปใช้ Ctrl+Shift (Ctrl+Shift+C/V copy/paste, Ctrl+Shift+T tab ใหม่)
+เพราะ Ctrl+ตัวอักษรเป็นของ shell
+
+วิธีออก release ทั้ง 3 OS ดูที่ [docs/releasing.md](docs/releasing.md)
+
 ### App icon และ Fuji.app
 
 `cargo run` ตั้ง Dock icon ให้เองตอนเปิด ถ้าอยากได้แอปจริง (ลากเข้า /Applications ได้):
@@ -35,9 +65,9 @@ Fuji อัปเดตตัวเองจาก GitHub Releases (channel Stab
 
 icon ต้นฉบับอยู่ที่ `crates/app/assets/icon/fuji.svg` แก้แล้วรัน `sh tools/make-icon.sh` (ต้องมี `cargo install resvg`) เพื่อสร้าง `Fuji.icns` กับ `fuji-1024.png` ใหม่
 
-Shortcuts: ⌘O เปิด repo, ⌘R refresh, ⌘Q ออก
+Shortcuts: ⌘O เปิด repo, ⌘R refresh, ⌘Q ออก (Linux/Windows: Ctrl+O, Ctrl+R, Ctrl+Q)
 
-โหมด **Syntax** ใน diff (diff ตาม syntax ของภาษา) ใช้ [difftastic](https://difftastic.wilfred.me.uk) ต้องลงเพิ่ม: `brew install difftastic` (หรือชี้ path เองด้วย env `FUJI_DIFFT`)
+โหมด **Syntax** ใน diff (diff ตาม syntax ของภาษา) ใช้ [difftastic](https://difftastic.wilfred.me.uk) ต้องลงเพิ่ม: `brew install difftastic` (Linux/Windows: `cargo install difftastic` หรือ package manager) (หรือชี้ path เองด้วย env `FUJI_DIFFT`)
 
 ### ใช้เป็น git difftool / mergetool
 
@@ -53,11 +83,11 @@ fuji uninstall          # คืนค่า diff.tool / merge.tool เดิม
 เรียกตรงได้ด้วย: `fuji difftool A B`, `fuji mergetool --base B --local L --remote R --merged M` (รับรูปแบบ argument แบบ KDiff3 และ Meld ด้วย ดู `fuji mergetool --help`)
 ### Theme ของตัวเอง
 
-วางไฟล์ JSON ไว้ที่ `~/Library/Application Support/fuji/themes/` (Settings ▸ General ▸ Reveal Themes Folder) รูปแบบเดียวกับ `crates/app/assets/fuji-theme.json` คือ theme set ของ gpui-component ที่มี `"themes": [{ "name", "mode": "light"|"dark", "colors": {...} }]` แล้วเลือกใน Settings ▸ General ▸ Light theme / Dark theme แก้ไฟล์แล้ว save โหลดใหม่ทันที ไฟล์ที่ parse ไม่ผ่านจะขึ้นชื่อไฟล์กับ error ใน Settings และ notification สีของ git state (เพิ่ม/ลบ/conflict, lane ใน graph) ไม่เปลี่ยนตาม theme เพื่อให้อ่านได้สำหรับคนตาบอดสีแดง-เขียว
+วางไฟล์ JSON ไว้ที่ `~/Library/Application Support/fuji/themes/` (Linux `~/.config/fuji/themes/`, Windows `%APPDATA%\fuji\themes\`) (Settings ▸ General ▸ Reveal Themes Folder) รูปแบบเดียวกับ `crates/app/assets/fuji-theme.json` คือ theme set ของ gpui-component ที่มี `"themes": [{ "name", "mode": "light"|"dark", "colors": {...} }]` แล้วเลือกใน Settings ▸ General ▸ Light theme / Dark theme แก้ไฟล์แล้ว save โหลดใหม่ทันที ไฟล์ที่ parse ไม่ผ่านจะขึ้นชื่อไฟล์กับ error ใน Settings และ notification สีของ git state (เพิ่ม/ลบ/conflict, lane ใน graph) ไม่เปลี่ยนตาม theme เพื่อให้อ่านได้สำหรับคนตาบอดสีแดง-เขียว
 
 ### Crash report
 
-ถ้าแอป panic จะเขียน `crash-<เวลา>.log` (message, ตำแหน่ง, thread, backtrace, version, OS) ไว้ที่ `~/Library/Application Support/fuji/logs/` ส่วน error ที่ไม่ทำให้แอปปิด (git operation ที่ fail, `log::error!`) ไปอยู่ใน `errors.log` ในโฟลเดอร์เดียวกัน (token ใน URL ถูกซ่อน) เปิดครั้งถัดไปหลังปิดผิดปกติจะขึ้นหน้าต่างแสดง report พร้อมปุ่ม Open Logs Folder และ Copy Report ไม่มีการส่งอะไรออกไปเอง
+ถ้าแอป panic จะเขียน `crash-<เวลา>.log` (message, ตำแหน่ง, thread, backtrace, version, OS) ไว้ที่ `~/Library/Application Support/fuji/logs/` (Linux `~/.config/fuji/logs/`, Windows `%APPDATA%\fuji\logs\`) ส่วน error ที่ไม่ทำให้แอปปิด (git operation ที่ fail, `log::error!`) ไปอยู่ใน `errors.log` ในโฟลเดอร์เดียวกัน (token ใน URL ถูกซ่อน) เปิดครั้งถัดไปหลังปิดผิดปกติจะขึ้นหน้าต่างแสดง report พร้อมปุ่ม Open Logs Folder และ Copy Report ไม่มีการส่งอะไรออกไปเอง
 
 ## Test
 

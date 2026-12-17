@@ -474,7 +474,7 @@ pub fn helpers(dir: &Path) -> Helpers {
 
 /// `gpg (GnuPG) 2.4.5` → `2.4.5`.
 fn program_version(path: &Path) -> Option<String> {
-    let out = std::process::Command::new(path)
+    let out = crate::tools::command(path)
         .arg("--version")
         .stdin(Stdio::null())
         .stderr(Stdio::null())

@@ -15,7 +15,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+#[cfg(unix)]
+use std::time::Duration;
+use std::time::Instant;
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
@@ -68,13 +70,25 @@ impl SessionSpec {
     }
 }
 
-/// `$SHELL` if it exists, else `/bin/zsh`, else `/bin/sh`.
+/// `$SHELL` if it exists, else `/bin/zsh`, else `/bin/sh`. On Windows:
+/// `$SHELL` if it names an existing program, else PowerShell 7 (`pwsh`),
+/// else Windows PowerShell, else `%COMSPEC%` (cmd.exe).
 pub fn login_shell() -> PathBuf {
     if let Ok(s) = std::env::var("SHELL")
         && !s.is_empty()
-        && Path::new(&s).exists()
+        && Path::new(&s).is_file()
     {
         return PathBuf::from(s);
+    }
+    if cfg!(windows) {
+        for candidate in ["pwsh", "powershell"] {
+            if let Some(found) = git_core::tools::find(candidate) {
+                return found;
+            }
+        }
+        return std::env::var_os("COMSPEC")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("cmd.exe"));
     }
     for candidate in ["/bin/zsh", "/bin/sh"] {
         if Path::new(candidate).exists() {
@@ -87,12 +101,31 @@ pub fn login_shell() -> PathBuf {
 /// Arguments for running the login shell, optionally running `command` in
 /// it. zsh, bash and fish also read their interactive rc files for a
 /// command, so tools installed through them (nvm, asdf, ...) are on PATH.
+/// PowerShell and cmd.exe have no login mode; their profile and AutoRun
+/// apply as usual.
 pub fn shell_argv(shell: &Path, command: Option<&str>) -> Vec<String> {
     let program = shell.display().to_string();
     let name = shell
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
+        .file_stem()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
+    match name.as_str() {
+        "pwsh" | "powershell" => {
+            let mut argv = vec![program, "-NoLogo".into()];
+            if let Some(cmd) = command {
+                argv.extend(["-Command".into(), cmd.into()]);
+            }
+            return argv;
+        }
+        "cmd" => {
+            let mut argv = vec![program];
+            if let Some(cmd) = command {
+                argv.extend(["/C".into(), cmd.into()]);
+            }
+            return argv;
+        }
+        _ => {}
+    }
     match command {
         None => vec![program, "-l".into()],
         Some(cmd) => {
@@ -368,11 +401,24 @@ impl TerminalSession {
         if self.spec.command.is_some() {
             return true;
         }
+        self.foreground_job()
+    }
+
+    /// Whether the shell has handed the terminal to another process group.
+    #[cfg(unix)]
+    fn foreground_job(&self) -> bool {
         let pgid = self.master.lock().process_group_leader();
         match (pgid, self.pid) {
             (Some(pg), Some(pid)) => pg > 0 && pg as u32 != pid,
             _ => false,
         }
+    }
+
+    /// Windows has no foreground process group to ask about, so an
+    /// interactive shell counts as idle.
+    #[cfg(not(unix))]
+    fn foreground_job(&self) -> bool {
+        false
     }
 
     pub fn cwd(&self) -> &Path {
@@ -458,7 +504,7 @@ impl TerminalSession {
     }
 
     /// Current grid size (columns, lines).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn size(&self) -> (u16, u16) {
         let s = self.shared.size.lock();
         (s.num_cols, s.num_lines)
@@ -501,7 +547,7 @@ impl TerminalSession {
     }
 
     /// The visible screen as text, lines trimmed (tests, debugging).
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn screen_text(&self) -> String {
         use alacritty_terminal::grid::Dimensions as _;
         use alacritty_terminal::index::{Column, Line};
@@ -529,6 +575,7 @@ impl TerminalSession {
     }
 
     /// Hangs up the child and its foreground job.
+    #[cfg(unix)]
     fn hang_up(&self) {
         let _ = self.killer.lock().kill();
         let pgid = self.master.lock().process_group_leader();
@@ -562,6 +609,27 @@ impl TerminalSession {
             }
         });
     }
+
+    /// Ends the shell. On Windows closing the pseudo console (when the
+    /// session drops) ends what runs in it; `taskkill /T` takes the rest of
+    /// the shell's process tree.
+    #[cfg(not(unix))]
+    fn hang_up(&self) {
+        let pid = self.pid;
+        self.shared.tx.lock().take();
+        let mut killer = self.killer.lock().clone_killer();
+        std::thread::spawn(move || {
+            if let Some(pid) = pid {
+                let mut cmd = git_core::tools::command("taskkill");
+                cmd.args(["/T", "/F", "/PID", &pid.to_string()])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null());
+                let _ = cmd.status();
+            }
+            let _ = killer.kill();
+        });
+    }
 }
 
 impl Drop for TerminalSession {
@@ -585,7 +653,8 @@ pub fn rgb_from_hsla(c: gpui_kit::Hsla) -> Rgb {
     }
 }
 
-#[cfg(test)]
+// The sessions in these tests run /bin/sh.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use alacritty_terminal::grid::Dimensions as _;
@@ -618,6 +687,22 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         panic!("timed out waiting for {what}; screen:\n{}", s.screen_text());
+    }
+
+    #[test]
+    fn shell_argv_forms_on_windows() {
+        assert_eq!(
+            shell_argv(Path::new("pwsh.exe"), Some("claude")),
+            ["pwsh.exe", "-NoLogo", "-Command", "claude"]
+        );
+        assert_eq!(
+            shell_argv(Path::new("powershell"), None),
+            ["powershell", "-NoLogo"]
+        );
+        assert_eq!(
+            shell_argv(Path::new("cmd.exe"), Some("codex")),
+            ["cmd.exe", "/C", "codex"]
+        );
     }
 
     #[test]

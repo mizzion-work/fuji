@@ -87,6 +87,7 @@ fn run(
                     appears_transparent: false,
                     traffic_light_position: None,
                 }),
+                app_id: Some(crate::chrome::APP_ID.into()),
                 ..Default::default()
             };
             let theme_pref = state.theme;

@@ -69,11 +69,23 @@ pub(crate) const EDITOR_CONTEXT: &str = "FileEditor";
 /// Key bindings owned by this module.
 pub fn key_bindings() -> Vec<KeyBinding> {
     vec![
-        KeyBinding::new("cmd-p", QuickOpen, Some("RepoView")),
-        KeyBinding::new("cmd-s", SaveFile, Some(PANE_CONTEXT)),
-        KeyBinding::new("cmd-alt-s", SaveAllFiles, Some(PANE_CONTEXT)),
-        KeyBinding::new("cmd-w", CloseEditorTab, Some(EDITOR_CONTEXT)),
-        KeyBinding::new("cmd-shift-v", ToggleMarkdownPreview, Some(PANE_CONTEXT)),
+        KeyBinding::new(crate::ui::sk("secondary-p"), QuickOpen, Some("RepoView")),
+        KeyBinding::new(crate::ui::sk("secondary-s"), SaveFile, Some(PANE_CONTEXT)),
+        KeyBinding::new(
+            crate::ui::sk("secondary-alt-s"),
+            SaveAllFiles,
+            Some(PANE_CONTEXT),
+        ),
+        KeyBinding::new(
+            crate::ui::sk("secondary-w"),
+            CloseEditorTab,
+            Some(EDITOR_CONTEXT),
+        ),
+        KeyBinding::new(
+            crate::ui::sk("secondary-shift-v"),
+            ToggleMarkdownPreview,
+            Some(PANE_CONTEXT),
+        ),
         KeyBinding::new("up", SelectPrevious, Some(TREE_CONTEXT)),
         KeyBinding::new("down", SelectNext, Some(TREE_CONTEXT)),
         KeyBinding::new("enter", Confirm, Some(TREE_CONTEXT)),

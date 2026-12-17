@@ -7,6 +7,10 @@
 //! the git tool modes (see [`tool_cli`]): their own process and window,
 //! which git waits for. See `docs/app-architecture.md`.
 
+// Windows: a GUI program, so starting Fuji opens no console window. The
+// command line modes attach to the console they were started from.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod actions;
 mod app_icon;
 mod askpass;
@@ -132,12 +136,35 @@ fn run_tool(parsed: Result<tool_cli::ToolCommand, String>) -> i32 {
     }
 }
 
+/// Windows: `fuji --help`, `fuji setup` and friends print to the console
+/// they were typed in (a GUI-subsystem program has none of its own).
+/// Output that git or a pipe captures needs nothing: those handles are
+/// inherited as they are.
+#[cfg(windows)]
+fn attach_parent_console() {
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
+    };
+    // SAFETY: plain Win32 calls. Only when there is no stdout yet, so a
+    // pipe or file that git or the shell handed us stays in place.
+    unsafe {
+        let out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if out.is_null() || out == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE {
+            AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_parent_console() {}
+
 fn main() {
     // When git runs us as GIT_ASKPASS / SSH_ASKPASS, forward the prompt to
     // the running app and exit.
     if let Some(code) = git_core::askpass::client_main() {
         std::process::exit(code);
     }
+    attach_parent_console();
 
     let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if let Some(parsed) = tool_cli::parse(&argv) {
@@ -242,6 +269,11 @@ fn main() {
             // intercepted with GPUI 0.3: it only reports `on_app_quit`.
             cx.on_action(|_: &actions::Quit, cx| workspace::request_quit(cx));
             cx.set_menus(actions::menus());
+            if !cfg!(target_os = "macos") {
+                // Linux and Windows: drawn in the window by the workspace.
+                gpui_kit::component::GlobalState::global_mut(cx)
+                    .set_app_menus(actions::menus().into_iter().map(|m| m.owned()).collect());
+            }
             // Closing the last window quits (state is saved on quit); the
             // menu bar popover doesn't count as one.
             cx.on_window_closed(|cx, _| {
@@ -306,6 +338,7 @@ pub fn open_workspace_window(
             px(responsive::WINDOW_MIN_H),
         )),
         titlebar: Some(chrome::titlebar_options()),
+        app_id: Some(crate::chrome::APP_ID.into()),
         ..Default::default()
     };
     gpui_kit::open_window(options, cx, move |window, cx| {

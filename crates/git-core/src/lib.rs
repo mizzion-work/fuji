@@ -40,6 +40,7 @@ pub mod stash;
 // Remotes, worktrees, safety
 pub mod askpass;
 pub mod lfs;
+pub mod local_ipc;
 pub mod remote;
 pub mod undo;
 pub mod worktree;

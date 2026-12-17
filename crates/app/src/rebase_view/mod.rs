@@ -401,7 +401,9 @@ impl RebaseEditor {
             ("down", false, false) => self.select_visual(1, cx),
             ("up", true, false) => self.move_selected_visual(-1, cx),
             ("down", true, false) => self.move_selected_visual(1, cx),
-            ("enter", false, true) if m.platform => self.start(window, cx),
+            ("enter", false, true) if crate::ui::secondary_held(m) && !m.shift => {
+                self.start(window, cx)
+            }
             ("enter", false, false) => {
                 let input = self
                     .selected

@@ -1351,7 +1351,7 @@ impl DiffView {
                             .xsmall()
                             .ghost()
                             .icon(IconName::ChevronUp)
-                            .tooltip("Previous hunk   [  or  ⌥↑")
+                            .tooltip(crate::ui::keys("Previous hunk   [  or  ⌥↑"))
                             .disabled(!has_hunks)
                             .on_click(cx.listener(|this, _, _, cx| this.goto_hunk(false, cx))),
                     )
@@ -1360,7 +1360,7 @@ impl DiffView {
                             .xsmall()
                             .ghost()
                             .icon(IconName::ChevronDown)
-                            .tooltip("Next hunk   ]  or  ⌥↓")
+                            .tooltip(crate::ui::keys("Next hunk   ]  or  ⌥↓"))
                             .disabled(!has_hunks)
                             .on_click(cx.listener(|this, _, _, cx| this.goto_hunk(true, cx))),
                     ),
@@ -1517,9 +1517,9 @@ impl DiffView {
                             IconName::Maximize2
                         })
                         .tooltip(if expanded {
-                            "Back to the details panel   ⇧⌘↩  or  Esc"
+                            crate::ui::keys("Back to the details panel   ⇧⌘↩  or  Esc")
                         } else {
-                            "Expand into the center   ⇧⌘↩"
+                            crate::ui::keys("Expand into the center   ⇧⌘↩")
                         })
                         .on_click(move |_, window, cx| {
                             r1.update(cx, |rv, cx| rv.toggle_diff_expanded(window, cx));
@@ -1530,7 +1530,7 @@ impl DiffView {
                         .xsmall()
                         .ghost()
                         .icon(IconName::PictureInPicture2)
-                        .tooltip("Open in a new window   ⌥⌘↩")
+                        .tooltip(crate::ui::keys("Open in a new window   ⌥⌘↩"))
                         .on_click(move |_, _, cx| {
                             r2.update(cx, |rv, cx| rv.pop_out_diff(cx));
                         }),

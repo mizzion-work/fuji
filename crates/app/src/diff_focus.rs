@@ -293,7 +293,7 @@ pub fn shown_in_center_bar(repo: Entity<RepoView>, cx: &App) -> AnyElement {
                 .ghost()
                 .icon(IconName::Minimize2)
                 .label("Show here")
-                .tooltip("Back to the details panel   ⇧⌘↩")
+                .tooltip(crate::ui::keys("Back to the details panel   ⇧⌘↩"))
                 .on_click(move |_, window, cx| {
                     repo.update(cx, |rv, cx| rv.set_diff_expanded(false, window, cx));
                 }),
@@ -318,6 +318,7 @@ pub fn open_window(repo: Entity<RepoView>, snapshot: Snapshot, cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, size(px(1180.), px(800.)), cx)),
         titlebar: Some(titlebar),
+        app_id: Some(crate::chrome::APP_ID.into()),
         ..Default::default()
     };
     gpui_kit::open_window(options, cx, move |window, cx| {
@@ -398,13 +399,16 @@ impl DiffWindow {
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let m = &ev.keystroke.modifiers;
-        if m.control || m.alt || m.shift {
+        let secondary = crate::ui::secondary_held(m);
+        if m.alt || m.shift || (m.control && !secondary) {
             return;
         }
         match ev.keystroke.key.as_str() {
-            "w" if m.platform => window.remove_window(),
-            "up" if !m.platform && self.row > 0 => self.select(self.row - 1, window, cx),
-            "down" if !m.platform && self.row + 1 < self.rows.len() => {
+            "w" if secondary => window.remove_window(),
+            "up" if !m.platform && !secondary && self.row > 0 => {
+                self.select(self.row - 1, window, cx)
+            }
+            "down" if !m.platform && !secondary && self.row + 1 < self.rows.len() => {
                 self.select(self.row + 1, window, cx)
             }
             _ => return,

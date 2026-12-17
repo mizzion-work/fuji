@@ -209,7 +209,7 @@ pub fn delete_branch(_rv: Rv, name: String, window: &mut Window, cx: Cx) {
         window,
         cx,
         format!("Delete branch {name}?"),
-        "The branch is deleted locally. You can undo this with ⌘Z.",
+        crate::ui::keys("The branch is deleted locally. You can undo this with ⌘Z."),
         "Delete",
         true,
         move |window, cx| {
@@ -250,7 +250,9 @@ fn force_delete_branch(
         window,
         cx,
         format!("{name} is not fully merged"),
-        "Its commits are not on any other branch. Delete it anyway? You can undo this with ⌘Z.",
+        crate::ui::keys(
+            "Its commits are not on any other branch. Delete it anyway? You can undo this with ⌘Z.",
+        ),
         "Force Delete",
         true,
         move |window, cx| {
@@ -275,7 +277,7 @@ pub fn delete_tag(_rv: Rv, name: String, window: &mut Window, cx: Cx) {
         window,
         cx,
         format!("Delete tag {name}?"),
-        "The tag is deleted locally (not on remotes). You can undo this with ⌘Z.",
+        crate::ui::keys("The tag is deleted locally (not on remotes). You can undo this with ⌘Z."),
         "Delete",
         true,
         move |window, cx| {

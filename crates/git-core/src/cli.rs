@@ -87,7 +87,7 @@ impl<'a> Git<'a> {
     }
 
     fn command(&self) -> Command {
-        let mut cmd = Command::new("git");
+        let mut cmd = crate::tools::command("git");
         cmd.arg("-C").arg(self.dir);
         // Stable, parseable output regardless of user config.
         cmd.args(["-c", "core.quotepath=false", "-c", "color.ui=false"]);
@@ -231,7 +231,7 @@ pub fn git_version() -> Option<&'static str> {
     static VERSION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     VERSION
         .get_or_init(|| {
-            let out = Command::new("git").arg("--version").output().ok()?;
+            let out = crate::tools::command("git").arg("--version").output().ok()?;
             parse_git_version(&String::from_utf8_lossy(&out.stdout))
         })
         .as_deref()

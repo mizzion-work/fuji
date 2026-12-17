@@ -228,7 +228,7 @@ export function Summit() {
           The view is better from here.
         </h2>
         <p className="mt-5 max-w-lg text-lg text-muted">
-          fuji for {site.arch} Macs running macOS {site.minMacOS} or later. Signed, notarized and updated in place.
+          fuji for macOS, Linux and Windows. Checked downloads, updated in place.
         </p>
         <div className="mt-9">
           <DownloadButton big />

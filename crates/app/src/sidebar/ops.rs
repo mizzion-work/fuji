@@ -679,7 +679,9 @@ pub fn stash_drop(_rv: Rv, index: usize, message: String, window: &mut Window, c
         window,
         cx,
         format!("Drop stash@{{{index}}}?"),
-        format!("“{message}” will be deleted. You can undo this with ⌘Z."),
+        crate::ui::keys(&format!(
+            "“{message}” will be deleted. You can undo this with ⌘Z."
+        )),
         "Drop",
         true,
         move |window, cx| {

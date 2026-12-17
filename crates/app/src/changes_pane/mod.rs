@@ -137,18 +137,23 @@ fn ensure_keys(cx: &mut App) {
         return;
     }
     cx.set_global(KeysBound);
+    cx.bind_keys(key_bindings());
+}
+
+/// Shortcuts of the changes list.
+pub(crate) fn key_bindings() -> Vec<KeyBinding> {
     let c = Some(KEY_CONTEXT);
-    cx.bind_keys([
+    vec![
         KeyBinding::new("up", SelectPrevious, c),
         KeyBinding::new("down", SelectNext, c),
         KeyBinding::new("shift-up", ExtendSelectionUp, c),
         KeyBinding::new("shift-down", ExtendSelectionDown, c),
         KeyBinding::new("space", ToggleStage, c),
         KeyBinding::new("enter", Confirm, c),
-        KeyBinding::new("cmd-a", SelectAllFiles, c),
-        KeyBinding::new("cmd-backspace", DiscardSelected, c),
-        KeyBinding::new("cmd-enter", CommitStaged, c),
-    ]);
+        KeyBinding::new(crate::ui::sk("secondary-a"), SelectAllFiles, c),
+        KeyBinding::new(crate::ui::sk("secondary-backspace"), DiscardSelected, c),
+        KeyBinding::new(crate::ui::sk("secondary-enter"), CommitStaged, c),
+    ]
 }
 
 fn ix(s: Section) -> usize {
@@ -1504,9 +1509,9 @@ impl ChangesPane {
             .label(state.label.clone())
             .disabled(!state.enabled)
             .tooltip(if state.stage_all {
-                "Stage every change, then commit (⌘↩)"
+                crate::ui::keys("Stage every change, then commit (⌘↩)")
             } else {
-                "Commit (⌘↩)"
+                crate::ui::keys("Commit (⌘↩)")
             })
             .on_click(cx.listener(|this, _, window, cx| this.commit(false, window, cx)));
         let pane = cx.entity().downgrade();

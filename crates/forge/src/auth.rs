@@ -100,8 +100,8 @@ pub fn find(
 /// Returns (username, password).
 pub fn git_credential_fill(host: &str, repo_dir: Option<&Path>) -> Option<(String, String)> {
     use std::io::Write;
-    use std::process::{Command, Stdio};
-    let mut cmd = Command::new("git");
+    use std::process::Stdio;
+    let mut cmd = git_core::tools::command("git");
     if let Some(d) = repo_dir {
         cmd.current_dir(d);
     }

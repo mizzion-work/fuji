@@ -442,7 +442,7 @@ impl Focusable for GraphPane {
 impl GraphPane {
     pub fn new(repo: Entity<RepoView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Search commits  (⌘F)   author:  sha:  path:")
+            InputState::new(window, cx).placeholder(crate::ui::keys("Search commits  (⌘F)   author:  sha:  path:"))
         });
         let subs = vec![
             // Settings ▸ Graph changes the same toggles as the toolbar.

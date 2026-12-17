@@ -781,14 +781,19 @@ impl SettingsView {
                 |on, cx| update_ui_prefs(cx, |p| p.general.confirm_dangerous = on),
                 cx,
             ),
-            switch_row(
-                "menu-bar-icon",
-                "Show Fuji in the menu bar",
-                "Quick access to your repositories from the macOS menu bar.",
-                g.menu_bar_icon,
-                |on, cx| update_ui_prefs(cx, |p| p.general.menu_bar_icon = on),
-                cx,
-            ),
+            // The menu bar icon exists on macOS only.
+            if cfg!(target_os = "macos") {
+                switch_row(
+                    "menu-bar-icon",
+                    "Show Fuji in the menu bar",
+                    "Quick access to your repositories from the macOS menu bar.",
+                    g.menu_bar_icon,
+                    |on, cx| update_ui_prefs(cx, |p| p.general.menu_bar_icon = on),
+                    cx,
+                )
+            } else {
+                div().into_any_element()
+            },
             group("Updates", cx),
             row(
                 "Channel",
@@ -832,6 +837,15 @@ impl SettingsView {
                     .into_any_element(),
                 cx,
             ),
+            if cfg!(windows) {
+                row(
+                    "Command line",
+                    "Fuji's installer can add the `fuji` command to your PATH \
+                     (the “Add fuji to PATH” option).",
+                    div().into_any_element(),
+                    cx,
+                )
+            } else {
             row(
                 "Command line",
                 format!("Writes a `fuji` launcher to {target}."),
@@ -847,7 +861,8 @@ impl SettingsView {
                     )
                     .into_any_element(),
                 cx,
-            ),
+            )
+            },
         ]
     }
 
@@ -1197,8 +1212,13 @@ impl SettingsView {
             switch_row(
                 "option-as-meta",
                 "Option as Meta",
-                "⌥ sends Esc + key, for shell and editor shortcuts. Off: ⌥ types \
-                 special characters.",
+                if cfg!(target_os = "macos") {
+                    "⌥ sends Esc + key, for shell and editor shortcuts. Off: ⌥ types \
+                     special characters."
+                } else {
+                    "Alt sends Esc + key, for shell and editor shortcuts. Off: Alt types the \
+                     character your keyboard layout gives."
+                },
                 t.option_as_meta,
                 |on, cx| update_terminal_config(cx, |c| c.option_as_meta = on),
                 cx,

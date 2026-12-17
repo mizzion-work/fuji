@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
 import { Code, DownloadButton, Footer, Nav, Reveal, useReveal } from "../components/ui";
-import { hasDownload, site } from "../site.config";
+import { downloadHref, hasDownload, platformOrder, site } from "../site.config";
 
 export function Download() {
   useReveal();
   const v = site.version;
+  const anyDownload = platformOrder.some(hasDownload);
   return (
     <>
       <Nav />
@@ -19,8 +20,8 @@ export function Download() {
               Download fuji
             </h1>
             <p className="mt-5 max-w-lg text-lg text-muted">
-              For {site.arch} Macs on macOS {site.minMacOS} or later.
-              {hasDownload ? ` Version ${v}.` : " The first public release is on its way. You can build it from source today."}
+              For macOS, Linux and Windows.
+              {anyDownload ? ` Version ${v}.` : " The first public release is on its way. You can build it from source today."}
             </p>
             <div className="mt-9">
               <DownloadButton big />
@@ -32,6 +33,7 @@ export function Download() {
           <aside className="hidden lg:block">
             <nav className="sticky top-28 space-y-1 border-l border-line text-sm">
               {[
+                ["#platforms", "Platforms"],
                 ["#install", "Install"],
                 ["#verify", "Verify the download"],
                 ["#updates", "Updates & channels"],
@@ -46,32 +48,95 @@ export function Download() {
           </aside>
 
           <div className="max-w-2xl space-y-20">
-            <Block id="install" title="Install">
-              <ol className="list-decimal space-y-2 pl-5 text-muted marker:text-ink">
-                <li>
-                  Open <Mono>Fuji-{v}.dmg</Mono> and drag <b className="text-ink">Fuji</b> into Applications.
-                </li>
-                <li>Open fuji from Applications or Spotlight.</li>
-                <li>
-                  Press <Mono>⌘O</Mono> and pick a repository, or run <Mono>fuji ~/path/to/repo</Mono> from a terminal.
-                </li>
-              </ol>
-              <p className="mt-4 text-sm text-muted">
-                Each release has a <Mono>.dmg</Mono> to install by hand and a <Mono>.zip</Mono> that fuji's updater uses.
+            <Block id="platforms" title="Platforms">
+              <div className="grid gap-3 sm:grid-cols-3">
+                {platformOrder.map((id) => {
+                  const p = site.platforms[id];
+                  return (
+                    <div key={id} className="flex flex-col rounded-xl border border-line bg-card p-5">
+                      <span className="font-medium">{p.name}</span>
+                      <p className="mt-2 flex-1 text-sm text-muted">{p.requirement}</p>
+                      <a
+                        href={downloadHref(id)}
+                        className="mt-4 inline-flex items-center justify-center gap-2 rounded-full border border-line px-4 py-2 text-sm font-medium transition hover:border-accent/50"
+                      >
+                        {hasDownload(id) ? `Get the ${p.file}` : "Build from source"}
+                      </a>
+                    </div>
+                  );
+                })}
+              </div>
+              <p className="text-sm text-muted">
+                Each release also has a <Mono>.tar.gz</Mono> and a <Mono>.deb</Mono> for Linux and a <Mono>.zip</Mono> for
+                Windows.
+                {site.releasesUrl && (
+                  <>
+                    {" "}
+                    <a href={site.releasesUrl} className="underline decoration-line underline-offset-4 hover:text-ink">
+                      All files
+                    </a>
+                  </>
+                )}
               </p>
+            </Block>
+
+            <Block id="install" title="Install">
+              <Sub title="macOS">
+                <ol className="list-decimal space-y-2 pl-5 text-muted marker:text-ink">
+                  <li>
+                    Open <Mono>Fuji-{v}.dmg</Mono> and drag <b className="text-ink">Fuji</b> into Applications.
+                  </li>
+                  <li>Open fuji from Applications or Spotlight.</li>
+                  <li>
+                    Press <Mono>⌘O</Mono> and pick a repository, or run <Mono>fuji ~/path/to/repo</Mono> from a terminal.
+                  </li>
+                </ol>
+              </Sub>
+              <Sub title="Windows">
+                <ol className="list-decimal space-y-2 pl-5 text-muted marker:text-ink">
+                  <li>
+                    Run <Mono>Fuji-{v}-windows-x86_64-setup.exe</Mono>. It installs for your user only, no admin rights needed.
+                    Tick <b className="text-ink">Add the fuji command to PATH</b> to open repositories from a terminal.
+                  </li>
+                  <li>
+                    Open fuji from the Start menu. Press <Mono>Ctrl+O</Mono> and pick a repository.
+                  </li>
+                </ol>
+                <p className="mt-3 text-sm text-muted">
+                  Builds aren't code-signed yet, so SmartScreen may say it doesn't know the app. Choose More info ▸ Run anyway.
+                  Prefer no installer? The <Mono>.zip</Mono> holds <Mono>fuji.exe</Mono> alone.
+                </p>
+              </Sub>
+              <Sub title="Linux">
+                <Code>{`# AppImage: one file, updates itself
+$ chmod +x Fuji-${v}-linux-x86_64.AppImage
+$ ./Fuji-${v}-linux-x86_64.AppImage
+
+# Debian, Ubuntu
+$ sudo apt install ./Fuji-${v}-linux-x86_64.deb
+$ fuji ~/path/to/repo`}</Code>
+                <p className="mt-3 text-sm text-muted">
+                  The <Mono>.tar.gz</Mono> holds the <Mono>fuji</Mono> binary, a <Mono>.desktop</Mono> file and the icon. GitHub
+                  tokens are kept in your desktop keyring (GNOME Keyring, KWallet).
+                </p>
+              </Sub>
             </Block>
 
             <Block id="verify" title="Verify the download">
               <p className="text-muted">
-                Every release is signed with a Developer ID, notarized by Apple and published with a SHA-256 checksum. To check a
-                file yourself:
+                Every file is published with a SHA-256 checksum next to it. Mac builds are also signed with a Developer ID and
+                notarized by Apple. To check a file yourself:
               </p>
-              <Code>{`$ shasum -a 256 Fuji-${v}-macos-arm64.zip
-$ cat Fuji-${v}-macos-arm64.zip.sha256   # the two should match
+              <Code>{`# macOS
+$ shasum -a 256 Fuji-${v}-macos-arm64.zip
+$ spctl --assess --verbose /Applications/Fuji.app   # source=Notarized Developer ID
 
-$ spctl --assess --verbose /Applications/Fuji.app
-/Applications/Fuji.app: accepted
-source=Notarized Developer ID`}</Code>
+# Linux
+$ sha256sum -c Fuji-${v}-linux-x86_64.AppImage.sha256
+
+# Windows (PowerShell)
+> (Get-FileHash Fuji-${v}-windows-x86_64-setup.exe).Hash
+> Get-Content Fuji-${v}-windows-x86_64-setup.exe.sha256   # the two should match`}</Code>
             </Block>
 
             <Block id="updates" title="Updates & channels">
@@ -88,17 +153,22 @@ source=Notarized Developer ID`}</Code>
                 </Card>
               </div>
               <p className="text-sm text-muted">
-                Before it installs anything, the updater checks the checksum, the code signature, the team that signed it and
-                Apple's notarization. If any check fails, nothing is replaced.
+                Before it installs anything, the updater checks the checksum. On a Mac it also checks the code signature, the
+                team that signed it and Apple's notarization. If any check fails, nothing is replaced. The AppImage, the{" "}
+                <Mono>.tar.gz</Mono> folder and Windows installs update in place; a <Mono>.deb</Mono> install updates when you
+                install the next <Mono>.deb</Mono>.
               </p>
             </Block>
 
             <Block id="source" title="Build from source">
               <p className="text-muted">
-                You need the latest stable Rust and the full Xcode app (the build uses <Mono>xcrun metal</Mono>).
+                You need the latest stable Rust and git. The first build takes a few minutes.
               </p>
-              <Code>{`# Rust and Xcode
-$ rustup update stable
+              <Sub title="macOS">
+                <p className="mb-3 text-sm text-muted">
+                  Also the full Xcode app (the build uses <Mono>xcrun metal</Mono>).
+                </p>
+                <Code>{`$ rustup update stable
 $ sudo xcode-select -s /Applications/Xcode.app
 $ xcodebuild -downloadComponent MetalToolchain   # if metal is missing
 
@@ -108,18 +178,35 @@ $ cargo run -p fuji -- ~/path/to/repo
 # or build a real Fuji.app you can drag into Applications
 $ sh tools/bundle.sh
 $ open target/release/Fuji.app`}</Code>
+                <p className="mt-3 text-sm text-muted">
+                  No full Xcode? Add <Mono>--features runtime_shaders</Mono> to compile shaders when the app starts instead.
+                </p>
+              </Sub>
+              <Sub title="Linux">
+                <Code>{`# Debian, Ubuntu
+$ sudo apt install pkg-config libssl-dev libfontconfig1-dev \\
+    libxkbcommon-x11-dev libx11-xcb-dev libwayland-dev libvulkan-dev libdbus-1-dev
+
+$ cargo run --release -p fuji -- ~/path/to/repo`}</Code>
+              </Sub>
+              <Sub title="Windows">
+                <p className="mb-3 text-sm text-muted">
+                  Install Rust with the MSVC toolchain (it asks for the Visual Studio Build Tools) and Git for Windows.
+                </p>
+                <Code>{`> cargo run --release -p fuji -- C:\\path\\to\\repo`}</Code>
+              </Sub>
               <p className="text-sm text-muted">
-                No full Xcode? Add <Mono>--features runtime_shaders</Mono> to compile shaders when the app starts instead.
-                Syntax diffs need difftastic: <Mono>brew install difftastic</Mono>.
+                Syntax diffs need difftastic (<Mono>brew install difftastic</Mono>, <Mono>cargo install difftastic</Mono> or your
+                package manager).
               </p>
             </Block>
 
             <Block id="requirements" title="Requirements">
               <dl className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-card text-sm">
                 {[
-                  ["macOS", `${site.minMacOS} or later`],
-                  ["Mac", site.arch],
-                  ["git", "Installed on your Mac (fuji runs it for every operation)"],
+                  ...platformOrder.map((id) => [site.platforms[id].name, site.platforms[id].requirement]),
+                  ["Linux graphics", "A Vulkan driver (Mesa is fine), X11 or Wayland"],
+                  ["git", "Installed and on PATH (fuji runs it for every operation)"],
                   ["Optional", "difftastic for Syntax diffs, Git LFS for large files"],
                 ].map(([k, d]) => (
                   <div key={k} className="grid grid-cols-[120px_1fr] gap-4 px-5 py-3.5">
@@ -134,6 +221,15 @@ $ open target/release/Fuji.app`}</Code>
       </main>
       <Footer />
     </>
+  );
+}
+
+function Sub({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <div>
+      <h3 className="mb-3 font-medium">{title}</h3>
+      {children}
+    </div>
   );
 }
 

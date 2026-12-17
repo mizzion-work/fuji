@@ -423,7 +423,7 @@ fn zoom_item(cx: &mut Context<RepoView>) -> impl IntoElement {
         .hover(move |s| s.bg(hover))
         .child(format!("{pct}%"))
         .tooltip(|window, cx| {
-            Tooltip::new("Zoom (⌘= / ⌘-), click for Actual Size").build(window, cx)
+            Tooltip::new(crate::ui::keys("Zoom (⌘= / ⌘-), click for Actual Size")).build(window, cx)
         })
         .on_click(|_, window, cx| {
             window.dispatch_action(Box::new(crate::actions::ResetZoom), cx)

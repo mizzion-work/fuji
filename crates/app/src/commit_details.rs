@@ -2563,7 +2563,7 @@ fn stash_op(repo: Entity<RepoView>, index: usize, op: StashOp, window: &mut Wind
             window,
             cx,
             format!("Drop {name}?"),
-            "The stashed changes are deleted. You can undo this with Undo (⌘Z).",
+            crate::ui::keys("The stashed changes are deleted. You can undo this with Undo (⌘Z)."),
             "Drop",
             true,
             move |window, cx| {

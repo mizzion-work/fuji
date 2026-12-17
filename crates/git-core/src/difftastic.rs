@@ -15,7 +15,7 @@
 
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Deserialize;
@@ -234,7 +234,7 @@ pub fn run(difft: &Path, path: &str, old: &[u8], new: &[u8]) -> Result<SyntaxDif
     let (a, b) = (a.join(&name), b.join(&name));
     std::fs::write(&a, old)?;
     std::fs::write(&b, new)?;
-    let mut cmd = Command::new(difft);
+    let mut cmd = crate::tools::command(difft);
     // The user's own display settings would change the output; their
     // language overrides (DFT_OVERRIDE*) are kept.
     for (k, _) in std::env::vars_os() {

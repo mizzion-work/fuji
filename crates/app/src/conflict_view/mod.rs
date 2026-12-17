@@ -1522,7 +1522,7 @@ impl ConflictView {
                                 .xsmall()
                                 .ghost()
                                 .icon(IconName::ChevronUp)
-                                .tooltip("Previous conflict   ⌥↑")
+                                .tooltip(crate::ui::keys("Previous conflict   ⌥↑"))
                                 .on_click(
                                     cx.listener(|this, _, w, cx| this.navigate(false, w, cx)),
                                 ),
@@ -1540,7 +1540,7 @@ impl ConflictView {
                                 .xsmall()
                                 .ghost()
                                 .icon(IconName::ChevronDown)
-                                .tooltip("Next conflict   ⌥↓")
+                                .tooltip(crate::ui::keys("Next conflict   ⌥↓"))
                                 .on_click(cx.listener(|this, _, w, cx| this.navigate(true, w, cx))),
                         ),
                 )

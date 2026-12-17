@@ -83,10 +83,97 @@ pub fn chip(text: impl Into<SharedString>, cx: &App) -> Div {
         .bg(theme::surface_raised(cx))
         .text_xs()
         .text_color(cx.theme().muted_foreground)
-        .child(text.into())
+        .child(SharedString::from(keys(&text.into())))
 }
 
-/// A keyboard shortcut hint, e.g. `kbd("⌘P", cx)`.
+/// A shortcut written the macOS way (`⌘P`, `⇧⌘↩`, `⌥↑`) as this platform
+/// writes it: unchanged on macOS, `Ctrl+P`, `Ctrl+Shift+Enter`, `Alt+Up`
+/// elsewhere (⌘ is Ctrl there). Glyphs anywhere in a sentence are
+/// rewritten; a lone `⌥` becomes `Alt`.
+pub fn keys(text: &str) -> String {
+    if cfg!(target_os = "macos") {
+        text.to_string()
+    } else {
+        keys_off_mac(text)
+    }
+}
+
+fn keys_off_mac(text: &str) -> String {
+    let modifier = |c: char| matches!(c, '⌃' | '⌥' | '⇧' | '⌘');
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if !modifier(c) {
+            out.push(c);
+            continue;
+        }
+        let (mut ctrl, mut alt, mut shift) = (false, false, false);
+        let mut m = Some(c);
+        while let Some(c) = m {
+            match c {
+                '⌃' | '⌘' => ctrl = true,
+                '⌥' => alt = true,
+                _ => shift = true,
+            }
+            m = chars.next_if(|&c| modifier(c));
+        }
+        let mut parts: Vec<&str> = Vec::new();
+        if ctrl {
+            parts.push("Ctrl");
+        }
+        if alt {
+            parts.push("Alt");
+        }
+        if shift {
+            parts.push("Shift");
+        }
+        let key = chars.next_if(|c| !c.is_whitespace() && !matches!(c, ')' | ',' | '.' | '/'));
+        let mut name = String::new();
+        if let Some(k) = key {
+            match k {
+                '↩' => name.push_str("Enter"),
+                '↑' => name.push_str("Up"),
+                '↓' => name.push_str("Down"),
+                '←' => name.push_str("Left"),
+                '→' => name.push_str("Right"),
+                '⌫' => name.push_str("Backspace"),
+                k => name.extend(k.to_uppercase()),
+            }
+            parts.push(&name);
+        }
+        out.push_str(&parts.join("+"));
+    }
+    out
+}
+
+/// A key binding written with `secondary-` (⌘ on macOS, Ctrl elsewhere) in
+/// the form `KeyBinding::new` parses: `cmd-` on macOS, `ctrl-` elsewhere.
+/// `KeyBinding::new` itself rejects `secondary-`. Bindings are made once at
+/// start-up, so the rewritten string is leaked.
+pub fn sk(keys: &'static str) -> &'static str {
+    if !keys.contains("secondary-") {
+        return keys;
+    }
+    let with = if cfg!(target_os = "macos") {
+        "cmd-"
+    } else {
+        "ctrl-"
+    };
+    Box::leak(keys.replace("secondary-", with).into_boxed_str())
+}
+
+/// Whether ⌘ (macOS) or Ctrl (elsewhere) is held: the modifier of app
+/// shortcuts, for key handlers that match keys themselves.
+pub fn secondary_held(m: &gpui_kit::Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        m.platform
+    } else {
+        m.control
+    }
+}
+
+/// A keyboard shortcut hint, e.g. `kbd("⌘P", cx)`, written the way this
+/// platform writes it ([`keys`]).
 pub fn kbd(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
     div()
         .px_1()
@@ -318,4 +405,20 @@ pub fn measure<V: 'static>(
     )
     .absolute()
     .inset_0()
+}
+
+#[cfg(test)]
+mod key_label_tests {
+    use super::keys_off_mac;
+
+    #[test]
+    fn mac_glyphs_become_words() {
+        assert_eq!(keys_off_mac("⌘Z"), "Ctrl+Z");
+        assert_eq!(keys_off_mac("Back   ⇧⌘↩  or  Esc"), "Back   Ctrl+Shift+Enter  or  Esc");
+        assert_eq!(keys_off_mac("Create (⌘⌥N)"), "Create (Ctrl+Alt+N)");
+        assert_eq!(keys_off_mac("[  or  ⌥↑"), "[  or  Alt+Up");
+        assert_eq!(keys_off_mac("Zoom (⌘= / ⌘-)"), "Zoom (Ctrl+= / Ctrl+-)");
+        assert_eq!(keys_off_mac("⌥ sends Esc"), "Alt sends Esc");
+        assert_eq!(keys_off_mac("no keys"), "no keys");
+    }
 }

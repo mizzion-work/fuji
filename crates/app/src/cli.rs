@@ -146,9 +146,12 @@ pub fn launcher_script(exe: &Path) -> String {
 }
 
 /// Where the launcher goes: `/usr/local/bin/fuji` on macOS,
-/// `~/.local/bin/fuji` elsewhere.
+/// `~/.local/bin/fuji` on Linux. None on Windows, where `fuji.exe` itself
+/// is the command (the installer can put its folder on PATH).
 pub fn launcher_target() -> Option<PathBuf> {
-    if cfg!(target_os = "macos") {
+    if cfg!(windows) {
+        None
+    } else if cfg!(target_os = "macos") {
         Some(PathBuf::from("/usr/local/bin/fuji"))
     } else {
         dirs::home_dir().map(|h| h.join(".local").join("bin").join("fuji"))

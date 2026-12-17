@@ -2,8 +2,10 @@
 //! a second `fuji [path…]` sends its paths there and exits.
 //!
 //! Protocol: one JSON object per line (newline-delimited JSON). The client
-//! sends a [`Request`] and reads one [`Reply`] line. A socket file with no
-//! listener (left by a crash) is stale: it is removed and re-bound.
+//! sends a [`Request`] and reads one [`Reply`] line (over a unix socket, or
+//! on Windows a loopback port named by that file: `git_core::local_ipc`).
+//! A socket file with no listener (left by a crash) is stale: it is
+//! removed and re-bound.
 
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
@@ -46,17 +48,15 @@ pub enum Sent {
     NoInstance,
 }
 
-#[cfg(unix)]
-pub use unix_impl::*;
+pub use imp::*;
 
-#[cfg(unix)]
-mod unix_impl {
+mod imp {
     use super::*;
-    use std::os::unix::net::{UnixListener, UnixStream};
+    use git_core::local_ipc::{self, LocalListener, LocalStream};
 
     /// Sends `req` to the instance listening on `socket`.
     pub fn send(socket: &Path, req: &Request) -> std::io::Result<Sent> {
-        let mut stream = match UnixStream::connect(socket) {
+        let mut stream = match local_ipc::connect(socket) {
             Ok(s) => s,
             Err(e)
                 if matches!(
@@ -105,25 +105,16 @@ mod unix_impl {
             if let Some(dir) = socket.parent() {
                 std::fs::create_dir_all(dir)?;
             }
-            let listener = match UnixListener::bind(socket) {
-                Ok(l) => l,
-                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                    if UnixStream::connect(socket).is_ok() {
-                        return Err(e);
-                    }
-                    // Stale: nobody listens.
-                    std::fs::remove_file(socket)?;
-                    UnixListener::bind(socket)?
-                }
-                Err(e) => return Err(e),
-            };
+            // A leftover socket nobody answers on is replaced.
+            let listener = LocalListener::bind(socket)?;
             let stop = Arc::new(AtomicBool::new(false));
             let thread = {
                 let stop = stop.clone();
                 std::thread::Builder::new()
                     .name("fuji-instance".into())
                     .spawn(move || {
-                        for conn in listener.incoming() {
+                        loop {
+                            let conn = listener.accept();
                             if stop.load(Ordering::SeqCst) {
                                 break;
                             }
@@ -146,7 +137,7 @@ mod unix_impl {
         }
     }
 
-    fn handle(stream: UnixStream, on_request: &impl Fn(Request)) {
+    fn handle(stream: LocalStream, on_request: &impl Fn(Request)) {
         let _ = stream.set_read_timeout(Some(CLIENT_TIMEOUT));
         let _ = stream.set_write_timeout(Some(CLIENT_TIMEOUT));
         let mut reader = BufReader::new(&stream);
@@ -177,36 +168,16 @@ mod unix_impl {
     impl Drop for InstanceServer {
         fn drop(&mut self) {
             self.stop.store(true, Ordering::SeqCst);
-            let _ = UnixStream::connect(&self.socket); // wake the accept loop
+            let _ = local_ipc::connect(&self.socket); // wake the accept loop
             if let Some(t) = self.thread.take() {
                 let _ = t.join();
             }
-            let _ = std::fs::remove_file(&self.socket);
+            local_ipc::remove(&self.socket);
         }
     }
 }
 
-#[cfg(not(unix))]
-mod other_impl {
-    use super::*;
-
-    pub fn send(_: &Path, _: &Request) -> std::io::Result<Sent> {
-        Ok(Sent::NoInstance)
-    }
-
-    pub struct InstanceServer;
-
-    impl InstanceServer {
-        pub fn bind(_: &Path, _: impl Fn(Request) + Send + 'static) -> std::io::Result<Self> {
-            Err(std::io::Error::other("single instance needs Unix sockets"))
-        }
-    }
-}
-
-#[cfg(not(unix))]
-pub use other_impl::*;
-
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::mpsc;
@@ -249,7 +220,7 @@ mod tests {
         let _server = InstanceServer::bind(&sock, move |r| tx.send(r).unwrap()).unwrap();
         // A hand-written client: one line in, one line out; missing fields
         // default.
-        let mut s = std::os::unix::net::UnixStream::connect(&sock).unwrap();
+        let mut s = git_core::local_ipc::connect(&sock).unwrap();
         s.write_all(b"{\"paths\":[\"/x\"]}\n").unwrap();
         let mut line = String::new();
         BufReader::new(&s).read_line(&mut line).unwrap();
@@ -262,7 +233,7 @@ mod tests {
             }
         );
         // Garbage gets an error reply and no request.
-        let mut s = std::os::unix::net::UnixStream::connect(&sock).unwrap();
+        let mut s = git_core::local_ipc::connect(&sock).unwrap();
         s.write_all(b"not json\n").unwrap();
         let mut line = String::new();
         BufReader::new(&s).read_line(&mut line).unwrap();
@@ -276,7 +247,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("instance.sock");
         // A socket file nobody listens on (as after a crash).
-        drop(std::os::unix::net::UnixListener::bind(&sock).unwrap());
+        drop(git_core::local_ipc::LocalListener::bind(&sock).unwrap());
         assert!(sock.exists());
         assert_eq!(send(&sock, &Request::default()).unwrap(), Sent::NoInstance);
         let (tx, rx) = mpsc::channel();

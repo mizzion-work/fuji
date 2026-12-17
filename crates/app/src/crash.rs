@@ -31,7 +31,8 @@ const MAX_ERROR_LOG: u64 = 512 * 1024;
 /// Characters of the report shown in the notice (Copy Report copies all).
 const NOTICE_CHARS: usize = 12_000;
 
-/// `<config>/fuji/logs` (macOS: `~/Library/Application Support/fuji/logs`).
+/// `<config>/fuji/logs`: `~/Library/Application Support/fuji/logs` on
+/// macOS, `~/.config/fuji/logs` on Linux, `%APPDATA%\fuji\logs` on Windows.
 pub fn logs_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("fuji").join("logs"))
 }
@@ -81,6 +82,7 @@ fn describe_os() -> String {
             .ok()
             .and_then(|t| os_release_name(&t))
             .unwrap_or_else(|| "Linux".into()),
+        "windows" => "Windows".into(),
         other => other.to_string(),
     };
     format!("{name} ({})", std::env::consts::ARCH)

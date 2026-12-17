@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Fuji
+GenericName=Git Client
+Comment=Git client for worktrees, diffs and agents
+Exec=fuji %F
+Icon=fuji
+Terminal=false
+Categories=Development;RevisionControl;
+Keywords=git;diff;worktree;commit;
+StartupWMClass=fuji
+StartupNotify=true

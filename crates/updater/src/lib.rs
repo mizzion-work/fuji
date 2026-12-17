@@ -1,16 +1,24 @@
 //! Fuji's self-update, without GPUI.
 //!
-//! Releases are GitHub Releases of the Fuji repository. Each one carries
-//! `Fuji-<version>-macos-<arch>.zip` (the signed, notarized, stapled
-//! `Fuji.app`, zipped with `ditto`) and `<that name>.sha256`. The tag is the
-//! version with a `v` in front (`v0.2.0`, `v0.3.0-beta.1`).
+//! Releases are GitHub Releases of the Fuji repository. Each one carries,
+//! each with a `<name>.sha256` next to it:
+//!
+//! - `Fuji-<version>-macos-<arch>.zip`: the signed, notarized, stapled
+//!   `Fuji.app`, zipped with `ditto`;
+//! - `Fuji-<version>-linux-<arch>.AppImage`, `….tar.gz` (a `fuji-<version>`
+//!   folder with the binary) and `….deb`;
+//! - `Fuji-<version>-windows-<arch>.zip` (`fuji.exe`) and
+//!   `Fuji-<version>-windows-<arch>-setup.exe`.
+//!
+//! `<arch>` is `arm64` or `x86_64`. The tag is the version with a `v` in
+//! front (`v0.2.0`, `v0.3.0-beta.1`).
 //!
 //! - [`release`]: list releases with the user's GitHub token (the repository
 //!   is private), pick the newest one for a [`Channel`], download an asset
 //!   and check its SHA-256.
-//! - [`install`]: unzip the new app next to the running one, check its code
-//!   signature (same Apple team, right bundle identifier, accepted by
-//!   Gatekeeper), swap the bundles and relaunch once the old process exits.
+//! - [`install`]: unpack the new copy next to the running one, check it
+//!   (macOS: same Apple team, right bundle identifier, accepted by
+//!   Gatekeeper), swap them and relaunch once the old process exits.
 //!
 //! Everything here blocks; the app runs it on its background executor.
 
@@ -80,13 +88,17 @@ pub enum Error {
     MissingChecksum(String),
     #[error("the download is damaged (checksum {actual}, expected {expected})")]
     Checksum { expected: String, actual: String },
-    /// Running from `cargo run` or a bare binary, not from `Fuji.app`.
-    #[error("Fuji isn't running from Fuji.app")]
+    /// Running from `cargo run` or a bare binary, not from `Fuji.app` (or,
+    /// off macOS, not a release build).
+    #[error("this copy of Fuji doesn't update itself")]
     NotBundled,
     /// This copy is unsigned and was built without a team ID, so there is
     /// nothing to compare the update's signature with.
     #[error("this copy of Fuji isn't signed, so it can't check who signed the update")]
     Unsigned,
+    /// Installed by a package manager (`.deb`), which updates it.
+    #[error("Fuji was installed with a package")]
+    Packaged,
     #[error("Fuji can't write to {0}")]
     NotWritable(String),
     /// The new app failed a signature, identity or Gatekeeper check.

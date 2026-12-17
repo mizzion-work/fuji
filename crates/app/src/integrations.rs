@@ -33,7 +33,10 @@ pub fn editor_invocation(
         };
     }
     if os == "windows" {
-        let mut args: Vec<OsString> = vec!["/C".into(), editor.into()];
+        // Through cmd so `code.cmd` and friends resolve; one argument per
+        // word, since cmd would read a quoted "cursor --wait" as a program.
+        let mut args: Vec<OsString> = vec!["/C".into()];
+        args.extend(editor.split_whitespace().map(OsString::from));
         args.push(p);
         return ("cmd".into(), args);
     }
@@ -53,32 +56,78 @@ pub fn editor_invocation(
     )
 }
 
-/// Program and arguments that open a terminal window in `dir`.
+/// Program and arguments that open a terminal window in `dir`. Off macOS
+/// the program also runs with `dir` as its working directory.
 pub fn terminal_invocation(app: &str, dir: &Path, os: &str) -> (String, Vec<OsString>) {
     let d = dir.as_os_str().to_os_string();
+    let app = app.trim();
+    let with = |flag: &str| {
+        let mut f = OsString::from(flag);
+        f.push(&d);
+        f
+    };
     match os {
         "macos" => {
-            let app = if app.trim().is_empty() {
-                "Terminal"
-            } else {
-                app.trim()
-            };
+            let app = if app.is_empty() { "Terminal" } else { app };
             ("open".into(), vec!["-a".into(), app.into(), d])
         }
-        "windows" => (
-            "cmd".into(),
-            vec![
-                "/C".into(),
-                "start".into(),
-                "cmd".into(),
-                "/K".into(),
-                "cd".into(),
-                "/d".into(),
-                d,
-            ],
-        ),
-        _ => ("x-terminal-emulator".into(), Vec::new()),
+        "windows" => {
+            // `start ""` opens a new console window; the empty argument is
+            // the window title `start` insists on.
+            let start = |rest: &[&str]| {
+                let mut args: Vec<OsString> = vec!["/C".into(), "start".into(), "".into()];
+                args.extend(rest.iter().map(OsString::from));
+                ("cmd".to_string(), args)
+            };
+            match app.to_ascii_lowercase().as_str() {
+                "" | "windows terminal" | "wt" => ("wt".into(), vec!["-d".into(), d]),
+                "powershell" => start(&["powershell", "-NoExit"]),
+                "powershell 7" | "pwsh" => start(&["pwsh", "-NoExit"]),
+                "command prompt" | "cmd" => {
+                    let mut args = start(&["cmd", "/K", "cd", "/d"]);
+                    args.1.push(d);
+                    args
+                }
+                _ => start(&[app]),
+            }
+        }
+        _ => match app.to_ascii_lowercase().as_str() {
+            "" | "default" => ("x-terminal-emulator".into(), Vec::new()),
+            "gnome terminal" | "gnome-terminal" => {
+                ("gnome-terminal".into(), vec![with("--working-directory=")])
+            }
+            "ptyxis" => (
+                "ptyxis".into(),
+                vec!["--new-window".into(), with("--working-directory=")],
+            ),
+            "konsole" => ("konsole".into(), vec!["--workdir".into(), d]),
+            "alacritty" => ("alacritty".into(), vec!["--working-directory".into(), d]),
+            "kitty" => ("kitty".into(), vec!["--directory".into(), d]),
+            "wezterm" => ("wezterm".into(), vec!["start".into(), "--cwd".into(), d]),
+            "ghostty" => ("ghostty".into(), vec![with("--working-directory=")]),
+            // xterm, foot, xfce4-terminal… start in the working directory.
+            other => (other.to_string(), Vec::new()),
+        },
     }
+}
+
+/// The terminal "Default" opens on Linux: Debian's `x-terminal-emulator`,
+/// or else the first known terminal that is installed.
+fn linux_default_terminal() -> &'static str {
+    const KNOWN: [(&str, &str); 8] = [
+        ("x-terminal-emulator", "Default"),
+        ("gnome-terminal", "GNOME Terminal"),
+        ("ptyxis", "Ptyxis"),
+        ("konsole", "Konsole"),
+        ("xfce4-terminal", "xfce4-terminal"),
+        ("kitty", "kitty"),
+        ("alacritty", "Alacritty"),
+        ("wezterm", "WezTerm"),
+    ];
+    KNOWN
+        .iter()
+        .find(|(bin, _)| git_core::tools::find(bin).is_some())
+        .map_or("xterm", |(_, app)| app)
 }
 
 /// Opens `path` in the editor from Settings ▸ Integrations.
@@ -104,8 +153,12 @@ pub fn open_in_editor(path: PathBuf, window: &mut Window, cx: &mut App) {
 
 /// Opens a terminal window at `dir` in the app from Settings ▸ Integrations.
 pub fn open_in_terminal(dir: PathBuf, window: &mut Window, cx: &mut App) {
-    let app = ui_prefs(cx).general.terminal_app.clone();
-    let (program, args) = terminal_invocation(&app, &dir, std::env::consts::OS);
+    let mut app = ui_prefs(cx).general.terminal_app.clone();
+    let os = std::env::consts::OS;
+    if !matches!(os, "macos" | "windows") && app.trim().eq_ignore_ascii_case("default") {
+        app = linux_default_terminal().to_string();
+    }
+    let (program, args) = terminal_invocation(&app, &dir, os);
     let cwd = (std::env::consts::OS != "macos").then(|| dir.clone());
     spawn(
         program,
@@ -127,7 +180,7 @@ fn spawn(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let mut cmd = std::process::Command::new(&program);
+    let mut cmd = git_core::tools::command(&program);
     cmd.args(&args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -210,5 +263,61 @@ mod tests {
         );
         let (_, args) = terminal_invocation("", Path::new("/repo"), "macos");
         assert_eq!(args[1], OsString::from("Terminal"));
+    }
+
+    #[test]
+    fn terminal_app_on_linux() {
+        let dir = Path::new("/repo");
+        let (prog, args) = terminal_invocation("GNOME Terminal", dir, "linux");
+        assert_eq!(prog, "gnome-terminal");
+        assert_eq!(args, vec![OsString::from("--working-directory=/repo")]);
+        let (prog, args) = terminal_invocation("WezTerm", dir, "linux");
+        assert_eq!(prog, "wezterm");
+        assert_eq!(
+            args,
+            vec![OsString::from("start"), "--cwd".into(), "/repo".into()]
+        );
+        let (prog, args) = terminal_invocation("foot", dir, "linux");
+        assert_eq!((prog.as_str(), args.len()), ("foot", 0));
+        let (prog, _) = terminal_invocation("Default", dir, "linux");
+        assert_eq!(prog, "x-terminal-emulator");
+    }
+
+    #[test]
+    fn terminal_app_on_windows() {
+        let dir = Path::new(r"C:\repo");
+        let (prog, args) = terminal_invocation("Windows Terminal", dir, "windows");
+        assert_eq!(prog, "wt");
+        assert_eq!(args, vec![OsString::from("-d"), dir.as_os_str().into()]);
+        let (prog, args) = terminal_invocation("PowerShell", dir, "windows");
+        assert_eq!(prog, "cmd");
+        assert_eq!(
+            args,
+            vec![
+                OsString::from("/C"),
+                "start".into(),
+                "".into(),
+                "powershell".into(),
+                "-NoExit".into()
+            ]
+        );
+        let (_, args) = terminal_invocation("Command Prompt", dir, "windows");
+        assert_eq!(args.last().unwrap(), dir.as_os_str());
+    }
+
+    #[test]
+    fn editor_on_windows_splits_words() {
+        let p = Path::new(r"C:\repo\a.rs");
+        let (prog, args) = editor_invocation("cursor --wait", p, "windows", None);
+        assert_eq!(prog, "cmd");
+        assert_eq!(
+            args,
+            vec![
+                OsString::from("/C"),
+                "cursor".into(),
+                "--wait".into(),
+                p.as_os_str().into()
+            ]
+        );
     }
 }

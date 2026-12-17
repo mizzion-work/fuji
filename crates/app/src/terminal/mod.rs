@@ -66,18 +66,50 @@ gpui_kit::actions!(
 /// view, `TerminalPanel` the whole bottom panel (both deeper than
 /// `RepoView`/`Workspace`, so ⌘W closes the terminal tab, not the repo tab,
 /// and ⌘K clears instead of opening the palette).
+///
+/// Off macOS the shell owns Ctrl+letter, so the terminal's own shortcuts
+/// use Ctrl+Shift (as GNOME Terminal and Windows Terminal do) and every
+/// other Ctrl+letter shortcut is switched off inside the terminal.
 pub fn key_bindings() -> Vec<KeyBinding> {
-    vec![
-        KeyBinding::new("cmd-w", CloseTerminalTab, Some("TerminalPanel")),
-        KeyBinding::new("cmd-t", NewTerminal, Some("TerminalPanel")),
-        KeyBinding::new("cmd-shift-]", NextTerminalTab, Some("TerminalPanel")),
-        KeyBinding::new("cmd-shift-[", PreviousTerminalTab, Some("TerminalPanel")),
-        KeyBinding::new("cmd-k", ClearTerminal, Some("Terminal")),
-        KeyBinding::new("cmd-c", TerminalCopy, Some("Terminal")),
-        KeyBinding::new("cmd-v", TerminalPaste, Some("Terminal")),
+    let mac = cfg!(target_os = "macos");
+    let k = |mac_key: &'static str, other: &'static str| if mac { mac_key } else { other };
+    let mut bindings = vec![
+        KeyBinding::new(k("cmd-w", "ctrl-shift-w"), CloseTerminalTab, Some("TerminalPanel")),
+        KeyBinding::new(k("cmd-t", "ctrl-shift-t"), NewTerminal, Some("TerminalPanel")),
+        KeyBinding::new(
+            k("cmd-shift-]", "ctrl-pagedown"),
+            NextTerminalTab,
+            Some("TerminalPanel"),
+        ),
+        KeyBinding::new(
+            k("cmd-shift-[", "ctrl-pageup"),
+            PreviousTerminalTab,
+            Some("TerminalPanel"),
+        ),
+        KeyBinding::new(k("cmd-k", "ctrl-shift-k"), ClearTerminal, Some("Terminal")),
+        KeyBinding::new(k("cmd-c", "ctrl-shift-c"), TerminalCopy, Some("Terminal")),
+        KeyBinding::new(k("cmd-v", "ctrl-shift-v"), TerminalPaste, Some("Terminal")),
         KeyBinding::new("ctrl-shift-`", NewTerminal, Some("RepoView")),
-    ]
+    ];
+    if !mac {
+        bindings.extend(
+            SHELL_KEYS
+                .iter()
+                .map(|key| KeyBinding::new(key, gpui_kit::NoAction, Some("Terminal"))),
+        );
+    }
+    bindings
 }
+
+/// Ctrl+letter, Ctrl+digit and a few more keys that belong to the shell
+/// (Ctrl+C, Ctrl+W, Ctrl+R…) when a terminal has focus.
+const SHELL_KEYS: &[&str] = &[
+    "ctrl-a", "ctrl-b", "ctrl-c", "ctrl-d", "ctrl-e", "ctrl-f", "ctrl-g", "ctrl-h", "ctrl-i",
+    "ctrl-j", "ctrl-k", "ctrl-l", "ctrl-m", "ctrl-n", "ctrl-o", "ctrl-p", "ctrl-q", "ctrl-r",
+    "ctrl-s", "ctrl-t", "ctrl-u", "ctrl-v", "ctrl-w", "ctrl-x", "ctrl-y", "ctrl-z", "ctrl-0",
+    "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8", "ctrl-9",
+    "ctrl-[", "ctrl-]", "ctrl-\\", "ctrl-/", "ctrl-space", "ctrl-=", "ctrl--", "ctrl-,",
+];
 
 /// Palette entries owned by this module.
 pub fn commands() -> Vec<CommandEntry> {

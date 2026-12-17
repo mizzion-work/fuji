@@ -97,6 +97,9 @@ pub struct Workspace {
     prompting: bool,
     /// The window may close without asking (its tabs were confirmed).
     close_confirmed: bool,
+    /// File, Repository, View… for Linux and Windows, which have no global
+    /// menu bar for GPUI's menus (macOS shows them at the top of the screen).
+    menu_bar: Option<Entity<gpui_kit::component::menu::AppMenuBar>>,
     _askpass: AskpassBridge,
     _askpass_task: Task<()>,
     _save_task: Option<Task<()>>,
@@ -442,6 +445,8 @@ impl Workspace {
             prompting: false,
             close_confirmed: false,
             _askpass: bridge,
+            menu_bar: (!cfg!(target_os = "macos"))
+                .then(|| gpui_kit::component::menu::AppMenuBar::new(cx)),
             _askpass_task: askpass_task,
             _save_task: None,
             _fetch_task: fetch_task,
@@ -1211,10 +1216,12 @@ impl Workspace {
     /// administrator password on macOS when /usr/local/bin isn't writable).
     fn install_command(&mut self, _: &InstallCommand, window: &mut Window, cx: &mut Context<Self>) {
         let Some(target) = crate::cli::launcher_target() else {
-            window.push_notification(
-                Notification::error("No home directory.").title("Install 'fuji' Command"),
-                cx,
-            );
+            let why = if cfg!(windows) {
+                "On Windows, Fuji's installer can add the `fuji` command to your PATH."
+            } else {
+                "No home directory."
+            };
+            window.push_notification(Notification::error(why).title("Install 'fuji' Command"), cx);
             return;
         };
         let exe = match std::env::current_exe() {
@@ -1804,6 +1811,20 @@ impl Render for Workspace {
                 })
                 .child(div().flex_1().min_h_0().child(self.render_empty(cx)))
                 .into_any_element(),
+        };
+        let body = match self.menu_bar.clone() {
+            Some(menu_bar) => v_flex()
+                .size_full()
+                .child(
+                    div()
+                        .flex_none()
+                        .border_b_1()
+                        .border_color(theme::hairline(cx))
+                        .child(menu_bar),
+                )
+                .child(div().flex_1().min_h_0().child(body))
+                .into_any_element(),
+            None => body,
         };
         div()
             .key_context("Workspace")

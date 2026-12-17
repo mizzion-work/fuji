@@ -17,8 +17,11 @@ npm run preview    # เปิด dist ดู
 อยู่ที่เดียวคือ `src/site.config.ts`
 
 - `siteUrl` — domain จริง (ใช้ทำ canonical / og:url) ว่างไว้ = ไม่ใส่ tag
-- `downloadUrl` — ปุ่ม Download ชี้ไปไหน ว่างไว้ = ปุ่มพาไป `/download#source` พร้อมข้อความ "First release soon"
-- `downloadSize` — ขนาดไฟล์ใต้ปุ่ม
+- `platforms.macos|linux|windows.downloadUrl` — ปุ่ม Download ของแต่ละ OS ชี้ไปไหน ว่างไว้ = ปุ่มพาไป `/download#source` พร้อมข้อความ "First release soon"
+- `platforms.*.downloadSize` — ขนาดไฟล์ใต้ปุ่ม
+- `releasesUrl` — หน้าที่มีไฟล์ทุกแบบของ release ล่าสุด (ลิงก์ "All files") ว่างไว้ = ซ่อน
+
+ปุ่ม Download เดา OS ของคนเปิดจาก browser หลังโหลดหน้า (HTML ที่ prerender ไว้เป็น macOS)
 - `repoUrl` — ลิงก์ GitHub สาธารณะ ว่างไว้ = ซ่อนทุกลิงก์ GitHub (repo ยัง private)
 
 เวอร์ชันอ่านจาก `Cargo.toml` ของ workspace อัตโนมัติ

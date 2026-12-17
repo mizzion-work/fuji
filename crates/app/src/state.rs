@@ -412,8 +412,28 @@ impl PullPref {
 pub const EDITOR_PRESETS: [(&str, &str); 3] =
     [("VS Code", "code"), ("Cursor", "cursor"), ("Zed", "zed")];
 
-/// Terminal apps offered for "Open in Terminal" (macOS application names).
-pub const TERMINAL_APPS: [&str; 5] = ["Terminal", "iTerm", "Ghostty", "WezTerm", "Warp"];
+/// Terminal apps offered for "Open in Terminal": macOS application names,
+/// Windows shells, Linux terminal emulators. The first is the default.
+#[cfg(target_os = "macos")]
+pub const TERMINAL_APPS: &[&str] = &["Terminal", "iTerm", "Ghostty", "WezTerm", "Warp"];
+#[cfg(windows)]
+pub const TERMINAL_APPS: &[&str] = &[
+    "Windows Terminal",
+    "PowerShell",
+    "PowerShell 7",
+    "Command Prompt",
+];
+#[cfg(not(any(target_os = "macos", windows)))]
+pub const TERMINAL_APPS: &[&str] = &[
+    "Default",
+    "GNOME Terminal",
+    "Ptyxis",
+    "Konsole",
+    "Alacritty",
+    "kitty",
+    "WezTerm",
+    "Ghostty",
+];
 
 /// Settings ▸ General, Integrations and agent notifications.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -880,7 +900,7 @@ mod tests {
         )
         .unwrap();
         let ui = ui.sanitized();
-        assert_eq!(ui.general.terminal_app, "Terminal");
+        assert_eq!(ui.general.terminal_app, TERMINAL_APPS[0]);
         assert_eq!(ui.general.editor_command, "code");
         assert_eq!(
             ui.graph.commits_per_page,

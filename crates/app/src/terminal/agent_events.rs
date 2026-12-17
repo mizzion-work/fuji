@@ -204,7 +204,14 @@ printf '%s\\n' \"$1\" >> \"$FUJI_AGENT_EVENTS\"\n";
 /// Claude Code settings with fuji's hooks (merged with the user's own
 /// settings by Claude Code; nothing of theirs is replaced).
 pub fn claude_settings_json(script: &Path) -> String {
-    let cmd = |event: &str| format!("sh {} {event}", shell_quote(&script.display().to_string()));
+    // Claude Code on Windows runs hooks in Git Bash, which takes `C:/…`.
+    let path = script.display().to_string();
+    let path = if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path
+    };
+    let cmd = |event: &str| format!("sh {} {event}", shell_quote(&path));
     let hook = |event: &str| serde_json::json!([{ "hooks": [{ "type": "command", "command": cmd(event) }] }]);
     let v = serde_json::json!({
         "hooks": {
@@ -349,6 +356,8 @@ mod tests {
         assert_eq!((cmd.as_str(), agent), ("aider --yes", None));
     }
 
+    // Runs the hook script with `sh`.
+    #[cfg(unix)]
     #[test]
     fn hook_files_and_events_file() {
         let dir = tempfile::tempdir().unwrap();

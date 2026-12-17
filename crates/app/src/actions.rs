@@ -78,74 +78,133 @@ gpui_kit::actions!(
 
 /// Binds every shortcut.
 pub fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("cmd-,", OpenSettings, None),
-        KeyBinding::new("cmd-o", OpenRepository, None),
-        KeyBinding::new("cmd-shift-o", OpenFolder, None),
-        KeyBinding::new("cmd-=", ZoomIn, None),
-        KeyBinding::new("cmd-+", ZoomIn, None),
-        KeyBinding::new("cmd--", ZoomOut, None),
-        KeyBinding::new("cmd-w", CloseTab, None),
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-r", Refresh, None),
-        KeyBinding::new("cmd-k", CommandPalette, None),
-        KeyBinding::new("cmd-shift-p", CommandPalette, None),
-        KeyBinding::new("cmd-0", ToggleSidebar, None),
-        KeyBinding::new("cmd-alt-0", ToggleDetails, None),
-        KeyBinding::new("cmd-shift-]", NextTab, None),
-        KeyBinding::new("cmd-shift-[", PreviousTab, None),
-        KeyBinding::new("cmd-1", ActivateTab1, None),
-        KeyBinding::new("cmd-2", ActivateTab2, None),
-        KeyBinding::new("cmd-3", ActivateTab3, None),
-        KeyBinding::new("cmd-4", ActivateTab4, None),
-        KeyBinding::new("cmd-5", ActivateTab5, None),
-        KeyBinding::new("cmd-6", ActivateTab6, None),
-        KeyBinding::new("cmd-7", ActivateTab7, None),
-        KeyBinding::new("cmd-8", ActivateTab8, None),
-        KeyBinding::new("cmd-9", ActivateTab9, None),
-        KeyBinding::new("cmd-shift-f", Fetch, Some("RepoView")),
-        KeyBinding::new("cmd-shift-l", Pull, Some("RepoView")),
-        KeyBinding::new("cmd-shift-u", Push, Some("RepoView")),
-        KeyBinding::new("cmd-shift-n", NewBranch, Some("RepoView")),
-        KeyBinding::new("cmd-z", Undo, Some("RepoView")),
-        KeyBinding::new("cmd-shift-z", Redo, Some("RepoView")),
-        KeyBinding::new("up", SelectPrevious, Some("Sidebar")),
-        KeyBinding::new("down", SelectNext, Some("Sidebar")),
-        KeyBinding::new("enter", Confirm, Some("Sidebar")),
-        KeyBinding::new("cmd-n", NewInSection, Some("Sidebar")),
-        KeyBinding::new("up", SelectPrevious, Some("GraphPane")),
-        KeyBinding::new("down", SelectNext, Some("GraphPane")),
-        KeyBinding::new("cmd-alt-1", ShowGraph, Some("RepoView")),
-        KeyBinding::new("cmd-alt-2", ShowFiles, Some("RepoView")),
-        KeyBinding::new("cmd-alt-3", ShowPullRequests, Some("RepoView")),
-        KeyBinding::new("ctrl-`", ToggleTerminal, Some("RepoView")),
-        KeyBinding::new("cmd-shift-enter", ExpandDiff, Some("RepoView")),
-        KeyBinding::new("cmd-alt-enter", PopOutDiff, Some("RepoView")),
-    ]);
+    cx.bind_keys(key_bindings());
     cx.bind_keys(crate::terminal::key_bindings());
     cx.bind_keys(crate::editor::key_bindings());
     cx.bind_keys(crate::pr::key_bindings());
 }
 
+/// App-wide shortcuts.
+fn key_bindings() -> Vec<KeyBinding> {
+    vec![
+        KeyBinding::new(crate::ui::sk("secondary-,"), OpenSettings, None),
+        KeyBinding::new(crate::ui::sk("secondary-o"), OpenRepository, None),
+        KeyBinding::new(crate::ui::sk("secondary-shift-o"), OpenFolder, None),
+        KeyBinding::new(crate::ui::sk("secondary-="), ZoomIn, None),
+        KeyBinding::new(crate::ui::sk("secondary-+"), ZoomIn, None),
+        KeyBinding::new(crate::ui::sk("secondary--"), ZoomOut, None),
+        KeyBinding::new(crate::ui::sk("secondary-w"), CloseTab, None),
+        KeyBinding::new(crate::ui::sk("secondary-q"), Quit, None),
+        KeyBinding::new(crate::ui::sk("secondary-r"), Refresh, None),
+        KeyBinding::new(crate::ui::sk("secondary-k"), CommandPalette, None),
+        KeyBinding::new(crate::ui::sk("secondary-shift-p"), CommandPalette, None),
+        KeyBinding::new(crate::ui::sk("secondary-0"), ToggleSidebar, None),
+        KeyBinding::new(crate::ui::sk("secondary-alt-0"), ToggleDetails, None),
+        KeyBinding::new(crate::ui::sk("secondary-shift-]"), NextTab, None),
+        KeyBinding::new(crate::ui::sk("secondary-shift-["), PreviousTab, None),
+        KeyBinding::new(crate::ui::sk("secondary-1"), ActivateTab1, None),
+        KeyBinding::new(crate::ui::sk("secondary-2"), ActivateTab2, None),
+        KeyBinding::new(crate::ui::sk("secondary-3"), ActivateTab3, None),
+        KeyBinding::new(crate::ui::sk("secondary-4"), ActivateTab4, None),
+        KeyBinding::new(crate::ui::sk("secondary-5"), ActivateTab5, None),
+        KeyBinding::new(crate::ui::sk("secondary-6"), ActivateTab6, None),
+        KeyBinding::new(crate::ui::sk("secondary-7"), ActivateTab7, None),
+        KeyBinding::new(crate::ui::sk("secondary-8"), ActivateTab8, None),
+        KeyBinding::new(crate::ui::sk("secondary-9"), ActivateTab9, None),
+        KeyBinding::new(crate::ui::sk("secondary-shift-f"), Fetch, Some("RepoView")),
+        KeyBinding::new(crate::ui::sk("secondary-shift-l"), Pull, Some("RepoView")),
+        KeyBinding::new(crate::ui::sk("secondary-shift-u"), Push, Some("RepoView")),
+        KeyBinding::new(
+            crate::ui::sk("secondary-shift-n"),
+            NewBranch,
+            Some("RepoView"),
+        ),
+        KeyBinding::new(crate::ui::sk("secondary-z"), Undo, Some("RepoView")),
+        KeyBinding::new(crate::ui::sk("secondary-shift-z"), Redo, Some("RepoView")),
+        KeyBinding::new("up", SelectPrevious, Some("Sidebar")),
+        KeyBinding::new("down", SelectNext, Some("Sidebar")),
+        KeyBinding::new("enter", Confirm, Some("Sidebar")),
+        KeyBinding::new(crate::ui::sk("secondary-n"), NewInSection, Some("Sidebar")),
+        KeyBinding::new("up", SelectPrevious, Some("GraphPane")),
+        KeyBinding::new("down", SelectNext, Some("GraphPane")),
+        KeyBinding::new(
+            crate::ui::sk("secondary-alt-1"),
+            ShowGraph,
+            Some("RepoView"),
+        ),
+        KeyBinding::new(
+            crate::ui::sk("secondary-alt-2"),
+            ShowFiles,
+            Some("RepoView"),
+        ),
+        KeyBinding::new(
+            crate::ui::sk("secondary-alt-3"),
+            ShowPullRequests,
+            Some("RepoView"),
+        ),
+        KeyBinding::new("ctrl-`", ToggleTerminal, Some("RepoView")),
+        KeyBinding::new(
+            crate::ui::sk("secondary-shift-enter"),
+            ExpandDiff,
+            Some("RepoView"),
+        ),
+        KeyBinding::new(
+            crate::ui::sk("secondary-alt-enter"),
+            PopOutDiff,
+            Some("RepoView"),
+        ),
+    ]
+}
+
 /// The native menu bar. The first menu is the macOS application menu.
 pub fn menus() -> Vec<Menu> {
-    vec![
-        Menu::new("Fuji").items([
-            MenuItem::action("Check for Updates…", CheckForUpdates),
-            MenuItem::separator(),
-            MenuItem::action("Settings…", OpenSettings),
-            MenuItem::action("Install 'fuji' Command…", InstallCommand),
-            MenuItem::separator(),
-            MenuItem::action("Quit Fuji", Quit),
-        ]),
-        Menu::new("File").items([
+    if cfg!(target_os = "macos") {
+        let mut menus = vec![
+            Menu::new("Fuji").items([
+                MenuItem::action("Check for Updates…", CheckForUpdates),
+                MenuItem::separator(),
+                MenuItem::action("Settings…", OpenSettings),
+                MenuItem::action("Install 'fuji' Command…", InstallCommand),
+                MenuItem::separator(),
+                MenuItem::action("Quit Fuji", Quit),
+            ]),
+            Menu::new("File").items([
+                MenuItem::action("Open Repository…", OpenRepository),
+                MenuItem::action("Open Folder of Repositories…", OpenFolder),
+                MenuItem::action("Clone Repository…", CloneRepository),
+                MenuItem::action("Close Tab", CloseTab),
+                MenuItem::separator(),
+                MenuItem::action("Quit", Quit),
+            ]),
+        ];
+        menus.extend(shared_menus());
+        menus
+    } else {
+        // Linux and Windows: no app menu; Settings and Quit live in File,
+        // updates in Help.
+        let mut help = vec![MenuItem::action("Check for Updates…", CheckForUpdates)];
+        if !cfg!(windows) {
+            help.push(MenuItem::action("Install 'fuji' Command…", InstallCommand));
+        }
+        let mut menus = vec![Menu::new("File").items([
             MenuItem::action("Open Repository…", OpenRepository),
             MenuItem::action("Open Folder of Repositories…", OpenFolder),
             MenuItem::action("Clone Repository…", CloneRepository),
             MenuItem::action("Close Tab", CloseTab),
             MenuItem::separator(),
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
             MenuItem::action("Quit", Quit),
-        ]),
+        ])];
+        menus.extend(shared_menus());
+        menus.push(Menu::new("Help").items(help));
+        menus
+    }
+}
+
+/// Edit, View and Repository: the same on every platform.
+fn shared_menus() -> Vec<Menu> {
+    vec![
         Menu::new("Edit").items([
             MenuItem::action("Undo", Undo),
             MenuItem::action("Redo", Redo),
@@ -287,5 +346,26 @@ mod tests {
         names.sort();
         names.dedup();
         assert_eq!(names.len(), cmds.len());
+    }
+
+    /// `KeyBinding::new` panics on a keystroke it can't parse, which would
+    /// crash Fuji at start-up; building every binding here catches that.
+    #[test]
+    fn every_key_binding_parses() {
+        let all: Vec<KeyBinding> = key_bindings()
+            .into_iter()
+            .chain(crate::terminal::key_bindings())
+            .chain(crate::editor::key_bindings())
+            .chain(crate::pr::key_bindings())
+            .chain(crate::changes_pane::key_bindings())
+            .collect();
+        assert!(all.len() > 50);
+        let save = if cfg!(target_os = "macos") {
+            "cmd-s"
+        } else {
+            "ctrl-s"
+        };
+        assert_eq!(crate::ui::sk("secondary-s"), save);
+        assert_eq!(crate::ui::sk("up"), "up");
     }
 }

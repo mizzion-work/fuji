@@ -549,8 +549,10 @@ fn reset(rv: Rv, to: Oid, mode: ResetMode, window: &mut Window, cx: Cx) {
         window,
         cx,
         title,
-        "A hard reset discards every uncommitted change to tracked files. \
+        crate::ui::keys(
+            "A hard reset discards every uncommitted change to tracked files. \
          The branch move can be undone with ⌘Z; discarded changes cannot.",
+        ),
         "Reset Hard",
         move |window, cx| {
             let go = go.clone();
@@ -582,7 +584,9 @@ fn stash_drop(_rv: Rv, index: usize, message: String, window: &mut Window, cx: C
         window,
         cx,
         format!("Drop stash@{{{index}}}?"),
-        format!("“{message}” is deleted. You can undo this with ⌘Z."),
+        crate::ui::keys(&format!(
+            "“{message}” is deleted. You can undo this with ⌘Z."
+        )),
         "Drop",
         true,
         move |window, cx| {

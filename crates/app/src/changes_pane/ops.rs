@@ -291,7 +291,7 @@ pub fn open_command(kind: OpenKind, path: &Path, os: &str) -> (String, Vec<OsStr
 /// Opens or reveals a file; failures become a notification.
 pub fn open_path(kind: OpenKind, path: PathBuf, window: &mut Window, cx: &mut App) {
     let (program, args) = open_command(kind, &path, std::env::consts::OS);
-    let result = std::process::Command::new(&program)
+    let result = git_core::tools::command(&program)
         .args(&args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())

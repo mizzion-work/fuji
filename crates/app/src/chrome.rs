@@ -15,6 +15,10 @@ use gpui_kit::{
 /// Whether the tab bar is drawn in the title bar's place.
 pub const INLINE_TITLEBAR: bool = cfg!(target_os = "macos");
 
+/// Window class / Wayland app id on Linux. Matches `fuji.desktop` (and its
+/// `StartupWMClass`) so the desktop shows Fuji's icon and name.
+pub const APP_ID: &str = "fuji";
+
 /// Space kept at the start of the tab bar for the traffic lights.
 pub fn leading_inset() -> Pixels {
     if INLINE_TITLEBAR { px(76.) } else { px(0.) }

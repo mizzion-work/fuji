@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { downloadHref, hasDownload, site } from "../site.config";
+import { downloadHref, hasDownload, site, type PlatformId } from "../site.config";
 
 /* ── Theme ─────────────────────────────────────────────────────────────── */
 
@@ -101,7 +101,7 @@ export function Nav() {
           <Altimeter />
           <ThemeToggle />
           <a
-            href={downloadHref}
+            href="/download"
             className="hidden rounded-full bg-navy px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-navy-deep sm:inline-flex dark:bg-snow dark:text-navy-deep dark:hover:bg-white"
           >
             Download
@@ -112,34 +112,61 @@ export function Nav() {
   );
 }
 
-export function DownloadButton({ big = false }: { big?: boolean }) {
+/**
+ * The visitor's platform, guessed from the browser after the page loads.
+ * Prerendered HTML (and browsers that don't say) get macOS.
+ */
+export function usePlatform(): PlatformId {
+  const [p, setP] = useState<PlatformId>("macos");
+  useEffect(() => {
+    const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+    const hint = `${nav.userAgentData?.platform ?? ""} ${navigator.platform} ${navigator.userAgent}`.toLowerCase();
+    if (hint.includes("win")) setP("windows");
+    else if (hint.includes("android") || hint.includes("iphone") || hint.includes("ipad")) setP("macos");
+    else if (hint.includes("linux") || hint.includes("x11") || hint.includes("cros")) setP("linux");
+  }, []);
+  return p;
+}
+
+export function DownloadButton({ big = false, platform }: { big?: boolean; platform?: PlatformId }) {
+  const guessed = usePlatform();
+  const id = platform ?? guessed;
+  const p = site.platforms[id];
   return (
     <div className="flex flex-col items-start gap-2">
       <a
-        href={downloadHref}
+        href={downloadHref(id)}
         className={`group inline-flex items-center gap-3 rounded-full bg-navy font-medium text-white shadow-lg shadow-navy/25 transition hover:-translate-y-0.5 hover:bg-navy-deep dark:bg-snow dark:text-navy-deep dark:shadow-black/40 dark:hover:bg-white ${
           big ? "px-7 py-4 text-lg" : "px-6 py-3"
         }`}
       >
-        <AppleMark className={big ? "size-5" : "size-4"} />
-        Download for macOS
+        <DownloadMark className={big ? "size-5" : "size-4"} />
+        Download for {p.name}
         <span aria-hidden="true" className="transition group-hover:translate-x-0.5">
           →
         </span>
       </a>
       <span className="pl-1 font-mono text-xs text-muted">
-        {hasDownload
-          ? `v${site.version} · ${site.arch} · macOS ${site.minMacOS}+${site.downloadSize ? ` · ${site.downloadSize}` : ""}`
+        {hasDownload(id)
+          ? `v${site.version} · ${p.requirement}${p.downloadSize ? ` · ${p.downloadSize}` : ""}`
           : "First release soon · build from source today"}
+        {platform === undefined && (
+          <>
+            {" · "}
+            <a href="/download#platforms" className="underline decoration-line underline-offset-4 transition hover:text-ink">
+              Other platforms
+            </a>
+          </>
+        )}
       </span>
     </div>
   );
 }
 
-export function AppleMark({ className = "size-4" }: { className?: string }) {
+export function DownloadMark({ className = "size-4" }: { className?: string }) {
   return (
-    <svg viewBox="0 0 24 24" className={className} fill="currentColor" aria-hidden="true">
-      <path d="M16.4 12.6c0-2.6 2.1-3.8 2.2-3.9-1.2-1.8-3.1-2-3.7-2-1.6-.2-3.1.9-3.9.9-.8 0-2-.9-3.4-.9-1.7 0-3.3 1-4.2 2.6-1.8 3.1-.5 7.7 1.3 10.2.9 1.2 1.9 2.6 3.2 2.6 1.3-.1 1.8-.8 3.3-.8 1.6 0 2 .8 3.4.8 1.4 0 2.3-1.3 3.1-2.5 1-1.4 1.4-2.8 1.4-2.9 0 0-2.7-1-2.7-4.1ZM13.9 5c.7-.9 1.2-2 1-3.2-1 0-2.3.7-3 1.6-.7.8-1.2 2-1.1 3.1 1.2.1 2.3-.6 3.1-1.5Z" />
+    <svg viewBox="0 0 24 24" className={className} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 4v11M7 10.5 12 15.5l5-5M5 20h14" />
     </svg>
   );
 }
@@ -154,7 +181,7 @@ export function Footer() {
             fuji
           </a>
           <p className="mt-3 max-w-xs text-sm leading-relaxed text-muted">
-            A Git client for macOS, written in Rust on GPUI. Made for reviewing what your agents built.
+            A Git client for macOS, Linux and Windows, written in Rust on GPUI. Made for reviewing what your agents built.
           </p>
         </div>
         <FooterCol

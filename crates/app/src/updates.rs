@@ -125,8 +125,8 @@ pub fn init(cx: &mut App) {
     cx.set_global(Updater::default());
     cx.background_executor()
         .spawn(async {
-            if let Some(bundle) = updater::install::running_bundle() {
-                updater::install::cleanup_leftovers(&bundle);
+            if let Some(layout) = updater::install::running_layout() {
+                updater::install::cleanup_leftovers(layout.target());
             }
         })
         .detach();
@@ -187,8 +187,8 @@ fn look(channel: Channel) -> Result<Found, Error> {
     let token = github_token().ok_or(Error::NoToken)?;
     let client = Client::new(Source::default(), &token);
     let releases = client.releases()?;
-    let Some(update) = release::pick(&releases, channel, &current_version(), release::mac_arch())
-    else {
+    let suffix = updater::install::asset_suffix_here();
+    let Some(update) = release::pick(&releases, channel, &current_version(), &suffix) else {
         return Ok(Found::Nothing);
     };
     Ok(match updater::install::installable() {
@@ -200,9 +200,12 @@ fn look(channel: Channel) -> Result<Found, Error> {
 /// Why this copy can't install updates itself, for the user.
 fn manual_reason(e: &Error) -> String {
     match e {
-        Error::NotBundled => "This copy runs outside Fuji.app, so download the new version yourself.".into(),
+        Error::NotBundled if cfg!(target_os = "macos") => "This copy runs outside Fuji.app, so download the new version yourself.".into(),
+        Error::NotBundled => "This copy wasn't installed from a Fuji release, so download the new version yourself.".into(),
+        Error::Packaged => "Fuji was installed with a package. Download the new package and install it the same way.".into(),
         Error::Unsigned => "This copy isn't signed, so it can't check the update's signature. Download the new version yourself.".into(),
-        Error::NotWritable(dir) => format!("Fuji can't write to {dir}. Move Fuji.app to a folder you can write to, or download the new version yourself."),
+        Error::NotWritable(dir) if cfg!(target_os = "macos") => format!("Fuji can't write to {dir}. Move Fuji.app to a folder you can write to, or download the new version yourself."),
+        Error::NotWritable(dir) => format!("Fuji can't write to {dir}, so download the new version yourself."),
         other => other.to_string(),
     }
 }
@@ -494,8 +497,8 @@ fn install(update: Update, zip: PathBuf, origin: Option<AnyWindowHandle>, cx: &m
             .spawn({
                 let version = version.clone();
                 async move {
-                    let (bundle, team) = updater::install::installable()?;
-                    updater::install::install(&zip, &bundle, &version, &team)
+                    let to = updater::install::installable()?;
+                    updater::install::install(&zip, &to, &version)
                 }
             })
             .await;
@@ -526,10 +529,10 @@ fn install(update: Update, zip: PathBuf, origin: Option<AnyWindowHandle>, cx: &m
 /// Starts the helper that reopens Fuji, then quits (asking about unsaved
 /// files first; a cancelled quit keeps the new version for next launch).
 fn relaunch(staging: PathBuf, origin: Option<AnyWindowHandle>, cx: &mut App) {
-    let Some(bundle) = updater::install::running_bundle() else {
+    let Some(layout) = updater::install::running_layout() else {
         return;
     };
-    match updater::install::relaunch_after_exit(std::process::id(), &bundle, &staging) {
+    match updater::install::relaunch_after_exit(std::process::id(), &layout, &staging) {
         Ok(()) => crate::workspace::request_quit(cx),
         Err(e) => notify(
             origin,

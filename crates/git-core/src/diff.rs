@@ -1533,12 +1533,9 @@ mod tests {
         t.git(&["mv", "old.txt", "new.txt"]);
         t.write("new.txt", &body.replace("line 5", "LINE 5"));
         std::fs::write(t.path().join("pic.png"), b"\x89PNG\r\n\x1a\n\0\0\0binary").unwrap();
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let p = t.path().join("run.sh");
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
         t.git(&["add", "-A"]);
+        // Same on every OS (Windows has no executable bit).
+        t.git(&["update-index", "--chmod=+x", "run.sh"]);
         let d = diff_staged(&t.repo, &[], &opts()).unwrap();
         let f = d.iter().find(|f| f.new_path == "new.txt").unwrap();
         assert!(
