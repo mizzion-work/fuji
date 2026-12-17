@@ -289,3 +289,33 @@ pub fn graph_ref_chip(
         )
         .child(div().min_w_0().truncate().child(name.into()))
 }
+
+/// A measured size, shared between a view and the [`measure`] canvas.
+pub type Measured = std::rc::Rc<std::cell::Cell<(f32, f32)>>;
+
+/// An invisible layer over its (relative) parent that records the parent's
+/// size into `cell` and re-renders `view` when it changes, so a view can lay
+/// itself out for the room it has (one frame late, like a resize).
+pub fn measure<V: 'static>(
+    cell: &Measured,
+    view: gpui_kit::WeakEntity<V>,
+) -> impl IntoElement {
+    let cell = cell.clone();
+    gpui_kit::canvas(
+        move |bounds, _, cx| {
+            let size = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            let (w, h) = cell.get();
+            if (w - size.0).abs() > 0.5 || (h - size.1).abs() > 0.5 {
+                cell.set(size);
+                // Drawing ignores notifications: re-render once this frame
+                // is done.
+                cx.defer(move |cx| {
+                    view.update(cx, |_, cx| cx.notify()).ok();
+                });
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}

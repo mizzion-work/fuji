@@ -1256,6 +1256,9 @@ impl Workspace {
     }
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+        if self.toggle_drawer(crate::responsive::Side::Left, cx) {
+            return;
+        }
         self.state.sidebar_collapsed = !self.state.sidebar_collapsed;
         let visible = !self.state.sidebar_collapsed;
         for tab in &self.tabs {
@@ -1266,6 +1269,9 @@ impl Workspace {
     }
 
     fn toggle_details(&mut self, _: &ToggleDetails, _: &mut Window, cx: &mut Context<Self>) {
+        if self.toggle_drawer(crate::responsive::Side::Right, cx) {
+            return;
+        }
         self.state.details_collapsed = !self.state.details_collapsed;
         let visible = !self.state.details_collapsed;
         for tab in &self.tabs {
@@ -1273,6 +1279,19 @@ impl Workspace {
                 .update(cx, |rv, cx| rv.set_detail_visible(visible, cx));
         }
         self.schedule_save(cx);
+    }
+
+    /// In a window too narrow to dock `side`'s panel, its toggle slides it
+    /// in as a drawer and keeps the saved layout. Returns whether it did.
+    fn toggle_drawer(&mut self, side: crate::responsive::Side, cx: &mut Context<Self>) -> bool {
+        let Some(view) = self.active_view().cloned() else {
+            return false;
+        };
+        if !view.read(cx).panel_compact(side) {
+            return false;
+        }
+        view.update(cx, |rv, cx| rv.toggle_drawer(side, cx));
+        true
     }
 
     fn toggle_appearance(

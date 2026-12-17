@@ -78,6 +78,10 @@ fn run(
             let bounds = WindowBounds::centered(None, size(px(1240.), px(820.)), cx);
             let options = WindowOptions {
                 window_bounds: Some(bounds),
+                window_min_size: Some(size(
+                    px(crate::responsive::WINDOW_MIN_W),
+                    px(crate::responsive::WINDOW_MIN_H),
+                )),
                 titlebar: Some(TitlebarOptions {
                     title: Some(title.clone().into()),
                     appears_transparent: false,

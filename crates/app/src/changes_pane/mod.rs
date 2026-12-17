@@ -201,6 +201,9 @@ pub struct ChangesPane {
     list_focus: FocusHandle,
     scrolls: [UniformListScrollHandle; 3],
     split: Entity<ResizableState>,
+    /// The whole pane and the lists/diff split, as last laid out.
+    pane_size: crate::ui::Measured,
+    split_size: crate::ui::Measured,
     summary: Entity<InputState>,
     description: Entity<TextareaState>,
     draft: DraftState,
@@ -300,6 +303,8 @@ impl ChangesPane {
             list_focus: cx.focus_handle(),
             scrolls: Default::default(),
             split: cx.new(|_| ResizableState::default()),
+            pane_size: Default::default(),
+            split_size: Default::default(),
             summary,
             description,
             draft: DraftState::default(),
@@ -1576,33 +1581,68 @@ fn status_badge(letter: &'static str, color: Hsla) -> impl IntoElement {
         .child(letter)
 }
 
+/// Height under which the changes pane scrolls as a whole.
+const PANE_FULL_H: f32 = 640.;
+/// Shortest the file lists and the diff get.
+const LISTS_MIN_H: f32 = 90.;
+const DIFF_MIN_H: f32 = 120.;
+
 impl Render for ChangesPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lists = self.render_lists(cx);
         let diff = self.render_diff(cx);
         let commit_box = self.render_commit_box(cx);
-        v_flex()
-            .size_full()
-            .bg(theme::surface_side(cx))
+        let this = cx.entity().downgrade();
+        // A pane shorter than this (a small window, a drawer) scrolls as a
+        // whole, so the lists, the diff and the commit box keep usable
+        // heights instead of piling on top of each other.
+        let (_, pane_h) = self.pane_size.get();
+        let short = pane_h > 0. && pane_h < PANE_FULL_H;
+        // The file lists never push the diff below its minimum.
+        let (_, split_h) = self.split_size.get();
+        let lists_max = if split_h <= 0. {
+            2000.
+        } else if short {
+            // Squeezed: the diff gets most of what there is.
+            (split_h * 0.4).min(split_h - DIFF_MIN_H).max(LISTS_MIN_H)
+        } else {
+            (split_h - DIFF_MIN_H).max(LISTS_MIN_H)
+        };
+        let content = v_flex()
+            .w_full()
+            .map(|d| if short { d.h(px(PANE_FULL_H)) } else { d.h_full() })
             .child(self.render_toolbar(cx))
             .child(
-                div().flex_1().min_h_0().child(
-                    v_resizable("changes-split")
-                        .with_state(&self.split)
-                        .child(
-                            resizable_panel()
-                                .size(px(240.))
-                                .size_range(px(90.)..px(2000.))
-                                .child(lists),
-                        )
-                        .child(
-                            resizable_panel()
-                                .size_range(px(80.)..gpui_kit::Pixels::MAX)
-                                .child(diff),
-                        ),
-                ),
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(
+                        v_resizable("changes-split")
+                            .with_state(&self.split)
+                            .child(
+                                resizable_panel()
+                                    .size(px(240.))
+                                    .size_range(px(LISTS_MIN_H)..px(lists_max))
+                                    .child(lists),
+                            )
+                            .child(
+                                resizable_panel()
+                                    .size_range(px(DIFF_MIN_H)..gpui_kit::Pixels::MAX)
+                                    .child(diff),
+                            ),
+                    )
+                    .child(crate::ui::measure(&self.split_size, this.clone())),
             )
-            .child(commit_box)
+            .child(commit_box);
+        div()
+            .id("changes-pane")
+            .size_full()
+            .relative()
+            .bg(theme::surface_side(cx))
+            .when(short, |d| d.overflow_y_scroll())
+            .child(crate::ui::measure(&self.pane_size, this))
+            .child(content)
     }
 }
 

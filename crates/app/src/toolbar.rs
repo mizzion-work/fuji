@@ -601,7 +601,7 @@ pub fn render(
         .child(panel_toggle(
             "tb-sidebar",
             IconName::PanelLeft,
-            view.sidebar_visible(),
+            view.panel_shown(crate::responsive::Side::Left),
             ("Hide Sidebar", "Show Sidebar"),
             &ToggleSidebar,
             &focus,
@@ -619,7 +619,7 @@ pub fn render(
         .child(panel_toggle(
             "tb-details",
             IconName::PanelRight,
-            view.detail_visible(),
+            view.panel_shown(crate::responsive::Side::Right),
             ("Hide Details", "Show Details"),
             &ToggleDetails,
             &focus,
@@ -734,9 +734,15 @@ pub fn render(
         )
         .child(
             h_flex()
-                .flex_1()
-                .flex_basis(px(0.))
-                .min_w_0()
+                // Once the switch has left the middle, the panel toggles and
+                // Settings keep their room: the left group is the one clipped.
+                .map(|d| {
+                    if fit.centered() {
+                        d.flex_1().flex_basis(px(0.)).min_w_0()
+                    } else {
+                        d.flex_grow(1.).flex_shrink_0()
+                    }
+                })
                 .justify_end()
                 .items_center()
                 .overflow_hidden()

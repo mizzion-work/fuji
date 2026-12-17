@@ -41,6 +41,7 @@ mod pickers;
 mod pr;
 mod rebase_view;
 mod repo_view;
+mod responsive;
 mod settings;
 mod sidebar;
 mod signatures;
@@ -299,6 +300,10 @@ pub fn open_workspace_window(
     };
     let options = WindowOptions {
         window_bounds: Some(bounds),
+        window_min_size: Some(size(
+            px(responsive::WINDOW_MIN_W),
+            px(responsive::WINDOW_MIN_H),
+        )),
         titlebar: Some(chrome::titlebar_options()),
         ..Default::default()
     };

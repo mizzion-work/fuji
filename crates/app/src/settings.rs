@@ -232,6 +232,8 @@ enum IdentityState {
 pub struct SettingsView {
     workspace: WeakEntity<Workspace>,
     section: Section,
+    /// The view as last laid out: narrow dialogs get an icon-only nav.
+    size: crate::ui::Measured,
     fetch_input: Entity<InputState>,
     clone_input: Entity<InputState>,
     editor_input: Entity<InputState>,
@@ -375,6 +377,7 @@ impl SettingsView {
         let this = Self {
             workspace,
             section: Section::General,
+            size: Default::default(),
             fetch_input,
             clone_input,
             editor_input,
@@ -1427,16 +1430,22 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
         let (fg, muted) = (theme.foreground, theme.muted_foreground);
         let hairline = theme::hairline(cx);
         let raised = theme::surface_raised(cx);
         let accent = theme::accent(cx);
         let current = self.section;
+        // Small windows: icons-only sections, and a body short enough that
+        // the dialog's title and Done stay on screen.
+        let (w, _) = self.size.get();
+        let icons_only = w > 0. && w < NAV_ICONS_BELOW;
+        let height = (f32::from(window.viewport_size().height) - DIALOG_CHROME_H)
+            .clamp(BODY_MIN_H, BODY_H);
 
         let nav = v_flex()
-            .w(px(176.))
+            .w(px(if icons_only { 44. } else { 176. }))
             .h_full()
             .flex_none()
             .pr_3()
@@ -1467,7 +1476,13 @@ impl Render for SettingsView {
                     } else {
                         muted
                     }))
-                    .child(s.label())
+                    .when(!icons_only, |d| d.child(s.label()))
+                    .when(icons_only, |d| {
+                        d.tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(s.label())
+                                .build(window, cx)
+                        })
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.section = s;
                         cx.notify();
@@ -1490,7 +1505,7 @@ impl Render for SettingsView {
             .flex_1()
             .min_w_0()
             .h_full()
-            .pl_5()
+            .map(|d| if icons_only { d.pl_3() } else { d.pl_5() })
             .pr_2()
             .overflow_y_scroll()
             .child(
@@ -1501,9 +1516,24 @@ impl Render for SettingsView {
             )
             .child(v_flex().pb_4().children(rows));
 
-        h_flex().h(px(540.)).items_start().child(nav).child(body)
+        h_flex()
+            .h(px(height))
+            .w_full()
+            .relative()
+            .items_start()
+            .child(crate::ui::measure(&self.size, cx.entity().downgrade()))
+            .child(nav)
+            .child(body)
     }
 }
+
+/// The settings body's usual height, and its least.
+const BODY_H: f32 = 540.;
+const BODY_MIN_H: f32 = 220.;
+/// The dialog's title, footer and margins around the body.
+const DIALOG_CHROME_H: f32 = 190.;
+/// Dialog content width under which the sections show as icons.
+const NAV_ICONS_BELOW: f32 = 680.;
 
 // ------------------------------------------------------------ themes
 
@@ -1612,9 +1642,12 @@ fn row(
     cx: &App,
 ) -> AnyElement {
     let muted = cx.theme().muted_foreground;
+    // Wraps: in a narrow dialog the control goes under its name.
     h_flex()
         .py_2p5()
-        .gap_4()
+        .gap_x_4()
+        .gap_y_2()
+        .flex_wrap()
         .items_start()
         .border_b_1()
         .border_color(theme::hairline(cx))
@@ -1631,7 +1664,7 @@ fn row(
                 )
                 .child(div().text_xs().text_color(muted).child(hint.into())),
         )
-        .child(div().flex_1().min_w_0().child(control))
+        .child(div().flex_1().min_w(px(200.)).child(control))
         .into_any_element()
 }
 

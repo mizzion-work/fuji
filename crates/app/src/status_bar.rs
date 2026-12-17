@@ -112,13 +112,19 @@ pub fn render(
         .and_then(|b| b.ahead_behind);
     let conflicts = model.status.conflicted().len();
     let changes = model.status.entries.len();
+    // Narrow windows: drop the versions, then shorten labels, so the
+    // repository's own state keeps its room.
+    let w = view.body_width();
+    let compact = w > 0. && w < COMPACT_BELOW;
+    let tight = w > 0. && w < TIGHT_BELOW;
 
     let mut bar = h_flex()
         .h(STATUS_BAR_H)
         .px(theme::PAD_X)
-        .gap_4()
+        .map(|d| if tight { d.gap_3() } else { d.gap_4() })
         .flex_none()
         .items_center()
+        .overflow_hidden()
         .border_t_1()
         .border_color(theme::hairline(cx))
         .bg(cx.theme().status_bar)
@@ -135,14 +141,22 @@ pub fn render(
                         d.child(
                             div()
                                 .text_color(theme::ahead(cx))
-                                .child(format!("↑{} ahead", ab.ahead)),
+                                .child(if tight {
+                                    format!("↑{}", ab.ahead)
+                                } else {
+                                    format!("↑{} ahead", ab.ahead)
+                                }),
                         )
                     })
                     .when(ab.behind > 0, |d| {
                         d.child(
                             div()
                                 .text_color(theme::behind(cx))
-                                .child(format!("↓{} behind", ab.behind)),
+                                .child(if tight {
+                                    format!("↓{}", ab.behind)
+                                } else {
+                                    format!("↓{} behind", ab.behind)
+                                }),
                         )
                     }),
             )
@@ -150,7 +164,7 @@ pub fn render(
         .when(changes > 0, |el| {
             el.child(item(
                 IconName::FileDiff,
-                format!("{changes} changed"),
+                if tight { changes.to_string() } else { format!("{changes} changed") },
                 muted,
                 muted,
             ))
@@ -160,7 +174,8 @@ pub fn render(
         let name = op_state_name(Some(state));
         bar = bar.child(
             h_flex()
-                .flex_none()
+                .flex_shrink(1.)
+                .min_w_0()
                 .gap_1()
                 .items_center()
                 .child(item(
@@ -169,9 +184,11 @@ pub fn render(
                     theme::conflict(cx),
                     theme::conflict(cx),
                 ))
-                .when(conflicts > 0, |el| {
+                .when(conflicts > 0 && !compact, |el| {
                     el.child(
                         div()
+                            .flex_none()
+                            .whitespace_nowrap()
                             .text_color(theme::conflict(cx))
                             .child(format!("· {conflicts} conflicted")),
                     )
@@ -181,7 +198,7 @@ pub fn render(
                         Button::new("op-resolve")
                             .xsmall()
                             .primary()
-                            .label("Resolve Conflicts")
+                            .label(if compact { "Resolve" } else { "Resolve Conflicts" })
                             .on_click(cx.listener(|_, _, w, cx| {
                                 crate::conflict_view::open(cx.entity(), None, w, cx)
                             })),
@@ -211,7 +228,7 @@ pub fn render(
                     Button::new("op-abort")
                         .xsmall()
                         .danger()
-                        .label(format!("Abort {name}"))
+                        .label(if compact { "Abort".to_string() } else { format!("Abort {name}") })
                         .on_click(cx.listener(|this, _, w, cx| this.abort_operation(w, cx))),
                 ),
         );
@@ -297,7 +314,9 @@ pub fn render(
     } else {
         match view.background_fetch.badge(std::time::Instant::now()) {
             Some(FetchBadge::Fetched(text)) => {
-                bar = bar.child(item(IconName::CloudDownload, text, muted, muted));
+                if !tight {
+                    bar = bar.child(item(IconName::CloudDownload, text, muted, muted));
+                }
             }
             Some(FetchBadge::Failed { text, error }) => {
                 let tip: SharedString = format!("Background fetch failed:\n{error}").into();
@@ -315,7 +334,7 @@ pub fn render(
             }
             None => {
                 // Nothing fetched in this session: when the last fetch ran.
-                if let Some(text) = fetch_head_age(&model.repo) {
+                if let Some(text) = fetch_head_age(&model.repo).filter(|_| !tight) {
                     bar = bar.child(item(IconName::CloudDownload, text, muted, muted));
                 }
             }
@@ -330,7 +349,7 @@ pub fn render(
                 .child(crate::ui::kbd("⌘Z", cx))
                 .child(
                     div()
-                        .max_w(px(260.))
+                        .max_w(px(if compact { 140. } else { 260. }))
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
@@ -338,8 +357,14 @@ pub fn render(
                 ),
         );
     }
-    bar.child(zoom_item(cx)).child(versions_item(muted))
+    let zoomed = crate::zoom::current(cx) != 100;
+    bar.when(zoomed || !tight, |b| b.child(zoom_item(cx)))
+        .when(!compact, |b| b.child(versions_item(muted)))
 }
+
+/// Body width under which the versions go and labels shorten.
+const COMPACT_BELOW: f32 = 1000.;
+const TIGHT_BELOW: f32 = 760.;
 
 /// The repository's folder, `~`-shortened, with the full path on hover.
 fn repo_path_item(workdir: &std::path::Path, muted: Hsla, fg: Hsla) -> impl IntoElement {

@@ -248,6 +248,10 @@ pub struct DiffView {
     /// Syntax mode is on but `difft` was not found (line diff shown).
     syntax_missing: bool,
     staging: Option<StagingMode>,
+    /// The view as last laid out, and whether that is too narrow for two
+    /// columns: Split then shows as Unified (the preference is kept).
+    size: crate::ui::Measured,
+    narrow: bool,
     content: Option<Content>,
     state: LoadState,
     generation: u64,
@@ -311,6 +315,8 @@ impl DiffView {
             show_large: false,
             syntax_missing: false,
             staging: None,
+            size: Default::default(),
+            narrow: false,
             content: None,
             state: LoadState::Idle,
             generation: 0,
@@ -405,7 +411,7 @@ impl DiffView {
         let Some(row) = lines::find_row(&c.files, &c.rows, target) else {
             return false;
         };
-        let side = match (self.prefs.layout, target.side) {
+        let side = match (self.layout(), target.side) {
             (Layout::Unified, _) => Side::Both,
             (Layout::Split, LineSide::Old) => Side::Old,
             (Layout::Split, LineSide::New) => Side::New,
@@ -519,7 +525,7 @@ impl DiffView {
             return; // unchanged: keep scroll and selection
         }
         let top = self.top_row();
-        let content = Content::new(files, binary, self.prefs.layout);
+        let content = Content::new(files, binary, self.layout());
         let count = content.rows.len();
         self.content = Some(content);
         self.selection = None;
@@ -553,35 +559,51 @@ impl DiffView {
         {
             self.reload(false, cx);
         }
-        if before.layout != self.prefs.layout || before.wrap != self.prefs.wrap {
-            let top = self.top_row();
-            let layout = self.prefs.layout;
-            if let Some(c) = &mut self.content {
-                if before.layout != layout {
-                    // Keep roughly the same place: map the top row through its hunk.
-                    let anchor = c
-                        .rows
-                        .get(top)
-                        .and_then(|r| r.hunk().map(|h| (r.file(), h)));
-                    c.rebuild(layout);
-                    let new_top = anchor
-                        .and_then(|(f, h)| {
-                            c.rows
-                                .iter()
-                                .position(|r| matches!(*r, Row::Hunk { file, hunk } if file == f && hunk == h))
-                        })
-                        .unwrap_or(0);
-                    self.selection = None;
-                    self.hunk_cursor = None;
-                    self.list_state.reset(c.rows.len());
-                    self.scroll_to_row(new_top);
-                } else {
-                    self.list_state.reset(c.rows.len());
-                    self.scroll_to_row(top);
-                }
-            }
+        let was = self.effective(before.layout);
+        if was != self.layout() || before.wrap != self.prefs.wrap {
+            self.relayout(was);
         }
         cx.notify();
+    }
+
+    /// The layout drawn: the preference, except Unified when narrow.
+    fn layout(&self) -> Layout {
+        self.effective(self.prefs.layout)
+    }
+
+    fn effective(&self, pref: Layout) -> Layout {
+        if self.narrow { Layout::Unified } else { pref }
+    }
+
+    /// Rebuilds the rows after the drawn layout or wrapping changed,
+    /// keeping roughly the same place.
+    fn relayout(&mut self, before: Layout) {
+        let top = self.top_row();
+        let layout = self.layout();
+        if let Some(c) = &mut self.content {
+            if before != layout {
+                // Keep roughly the same place: map the top row through its hunk.
+                let anchor = c
+                    .rows
+                    .get(top)
+                    .and_then(|r| r.hunk().map(|h| (r.file(), h)));
+                c.rebuild(layout);
+                let new_top = anchor
+                    .and_then(|(f, h)| {
+                        c.rows
+                            .iter()
+                            .position(|r| matches!(*r, Row::Hunk { file, hunk } if file == f && hunk == h))
+                    })
+                    .unwrap_or(0);
+                self.selection = None;
+                self.hunk_cursor = None;
+                self.list_state.reset(c.rows.len());
+                self.scroll_to_row(new_top);
+            } else {
+                self.list_state.reset(c.rows.len());
+                self.scroll_to_row(top);
+            }
+        }
     }
 
     fn show_anyway(&mut self, cx: &mut Context<Self>) {
@@ -698,7 +720,7 @@ impl DiffView {
         if let Some(c) = &self.content
             && !c.rows.is_empty()
         {
-            let side = match self.prefs.layout {
+            let side = match self.layout() {
                 Layout::Unified => Side::Both,
                 Layout::Split => Side::New,
             };
@@ -885,7 +907,7 @@ impl DiffView {
     /// Horizontal offset and width of the visible part of a unified,
     /// unwrapped diff (rows there can be wider than the viewport).
     fn sticky_frame(&self) -> Option<(Pixels, Pixels)> {
-        if self.prefs.wrap || self.prefs.layout != Layout::Unified {
+        if self.prefs.wrap || self.layout() != Layout::Unified {
             return None;
         }
         let state = self.scroll.0.borrow();
@@ -1173,7 +1195,7 @@ impl DiffView {
                         .whitespace_nowrap()
                         .when(show, |d| d.child("\\ No newline at end of file"))
                 };
-                match self.prefs.layout {
+                match self.layout() {
                     Layout::Unified => base
                         .child(
                             div()
@@ -1349,7 +1371,11 @@ impl DiffView {
             .child(
                 Button::new("split")
                     .icon(IconName::Columns2)
-                    .tooltip("Split")
+                    .tooltip(if self.narrow {
+                        "Split (shown as Unified until the view is wider)"
+                    } else {
+                        "Split"
+                    })
                     .selected(prefs.layout == Layout::Split),
             )
             .on_click(cx.listener(|this, ixs: &Vec<usize>, _, cx| {
@@ -1406,9 +1432,12 @@ impl DiffView {
                     this.update_prefs(cx, |p| p.context = cl)
                 }
             }));
+        // Narrow: the toggles drop their words (tooltips keep them).
+        let words = |l: &'static str| (!self.narrow).then_some(l);
         let toolbar = h_flex()
             .h(px(32.))
             .flex_none()
+            .overflow_hidden()
             .px(theme::PAD_X)
             .gap_1()
             .child(layout)
@@ -1420,7 +1449,7 @@ impl DiffView {
                 toggle_button(
                     "ignore-ws",
                     IconName::Space,
-                    "Ignore whitespace",
+                    words("Ignore whitespace"),
                     prefs.ignore_whitespace,
                 )
                 .tooltip("Ignore whitespace changes (turns off line staging)")
@@ -1429,21 +1458,23 @@ impl DiffView {
                 })),
             )
             .child(
-                toggle_button("wrap", IconName::TextWrap, "Wrap", prefs.wrap)
+                toggle_button("wrap", IconName::TextWrap, words("Wrap"), prefs.wrap)
                     .tooltip("Wrap long lines")
                     .on_click(
                         cx.listener(|this, _, _, cx| this.update_prefs(cx, |p| p.wrap = !p.wrap)),
                     ),
             )
             .child(div().flex_1())
-            .child(
-                div()
-                    .flex_none()
-                    .text_xs()
-                    .text_color(muted)
-                    .mr_1()
-                    .child("Context"),
-            )
+            .when(!self.narrow, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(muted)
+                        .mr_1()
+                        .child("Context"),
+                )
+            })
             .child(context);
 
         v_flex()
@@ -1837,7 +1868,7 @@ impl DiffView {
             .size_full()
             .into_any_element()
         } else {
-            let horizontal = match self.prefs.layout {
+            let horizontal = match self.layout() {
                 Layout::Unified => ListHorizontalSizingBehavior::Unconstrained,
                 Layout::Split => ListHorizontalSizingBehavior::FitList,
             };
@@ -1856,7 +1887,7 @@ impl DiffView {
         };
         let scrollbar = if self.prefs.wrap {
             Scrollbar::vertical(&self.list_state).into_any_element()
-        } else if self.prefs.layout == Layout::Unified {
+        } else if self.layout() == Layout::Unified {
             Scrollbar::new(&self.scroll).into_any_element()
         } else {
             Scrollbar::vertical(&self.scroll).into_any_element()
@@ -1885,6 +1916,15 @@ impl DiffView {
 
 impl Render for DiffView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (w, _) = self.size.get();
+        let narrow = w > 0. && w < SPLIT_MIN_W;
+        if narrow != self.narrow {
+            let was = self.layout();
+            self.narrow = narrow;
+            if was != self.layout() {
+                self.relayout(was);
+            }
+        }
         let header = self.source.is_some().then(|| self.render_header(cx));
         let body = self.render_body(cx);
         let col = Colors::new(cx);
@@ -1895,6 +1935,7 @@ impl Render for DiffView {
             .track_focus(&self.focus_handle)
             .size_full()
             .min_h_0()
+            .relative()
             .bg(cx.theme().background)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.on_key(ev, cx)))
             .on_action(cx.listener(|this, _: &input::Copy, _, cx| this.copy(cx)))
@@ -1903,11 +1944,16 @@ impl Render for DiffView {
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| window.focus(&this.focus_handle, cx)),
             )
+            .child(crate::ui::measure(&self.size, cx.entity().downgrade()))
             .children(header)
             .child(body)
             .children(footer)
     }
 }
+
+/// Narrower than this, Split diffs show as Unified (two columns of code
+/// under ~280px each are unreadable).
+const SPLIT_MIN_W: f32 = 560.;
 
 fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
@@ -1924,12 +1970,17 @@ fn separator(cx: &App) -> impl IntoElement {
 
 /// A two-state toolbar button. Off: a plain ghost button. On: filled and
 /// outlined (a shape change, not only a colour one).
-fn toggle_button(id: &'static str, icon: IconName, label: &'static str, on: bool) -> Button {
-    let b = Button::new(id)
-        .xsmall()
-        .icon(icon)
-        .label(label)
-        .selected(on);
+fn toggle_button(
+    id: &'static str,
+    icon: IconName,
+    label: Option<&'static str>,
+    on: bool,
+) -> Button {
+    let b = Button::new(id).xsmall().icon(icon).selected(on);
+    let b = match label {
+        Some(l) => b.label(l),
+        None => b,
+    };
     if on { b.outline() } else { b.ghost() }
 }
 

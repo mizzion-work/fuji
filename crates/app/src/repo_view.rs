@@ -24,8 +24,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnimationExt as _, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
-    Task, Window, div, px,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Render,
+    SharedString, Styled as _, Task, Window, div, px,
 };
 
 use crate::actions::*;
@@ -35,6 +35,7 @@ use crate::dialogs::{self, Field};
 use crate::graph_pane::GraphPane;
 use crate::model::{self, DetailKind, RepoModel};
 use crate::motion::Tween;
+use crate::responsive::{self, PaneFit, Side};
 use crate::sidebar::Sidebar;
 use crate::watcher::{self, RepoWatcher, WatchRoots};
 use crate::{editor::FilesPane, pr::PullRequestsPane, terminal::TerminalPanel};
@@ -193,6 +194,12 @@ pub struct RepoView {
     terminal_layout: Entity<ResizableState>,
     /// How far each panel has slid in (0 hidden, 1 shown); see `motion`.
     slide: PaneSlide,
+    /// The body (between toolbar and status bar) as last measured.
+    body_size: crate::ui::Measured,
+    /// Where the side panels went last frame (see `responsive`).
+    fit: PaneFit,
+    /// A side panel that doesn't fit docked, slid in over the centre.
+    drawer: Option<Side>,
     running: Vec<RunningOp>,
     next_op_id: u64,
     /// When Fuji's own last git operation finished (its ref moves aren't
@@ -327,6 +334,9 @@ impl RepoView {
             terminal_visible: false,
             terminal_layout: cx.new(|_| ResizableState::default()),
             slide: PaneSlide::new(layout),
+            body_size: Default::default(),
+            fit: PaneFit::unmeasured(layout.sidebar_visible, layout.detail_visible),
+            drawer: None,
             running: Vec::new(),
             next_op_id: 1,
             last_op_end: None,
@@ -453,25 +463,57 @@ impl RepoView {
         }
     }
 
-    pub fn sidebar_visible(&self) -> bool {
-        self.sidebar_visible
-    }
-
     pub fn set_sidebar_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.drawer == Some(Side::Left) {
+            self.drawer = None;
+        }
         self.sidebar_visible = visible;
         self.slide.sidebar.slide(visible, Instant::now(), cx.reduce_motion());
         cx.notify();
     }
 
-    /// Whether the right-hand details panel is shown.
-    pub fn detail_visible(&self) -> bool {
-        self.detail_visible
-    }
-
     pub fn set_detail_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.drawer == Some(Side::Right) {
+            self.drawer = None;
+        }
         self.detail_visible = visible;
         self.slide.detail.slide(visible, Instant::now(), cx.reduce_motion());
         cx.notify();
+    }
+
+    /// The body's width as last laid out (0 before the first layout).
+    pub fn body_width(&self) -> f32 {
+        self.body_size.get().0
+    }
+
+    /// Whether `side`'s panel is too wide for the window to dock: its
+    /// toggle opens a drawer instead (see `responsive`).
+    pub fn panel_compact(&self, side: Side) -> bool {
+        self.fit.compact(side)
+    }
+
+    /// Whether `side`'s panel is on screen, docked or as a drawer (toolbar
+    /// toggle state).
+    pub fn panel_shown(&self, side: Side) -> bool {
+        if self.drawer == Some(side) {
+            return true;
+        }
+        match side {
+            Side::Left => self.sidebar_visible && self.fit.dock_sidebar,
+            Side::Right => self.detail_visible && self.fit.dock_detail,
+        }
+    }
+
+    /// Opens `side`'s drawer, or closes it when it's the one open.
+    pub fn toggle_drawer(&mut self, side: Side, cx: &mut Context<Self>) {
+        self.drawer = if self.drawer == Some(side) { None } else { Some(side) };
+        cx.notify();
+    }
+
+    pub fn close_drawer(&mut self, cx: &mut Context<Self>) {
+        if self.drawer.take().is_some() {
+            cx.notify();
+        }
     }
 
     // ----------------------------------------------------------- selection
@@ -1022,6 +1064,73 @@ impl RepoView {
     }
 }
 
+impl RepoView {
+    /// A side panel that doesn't fit docked, over the centre pane. A click
+    /// beside it, Escape or its toolbar toggle closes it.
+    fn render_drawer(
+        &self,
+        side: Side,
+        detail: Option<gpui_kit::AnyElement>,
+        body_w: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (content, width) = match side {
+            Side::Left => (
+                self.sidebar.clone().into_any_element(),
+                responsive::drawer_width(self.slide.sidebar_width, responsive::SIDEBAR_MIN, body_w),
+            ),
+            Side::Right => (
+                detail.unwrap_or_else(|| self.render_detail(cx)),
+                responsive::drawer_width(self.slide.detail_width, responsive::DETAIL_MIN, body_w),
+            ),
+        };
+        let shift = match side {
+            Side::Left => -width,
+            Side::Right => width,
+        };
+        div()
+            .absolute()
+            .inset_0()
+            .child(
+                div()
+                    .id("drawer-scrim")
+                    .absolute()
+                    .inset_0()
+                    .bg(gpui_kit::black().opacity(0.12))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| this.close_drawer(cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .id(match side {
+                        Side::Left => "drawer-left",
+                        Side::Right => "drawer-right",
+                    })
+                    .occlude()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .w(px(width))
+                    .map(|el| match side {
+                        Side::Left => el.left_0().border_r_1(),
+                        Side::Right => el.right_0().border_l_1(),
+                    })
+                    .border_color(crate::theme::hairline(cx))
+                    .bg(crate::theme::surface_side(cx))
+                    .shadow_lg()
+                    .overflow_hidden()
+                    .child(content)
+                    .with_animation(
+                        ("drawer-in", side as usize),
+                        crate::motion::animation(crate::motion::PANEL, crate::motion::GROW_CURVE),
+                        move |el, t| el.ml(px(shift * (1. - t))),
+                    ),
+            )
+    }
+}
+
 fn placeholder(text: impl Into<SharedString>, cx: &App) -> gpui_kit::AnyElement {
     crate::ui::empty_state(
         crate::icons::IconName::GitCommitHorizontal,
@@ -1122,14 +1231,47 @@ impl Render for RepoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.entity().downgrade();
         let detail = self.render_detail(cx);
-        let frame = self.slide.frame(
-            self.layout.read(cx).sizes(),
-            self.terminal_layout.read(cx).sizes(),
-            cx.reduce_motion(),
+        let (body_w, body_h) = self.body_size.get();
+        let fit = responsive::fit(
+            body_w,
+            self.sidebar_visible,
+            self.detail_visible,
+            self.slide.detail_width,
         );
+        self.fit = fit;
+        // A drawer whose panel fits again goes back to the split.
+        if self.drawer.is_some_and(|side| !fit.compact(side)) {
+            self.drawer = None;
+        }
+        // The split's saved sizes, capped to what the window lays out, so a
+        // slide covers the width the panel really has.
+        let mut sizes = self.layout.read(cx).sizes().clone();
+        if let Some(s) = sizes.get_mut(0) {
+            *s = (*s).min(px(fit.sidebar_max));
+        }
+        if let Some(d) = sizes.get_mut(2) {
+            *d = (*d).min(px(fit.detail_max));
+        }
+        let mut frame =
+            self.slide
+                .frame(&sizes, self.terminal_layout.read(cx).sizes(), cx.reduce_motion());
         if frame.moving {
             window.request_animation_frame();
         }
+        if !fit.dock_sidebar {
+            frame.sidebar_shown = false;
+            frame.left = 0.;
+        }
+        if !fit.dock_detail {
+            frame.detail_shown = false;
+            frame.right = 0.;
+        }
+        let drawer = self.drawer;
+        let (detail, drawer_detail) = if drawer == Some(Side::Right) {
+            (None, Some(detail))
+        } else {
+            (Some(detail), None)
+        };
         let panes = h_resizable("repo-panes")
             .with_state(&self.layout)
             .on_resize(move |_, _, cx| {
@@ -1139,33 +1281,37 @@ impl Render for RepoView {
             .child(
                 resizable_panel()
                     .size(px(self.initial.sidebar_width))
-                    .size_range(px(160.)..px(640.))
+                    .size_range(px(responsive::SIDEBAR_MIN)..px(fit.sidebar_max))
                     .fixed()
                     .visible(frame.sidebar_shown)
-                    .child(
-                        div()
-                            .size_full()
-                            .bg(crate::theme::surface_side(cx))
-                            .child(self.sidebar.clone()),
-                    ),
+                    .when(frame.sidebar_shown, |p| {
+                        p.child(
+                            div()
+                                .size_full()
+                                .bg(crate::theme::surface_side(cx))
+                                .child(self.sidebar.clone()),
+                        )
+                    }),
             )
             .child(
                 resizable_panel()
-                    .size_range(px(360.)..gpui_kit::Pixels::MAX)
+                    .size_range(px(responsive::CENTER_MIN)..gpui_kit::Pixels::MAX)
                     .child(self.render_center(cx)),
             )
             .child(
                 resizable_panel()
                     .size(px(self.initial.detail_width))
-                    .size_range(px(300.)..px(1600.))
+                    .size_range(px(responsive::DETAIL_MIN)..px(fit.detail_max))
                     .fixed()
                     .visible(frame.detail_shown)
-                    .child(
-                        div()
-                            .size_full()
-                            .bg(crate::theme::surface_side(cx))
-                            .child(detail),
-                    ),
+                    .when_some(detail.filter(|_| frame.detail_shown), |p, detail| {
+                        p.child(
+                            div()
+                                .size_full()
+                                .bg(crate::theme::surface_side(cx))
+                                .child(detail),
+                        )
+                    }),
             );
 
         // The panes slide by moving the whole split: a panel on its way in
@@ -1179,7 +1325,9 @@ impl Render for RepoView {
                 .child(
                     resizable_panel()
                         .size(px(TERMINAL_HEIGHT))
-                        .size_range(px(120.)..px(2000.))
+                        .size_range(
+                            px(responsive::TERMINAL_MIN_H)..px(responsive::terminal_max(body_h)),
+                        )
                         // Keeps its height while it slides and when the
                         // window resizes; the panes above take the change.
                         .fixed()
@@ -1248,7 +1396,25 @@ impl Render for RepoView {
             .map(|el| crate::lfs::bind_actions(el, cx))
             .bg(cx.theme().background)
             .child(crate::toolbar::render(self, window, cx))
-            .child(div().flex_1().min_h_0().child(body))
+            .when(drawer.is_some(), |el| {
+                el.on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                    if ev.keystroke.key == "escape" {
+                        this.close_drawer(cx);
+                        cx.stop_propagation();
+                    }
+                }))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .relative()
+                    .child(body)
+                    .child(crate::ui::measure(&self.body_size, cx.entity().downgrade()))
+                    .when_some(drawer, |el, side| {
+                        el.child(self.render_drawer(side, drawer_detail, body_w, cx))
+                    }),
+            )
             .child(crate::status_bar::render(self, window, cx))
     }
 }

@@ -59,7 +59,7 @@ use git_core::log::Commit;
 use git_core::refs::HeadState;
 use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -1623,6 +1623,26 @@ impl GraphPane {
             .into_any_element()
     }
 
+    fn toggle_group(
+        &self,
+        toggles: [(&'static str, &'static str, &'static str, bool); 4],
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        ButtonGroup::new("graph-view-toggles")
+            .outline()
+            .xsmall()
+            .multiple(true)
+            .children(toggles.into_iter().map(|(id, label, tip, on)| {
+                let b = Button::new(id).label(label).tooltip(tip).selected(on);
+                if on { b.icon(IconName::Check) } else { b }
+            }))
+            .on_click(cx.listener(|this, on: &Vec<usize>, _, cx| {
+                let v = view_from_toggles(on);
+                this.set_view(v, cx);
+            }))
+            .into_any_element()
+    }
+
     fn toolbar(&self, matches: Option<usize>, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
@@ -1647,18 +1667,48 @@ impl GraphPane {
                 self.view.current_branch_only,
             ),
         ];
-        let group = ButtonGroup::new("graph-view-toggles")
-            .outline()
-            .xsmall()
-            .multiple(true)
-            .children(toggles.into_iter().map(|(id, label, tip, on)| {
-                let b = Button::new(id).label(label).tooltip(tip).selected(on);
-                if on { b.icon(IconName::Check) } else { b }
-            }))
-            .on_click(cx.listener(|this, on: &Vec<usize>, _, cx| {
-                let v = view_from_toggles(on);
-                this.set_view(v, cx);
-            }));
+        // In a narrow pane the four toggles take the search field's room:
+        // fold them into one View menu.
+        let pane_w = self.pane_w.get();
+        let narrow = pane_w > 0. && pane_w < VIEW_MENU_BELOW;
+        let group = if narrow {
+            let this = cx.entity().downgrade();
+            let on: Vec<bool> = toggles.iter().map(|t| t.3).collect();
+            let count = on.iter().filter(|o| **o).count();
+            Button::new("graph-view-menu")
+                .outline()
+                .xsmall()
+                .icon(IconName::Eye)
+                .label(if count > 0 { format!("View · {count}") } else { "View".into() })
+                .tooltip("Show remotes, tags, stashes, current branch only")
+                .dropdown_caret(true)
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (i, (_, label, _, checked)) in toggles.iter().enumerate() {
+                        let t = this.clone();
+                        let mut next = on.clone();
+                        next[i] = !next[i];
+                        menu = menu.item(
+                            PopupMenuItem::new(*label).checked(*checked).on_click(
+                                move |_, _, cx| {
+                                    let picked: Vec<usize> = next
+                                        .iter()
+                                        .enumerate()
+                                        .filter_map(|(i, o)| o.then_some(i))
+                                        .collect();
+                                    t.update(cx, |this, cx| {
+                                        this.set_view(view_from_toggles(&picked), cx)
+                                    })
+                                    .ok();
+                                },
+                            ),
+                        );
+                    }
+                    menu
+                })
+                .into_any_element()
+        } else {
+            self.toggle_group(toggles, cx)
+        };
         let busy = self.own_loading && self.wants_own();
         let status: Option<SharedString> = if busy {
             Some("Searching…".into())
@@ -1688,6 +1738,9 @@ impl GraphPane {
             .into_any_element()
     }
 }
+
+/// Graph pane width under which the view toggles fold into a menu.
+const VIEW_MENU_BELOW: f32 = 700.;
 
 /// How a ref pill looks (shape cues first: fill, dash, icon).
 struct PillStyle {
