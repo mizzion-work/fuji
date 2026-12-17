@@ -83,7 +83,7 @@ sh tools/bundle.sh            # หรือ sh tools/bundle.sh --features runti
 open target/release/Fuji.app
 ```
 
-Fuji อัปเดตตัวเองจาก GitHub Releases (channel Stable/Beta ใน Settings ▸ General) วิธีออก release และ secret ที่ต้องตั้ง: ดู [docs/releasing.md](docs/releasing.md)
+Fuji อัปเดตตัวเองจาก GitHub Releases (channel Stable/Beta ใน Settings ▸ General) ไม่ต้อง sign in GitHub ถ้า Fuji มี GitHub token อยู่แล้ว ตอนเช็กจะใช้ token นั้นเพื่อได้ rate limit ของ GitHub ที่สูงขึ้น วิธีออก release และ secret ที่ต้องตั้ง: ดู [docs/releasing.md](docs/releasing.md)
 
 ไฟล์ icon ต้นฉบับคือ `crates/app/assets/icon/fuji.svg` แก้แล้วให้รัน `sh tools/make-icon.sh` (ต้องมี `cargo install resvg`) เพื่อสร้าง `Fuji.icns` และ `fuji-1024.png` ใหม่
 
@@ -139,3 +139,7 @@ cargo test -p fuji-tui
 - `crates/git-core` engine ที่เรียก `git` CLI: refs, log, graph, status, diff, staging ทีละบรรทัด, commit/amend/reword, branch, merge/rebase, interactive rebase, conflict, stash, remote, worktree, undo/redo, askpass, ตรวจ signed commit, Git LFS
 - `crates/app` แอป GPUI (binary `fuji`)
 - `crates/tui` แอป terminal ด้วย ratatui (binary `fuji-tui`)
+
+## License
+
+Fuji ใช้ [Apache License 2.0](LICENSE)

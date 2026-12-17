@@ -13,9 +13,10 @@
 //! `<arch>` is `arm64` or `x86_64`. The tag is the version with a `v` in
 //! front (`v0.2.0`, `v0.3.0-beta.1`).
 //!
-//! - [`release`]: list releases with the user's GitHub token (the repository
-//!   is private), pick the newest one for a [`Channel`], download an asset
-//!   and check its SHA-256.
+//! - [`release`]: list releases (the repository is public, so no token is
+//!   needed; one is sent when the user has it, for the higher rate limit),
+//!   pick the newest one for a [`Channel`], download an asset and check its
+//!   SHA-256.
 //! - [`install`]: unpack the new copy next to the running one, check it
 //!   (macOS: same Apple team, right bundle identifier, accepted by
 //!   Gatekeeper), swap them and relaunch once the old process exits.
@@ -66,14 +67,11 @@ pub fn parse_version(text: &str) -> Option<Version> {
 /// to the user as they are.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
-    /// No GitHub token anywhere (the repository is private).
-    #[error("no GitHub token")]
-    NoToken,
     /// 401/403.
     #[error("GitHub refused the token: {0}")]
     Unauthorized(String),
-    /// 404: wrong repository, or the token can't see it.
-    #[error("GitHub has no {0} that this token can see")]
+    /// 404: wrong repository, or it isn't public and the token can't see it.
+    #[error("GitHub has no {0} that Fuji can read")]
     NotFound(String),
     #[error("GitHub rate limit reached, try again later")]
     RateLimited,

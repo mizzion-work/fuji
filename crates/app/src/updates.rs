@@ -1,10 +1,11 @@
 //! Fuji ▸ Check for Updates…, the automatic checks and Restart to Update.
 //!
 //! Releases come from GitHub Releases of mizzion-work/fuji (see the
-//! `updater` crate). The repository is private, so the check uses the
-//! GitHub token Fuji already has for pull requests: the one saved in the
+//! `updater` crate). The repository is public, so no sign-in is needed. When
+//! Fuji already has a GitHub token for pull requests (the one saved in the
 //! Pull Requests sign-in panel, else `GITHUB_TOKEN`/`GH_TOKEN`, else git's
-//! credential helper for github.com.
+//! credential helper for github.com), the check sends it for GitHub's higher
+//! rate limit, and falls back to no token if GitHub refuses it.
 //!
 //! Flow: check (on launch after a short wait, then every 6 hours, or from
 //! the menu) → download and check the SHA-256 in the background → "Fuji X
@@ -47,8 +48,6 @@ pub enum Phase {
     UpToDate {
         at: String,
     },
-    /// No GitHub token to read the private repository with.
-    NoToken,
     Downloading {
         version: Version,
         done: u64,
@@ -179,14 +178,23 @@ fn prune_downloads(dir: &std::path::Path, keep: &std::path::Path) {
 /// What a check found (background part).
 enum Found {
     Nothing,
-    Download(Update, String),
+    /// The update, and the token that read it (None: anonymous).
+    Download(Update, Option<String>),
     Manual(Update, String),
 }
 
 fn look(channel: Channel) -> Result<Found, Error> {
-    let token = github_token().ok_or(Error::NoToken)?;
-    let client = Client::new(Source::default(), &token);
-    let releases = client.releases()?;
+    let mut token = github_token();
+    let client = Client::new(Source::default(), token.as_deref());
+    let releases = match client.releases() {
+        // A stale or narrow token shouldn't block updates from a public
+        // repository: ask again without it.
+        Err(Error::Unauthorized(_)) if client.has_token() => {
+            token = None;
+            Client::new(Source::default(), None).releases()?
+        }
+        other => other?,
+    };
     let suffix = updater::install::asset_suffix_here();
     let Some(update) = release::pick(&releases, channel, &current_version(), &suffix) else {
         return Ok(Found::Nothing);
@@ -213,10 +221,7 @@ fn manual_reason(e: &Error) -> String {
 /// Text for an error, for the user.
 pub fn error_text(e: &Error) -> String {
     match e {
-        Error::NoToken => no_token_text().into(),
-        Error::NotFound(slug) => format!(
-            "GitHub has no {slug} that your token can see. The token needs read access to it."
-        ),
+        Error::NotFound(slug) => format!("Couldn't find Fuji's releases ({slug}) on GitHub."),
         other => {
             let mut s = other.to_string();
             if let Some(first) = s.get(..1) {
@@ -225,13 +230,6 @@ pub fn error_text(e: &Error) -> String {
             s
         }
     }
-}
-
-/// The notice when there is no GitHub token.
-pub fn no_token_text() -> &'static str {
-    "Fuji's releases are in a private GitHub repository, so updates need a GitHub token: \
-     sign in to GitHub in a repository's Pull Requests tab, set GITHUB_TOKEN, or keep one in \
-     git's credential helper."
 }
 
 /// Checks for an update. `origin` is the window of a manual check (Fuji ▸
@@ -273,19 +271,6 @@ pub fn check(origin: Option<AnyWindowHandle>, cx: &mut App) {
             return;
         }
         let (update, token) = match found {
-            Err(Error::NoToken) => {
-                cx.update(|cx| {
-                    set_phase(Phase::NoToken, cx);
-                    if origin.is_some() {
-                        notify(
-                            origin,
-                            Notification::warning(no_token_text()).title("Can't check for updates"),
-                            cx,
-                        );
-                    }
-                });
-                return;
-            }
             Err(e) => {
                 cx.update(|cx| {
                     set_phase(Phase::Failed(error_text(&e)), cx);
@@ -366,7 +351,7 @@ pub fn check(origin: Option<AnyWindowHandle>, cx: &mut App) {
         let download = {
             let (update, done, total) = (update.clone(), done.clone(), total.clone());
             bg.spawn(async move {
-                let client = Client::new(Source::default(), &token);
+                let client = Client::new(Source::default(), token.as_deref());
                 let dir = download_dir();
                 let zip = release::fetch_verified(&client, &update, &dir, &mut |d, t| {
                     done.store(d, Ordering::Relaxed);
@@ -552,7 +537,6 @@ pub fn status_text(phase: &Phase) -> String {
         Phase::Idle => "Not checked yet.".into(),
         Phase::Checking => "Checking for updates…".into(),
         Phase::UpToDate { at } => format!("Up to date. Last checked at {at}."),
-        Phase::NoToken => no_token_text().into(),
         Phase::Downloading {
             version,
             done,
@@ -666,15 +650,13 @@ mod tests {
             }),
             "Fuji 1.2.0 is ready. Restart to install it."
         );
-        assert!(status_text(&Phase::NoToken).contains("private GitHub repository"));
         assert!(Phase::Checking.busy());
-        assert!(!Phase::NoToken.busy());
+        assert!(!Phase::Idle.busy());
     }
 
     #[test]
     fn error_lines() {
-        assert!(error_text(&Error::NoToken).contains("GITHUB_TOKEN"));
-        assert!(error_text(&Error::NotFound("mizzion-work/fuji".into())).contains("read access"));
+        assert!(error_text(&Error::NotFound("mizzion-work/fuji".into())).contains("mizzion-work/fuji"));
         assert_eq!(
             error_text(&Error::RateLimited),
             "GitHub rate limit reached, try again later"

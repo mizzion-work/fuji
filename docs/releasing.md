@@ -1,9 +1,8 @@
 # Release and auto-update
 
-Fuji checks for updates itself from the GitHub Releases of `mizzion-work/fuji`. The updater was written while the
-repo was private, so it still uses the GitHub token fuji already has (sign in to GitHub in the Pull Requests tab,
-`GITHUB_TOKEN`, or a git credential helper). If there is no token, the Settings page says so plainly. The repo is
-public now, so the token is no longer needed to read releases, but the updater still asks for one.
+Fuji checks for updates itself from the GitHub Releases of `mizzion-work/fuji`. The repo is public, so no sign-in
+is needed. If fuji already has a GitHub token (signed in to GitHub in the Pull Requests tab, `GITHUB_TOKEN`, or a git
+credential helper), the check sends it for GitHub's higher rate limit and retries without it if GitHub refuses it.
 
 ## Channel
 

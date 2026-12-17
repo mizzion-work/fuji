@@ -84,7 +84,7 @@ sh tools/bundle.sh            # or sh tools/bundle.sh --features runtime_shaders
 open target/release/Fuji.app
 ```
 
-Fuji updates itself from GitHub Releases (Stable/Beta channel in Settings ▸ General). How to cut a release and which secrets to set: see [docs/releasing.md](docs/releasing.md)
+Fuji updates itself from GitHub Releases (Stable/Beta channel in Settings ▸ General). No GitHub sign-in is needed; if Fuji already has a GitHub token, the check uses it for GitHub's higher rate limit. How to cut a release and which secrets to set: see [docs/releasing.md](docs/releasing.md)
 
 The source icon is `crates/app/assets/icon/fuji.svg`. After editing it, run `sh tools/make-icon.sh` (needs `cargo install resvg`) to regenerate `Fuji.icns` and `fuji-1024.png`.
 
@@ -139,3 +139,7 @@ cargo test -p fuji-tui
 - `crates/git-core` engine that calls the `git` CLI: refs, log, graph, status, diff, line-level staging, commit/amend/reword, branch, merge/rebase, interactive rebase, conflict, stash, remote, worktree, undo/redo, askpass, signed-commit verification, Git LFS
 - `crates/app` GPUI app (binary `fuji`)
 - `crates/tui` ratatui terminal app (binary `fuji-tui`)
+
+## License
+
+Fuji is licensed under the [Apache License 2.0](LICENSE).

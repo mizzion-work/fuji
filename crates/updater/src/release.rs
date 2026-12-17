@@ -200,15 +200,18 @@ fn hex(bytes: &[u8]) -> String {
 /// Largest app archive we accept.
 const MAX_ARCHIVE: u64 = 1 << 30;
 
-/// GitHub API client for one repository and token.
+/// GitHub API client for one repository, with or without a token.
 pub struct Client {
     source: Source,
-    token: String,
+    /// Sent as `Authorization: Bearer` when present. Public releases don't
+    /// need it; it only raises GitHub's rate limit.
+    token: Option<String>,
     agent: ureq::Agent,
 }
 
 impl Client {
-    pub fn new(source: Source, token: &str) -> Self {
+    /// A client that sends `token` when it is `Some` and not blank.
+    pub fn new(source: Source, token: Option<&str>) -> Self {
         let config = ureq::Agent::config_builder()
             .timeout_connect(Some(Duration::from_secs(20)))
             .timeout_recv_response(Some(Duration::from_secs(30)))
@@ -220,7 +223,10 @@ impl Client {
             .build();
         Client {
             source,
-            token: token.trim().to_string(),
+            token: token
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string),
             agent: config.into(),
         }
     }
@@ -229,13 +235,21 @@ impl Client {
         &self.source
     }
 
+    /// Whether requests carry a token.
+    pub fn has_token(&self) -> bool {
+        self.token.is_some()
+    }
+
     fn get(&self, url: &str, accept: &str) -> Result<ureq::http::Response<ureq::Body>> {
-        let resp = self
+        let mut req = self
             .agent
             .get(url)
             .header("Accept", accept)
-            .header("Authorization", &format!("Bearer {}", self.token))
-            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header("X-GitHub-Api-Version", "2022-11-28");
+        if let Some(token) = &self.token {
+            req = req.header("Authorization", &format!("Bearer {token}"));
+        }
+        let resp = req
             .call()
             .map_err(|e| Error::Network(e.to_string()))?;
         let status = resp.status().as_u16();
@@ -558,7 +572,7 @@ mod tests {
         let name = format!("Fuji-9.0.0-macos-{}.zip", arch());
         let sum = format!("{}  {name}\n", hex(&h.finalize()));
         let (base, seen) = serve(data.clone(), sum, 200);
-        let client = Client::new(source(&base), "tok");
+        let client = Client::new(source(&base), Some("tok"));
         let rels = client.releases().unwrap();
         let u = pick(&rels, Channel::Stable, &Version::new(0, 1, 0), &format!("macos-{}.zip", arch())).unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -580,7 +594,7 @@ mod tests {
     fn damaged_download_is_removed() {
         let name = format!("Fuji-9.0.0-macos-{}.zip", arch());
         let (base, _) = serve(b"data".to_vec(), format!("{}  {name}", "0".repeat(64)), 200);
-        let client = Client::new(source(&base), "tok");
+        let client = Client::new(source(&base), Some("tok"));
         let u = pick(
             &client.releases().unwrap(),
             Channel::Beta,
@@ -597,7 +611,7 @@ mod tests {
     #[test]
     fn missing_checksum_is_refused() {
         let (base, _) = serve(b"data".to_vec(), String::new(), 200);
-        let client = Client::new(source(&base), "tok");
+        let client = Client::new(source(&base), Some("tok"));
         let mut u = pick(
             &client.releases().unwrap(),
             Channel::Beta,
@@ -618,12 +632,33 @@ mod tests {
     }
 
     #[test]
+    fn works_without_a_token() {
+        let data = b"public release".repeat(100);
+        let mut h = Sha256::new();
+        h.update(&data);
+        let name = format!("Fuji-9.0.0-macos-{}.zip", arch());
+        let sum = format!("{}  {name}\n", hex(&h.finalize()));
+        let (base, seen) = serve(data.clone(), sum, 200);
+        for token in [None, Some(""), Some("  ")] {
+            let client = Client::new(source(&base), token);
+            assert!(!client.has_token());
+            let u = pick(&client.releases().unwrap(), Channel::Stable, &Version::new(0, 1, 0), &format!("macos-{}.zip", arch())).unwrap();
+            let dir = tempfile::tempdir().unwrap();
+            let path = fetch_verified(&client, &u, dir.path(), &mut |_, _| {}).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), data);
+        }
+        let seen = seen.lock().unwrap();
+        assert!(!seen.is_empty());
+        assert!(seen.iter().all(|(_, auth)| auth.is_none()), "no Authorization header without a token");
+    }
+
+    #[test]
     fn http_errors() {
         let (base, _) = serve(Vec::new(), String::new(), 401);
-        let e = Client::new(source(&base), "bad").releases().unwrap_err();
+        let e = Client::new(source(&base), Some("bad")).releases().unwrap_err();
         assert_eq!(e, Error::Unauthorized("Bad credentials".into()));
         let (base, _) = serve(Vec::new(), String::new(), 404);
-        let e = Client::new(source(&base), "t").releases().unwrap_err();
+        let e = Client::new(source(&base), Some("t")).releases().unwrap_err();
         assert_eq!(e, Error::NotFound("o/r".into()));
     }
 }
