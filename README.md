@@ -85,6 +85,8 @@ fuji uninstall          # คืนค่า diff.tool / merge.tool เดิม
 
 วางไฟล์ JSON ไว้ที่ `~/Library/Application Support/fuji/themes/` (Linux `~/.config/fuji/themes/`, Windows `%APPDATA%\fuji\themes\`) (Settings ▸ General ▸ Reveal Themes Folder) รูปแบบเดียวกับ `crates/app/assets/fuji-theme.json` คือ theme set ของ gpui-component ที่มี `"themes": [{ "name", "mode": "light"|"dark", "colors": {...} }]` แล้วเลือกใน Settings ▸ General ▸ Light theme / Dark theme แก้ไฟล์แล้ว save โหลดใหม่ทันที ไฟล์ที่ parse ไม่ผ่านจะขึ้นชื่อไฟล์กับ error ใน Settings และ notification สีของ git state (เพิ่ม/ลบ/conflict, lane ใน graph) ไม่เปลี่ยนตาม theme เพื่อให้อ่านได้สำหรับคนตาบอดสีแดง-เขียว
 
+ตัวอย่าง: `examples/themes/gruvbox.json` (Gruvbox Dark + Gruvbox Light, palette จาก [morhetz/gruvbox](https://github.com/morhetz/gruvbox)) copy ไปไว้ในโฟลเดอร์ themes แล้วเลือกได้เลย
+
 ### Crash report
 
 ถ้าแอป panic จะเขียน `crash-<เวลา>.log` (message, ตำแหน่ง, thread, backtrace, version, OS) ไว้ที่ `~/Library/Application Support/fuji/logs/` (Linux `~/.config/fuji/logs/`, Windows `%APPDATA%\fuji\logs\`) ส่วน error ที่ไม่ทำให้แอปปิด (git operation ที่ fail, `log::error!`) ไปอยู่ใน `errors.log` ในโฟลเดอร์เดียวกัน (token ใน URL ถูกซ่อน) เปิดครั้งถัดไปหลังปิดผิดปกติจะขึ้นหน้าต่างแสดง report พร้อมปุ่ม Open Logs Folder และ Copy Report ไม่มีการส่งอะไรออกไปเอง

@@ -353,6 +353,54 @@ mod tests {
         assert_eq!(check_theme_file(ok), Ok(1));
     }
 
+    /// `examples/themes/gruvbox.json`, the sample theme in the README.
+    const GRUVBOX: &str = include_str!("../../../examples/themes/gruvbox.json");
+
+    #[test]
+    fn sample_gruvbox_theme_loads() {
+        assert_eq!(check_theme_file(GRUVBOX), Ok(2));
+        let v: serde_json::Value = serde_json::from_str(GRUVBOX).unwrap();
+        let themes = v["themes"].as_array().unwrap();
+        let named: Vec<(&str, &str)> = themes
+            .iter()
+            .map(|t| (t["name"].as_str().unwrap(), t["mode"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            named,
+            [("Gruvbox Dark", "dark"), ("Gruvbox Light", "light")]
+        );
+
+        // A colour that doesn't parse is dropped silently by the registry
+        // (gpui-component's default shows instead), so check every one.
+        let fuji: serde_json::Value = serde_json::from_str(crate::theme::FUJI_THEMES).unwrap();
+        for t in themes {
+            let name = t["name"].as_str().unwrap();
+            let colors = t["colors"].as_object().unwrap();
+            for (key, value) in colors {
+                let s = value.as_str().unwrap();
+                assert!(
+                    gpui_kit::component::try_parse_color(s).is_ok(),
+                    "{name}: {key} = {s} doesn't parse"
+                );
+            }
+            // Sets every chrome colour Fuji's own themes set.
+            for f in fuji["themes"].as_array().unwrap() {
+                for key in f["colors"].as_object().unwrap().keys() {
+                    assert!(colors.contains_key(key), "{name}: {key} missing");
+                }
+            }
+            let syntax = t["highlight"]["syntax"].as_object().unwrap();
+            for (key, style) in syntax {
+                if let Some(s) = style["color"].as_str() {
+                    assert!(
+                        gpui_kit::component::try_parse_color(s).is_ok(),
+                        "{name}: syntax {key} = {s} doesn't parse"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn lists_json_files_only() {
         let dir = tempfile::tempdir().unwrap();
