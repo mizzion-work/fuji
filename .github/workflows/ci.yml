@@ -54,17 +54,12 @@ jobs:
           rustup default stable
           rustc --version
 
-      # Restored here and saved right after the build, so a failing test
-      # doesn't throw the compiled dependencies away.
-      - uses: actions/cache/restore@v4
-        id: cache
+      # Caches ~/.cargo and the compiled dependencies in target/ (not the
+      # workspace crates), keyed by OS, rustc version and Cargo.lock. Saved
+      # even when a test fails.
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ci-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: ci-${{ runner.os }}-
+          cache-on-failure: true
 
       - name: Git identity for tests
         run: |
@@ -74,15 +69,6 @@ jobs:
 
       - name: Build
         run: cargo build --workspace --locked
-
-      - uses: actions/cache/save@v4
-        if: steps.cache.outputs.cache-hit != 'true'
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ci-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
 
       - name: Test
         run: cargo test --workspace --locked
