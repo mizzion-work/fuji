@@ -286,7 +286,7 @@ impl Default for GraphPrefs {
             show_stashes: true,
             current_branch_only: false,
             graph_width: None,
-            author_width: 140.,
+            author_width: 156.,
             date_width: 110.,
             sha_width: 72.,
         }

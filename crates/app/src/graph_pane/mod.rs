@@ -115,7 +115,7 @@ impl Default for Columns {
     fn default() -> Self {
         Self {
             graph: None,
-            author: 140.,
+            author: 156.,
             date: 110.,
             sha: 72.,
         }
@@ -1263,7 +1263,7 @@ impl GraphPane {
             .bg(theme.background)
             .when(show_graph, |d| {
                 d.child(
-                    cell("Graph")
+                    cell("")
                         .pl(theme::PAD_X - px(4.))
                         .w(px(self.columns.width(Col::Graph, max_lanes) - 7.))
                         .flex_none(),
