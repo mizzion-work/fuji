@@ -56,6 +56,31 @@ impl Section {
     pub fn key(self) -> String {
         format!("section:{}", self.id())
     }
+
+    /// What the section header's "+" button (and ⌘N in the sidebar) makes.
+    pub fn create_label(self) -> &'static str {
+        match self {
+            Section::Branches => "New Branch…",
+            Section::Remotes => "Add Remote…",
+            Section::Tags => "New Tag…",
+            Section::Stashes => "Stash Changes…",
+            Section::Worktrees => "Add Worktree…",
+            Section::Submodules => "Add Submodule…",
+        }
+    }
+
+    /// The section whose header is `key`, if it is one.
+    pub fn from_key(key: &str) -> Option<Section> {
+        Section::ALL.into_iter().find(|s| s.key() == key)
+    }
+}
+
+/// The section row `ix` sits in: the nearest section header at or above it.
+pub fn section_of(rows: &[Row], ix: usize) -> Option<Section> {
+    rows.get(..=ix)?.iter().rev().find_map(|r| match r.kind {
+        RowKind::Section { section, .. } => Some(section),
+        _ => None,
+    })
 }
 
 /// What a sidebar row shows.
@@ -243,8 +268,9 @@ fn last_segment(name: &str) -> String {
     name.rsplit('/').next().unwrap_or(name).to_string()
 }
 
-/// Builds the visible rows for `model`. Sections without (matching) items
-/// are hidden, except Branches when nothing is filtered.
+/// Builds the visible rows for `model`. With no filter every section shows,
+/// even an empty one, so its "+" button is always there; while filtering,
+/// sections without matches are hidden.
 pub fn build_rows(model: &RepoModel, filter: &str, collapsed: &HashSet<String>) -> Vec<Row> {
     let filter = Filter::new(filter);
     let mut b = Builder {
@@ -307,7 +333,7 @@ pub fn build_rows(model: &RepoModel, filter: &str, collapsed: &HashSet<String>) 
         })
         .filter(|(_, m)| !m.is_empty() || filter.is_empty())
         .collect();
-    if !remotes.is_empty() {
+    if !remotes.is_empty() || filter.is_empty() {
         let total = remotes.iter().map(|(_, m)| m.len()).sum();
         if b.section(Section::Remotes, total) {
             for (remote, matching) in remotes {
@@ -356,7 +382,7 @@ pub fn build_rows(model: &RepoModel, filter: &str, collapsed: &HashSet<String>) 
         .map(|t| t.name.as_str())
         .filter(|n| filter.matches(n))
         .collect();
-    if !tag_names.is_empty() && b.section(Section::Tags, tag_names.len()) {
+    if (!tag_names.is_empty() || filter.is_empty()) && b.section(Section::Tags, tag_names.len()) {
         let tree = branch_folders(&tag_names);
         b.folders(&tree, "tags", 1, &mut |full, depth| {
             let t = tags[full];
@@ -379,7 +405,7 @@ pub fn build_rows(model: &RepoModel, filter: &str, collapsed: &HashSet<String>) 
         .iter()
         .filter(|s| filter.matches(&s.message))
         .collect();
-    if !stashes.is_empty() && b.section(Section::Stashes, stashes.len()) {
+    if (!stashes.is_empty() || filter.is_empty()) && b.section(Section::Stashes, stashes.len()) {
         for s in stashes {
             b.rows.push(Row {
                 key: format!("stash:{}", s.oid),
@@ -394,7 +420,7 @@ pub fn build_rows(model: &RepoModel, filter: &str, collapsed: &HashSet<String>) 
         }
     }
 
-    // Worktrees (only interesting when there is more than the main one)
+    // Worktrees
     let worktrees: Vec<_> = model
         .worktrees
         .iter()
@@ -404,8 +430,7 @@ pub fn build_rows(model: &RepoModel, filter: &str, collapsed: &HashSet<String>) 
                 || filter.matches(&w.path.to_string_lossy())
         })
         .collect();
-    if (model.worktrees.len() > 1 || !filter.is_empty())
-        && !worktrees.is_empty()
+    if (!worktrees.is_empty() || filter.is_empty())
         && b.section(Section::Worktrees, worktrees.len())
     {
         let current = std::fs::canonicalize(&model.repo.workdir)
@@ -436,7 +461,7 @@ pub fn build_rows(model: &RepoModel, filter: &str, collapsed: &HashSet<String>) 
         .iter()
         .filter(|s| filter.matches(&s.path))
         .collect();
-    if !subs.is_empty() && b.section(Section::Submodules, subs.len()) {
+    if (!subs.is_empty() || filter.is_empty()) && b.section(Section::Submodules, subs.len()) {
         for s in subs {
             b.rows.push(Row {
                 key: format!("sub:{}", s.path),
@@ -520,14 +545,26 @@ mod tests {
             "STASHES",
         ];
         assert_eq!(&l[..expected_start.len()], &expected_start, "{l:#?}");
-        // Single worktree: no Worktrees section; no submodules either.
-        assert!(!rows.iter().any(|r| matches!(
-            r.kind,
-            RowKind::Section {
-                section: Section::Worktrees,
-                ..
-            }
-        )));
+        // Every section shows when nothing is filtered, even an empty one,
+        // so its "+" button is reachable.
+        let sections: Vec<_> = rows
+            .iter()
+            .filter_map(|r| match r.kind {
+                RowKind::Section { section, count, .. } => Some((section, count)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            sections,
+            vec![
+                (Section::Branches, 5),
+                (Section::Remotes, 2),
+                (Section::Tags, 2),
+                (Section::Stashes, 1),
+                (Section::Worktrees, 1),
+                (Section::Submodules, 0),
+            ]
+        );
         let head = rows.iter().find(|r| r.key == "branch:main").unwrap();
         assert!(matches!(head.kind, RowKind::Branch { is_head: true, .. }));
         let login = rows
@@ -641,6 +678,57 @@ mod tests {
             rows.iter()
                 .any(|r| matches!(r.kind, RowKind::Worktree { .. }))
         );
+    }
+
+    #[test]
+    fn empty_sections_show_unfiltered_only() {
+        let t = TestRepo::new();
+        t.commit("first", &[("a", "1")]);
+        let m = RepoModel::open(t.path()).unwrap();
+        let rows = build_rows(&m, "", &HashSet::new());
+        assert_eq!(
+            labels(&rows)
+                .into_iter()
+                .filter(|l| !l.starts_with(' '))
+                .collect::<Vec<_>>(),
+            vec![
+                "BRANCHES",
+                "REMOTES",
+                "TAGS",
+                "STASHES",
+                "WORKTREES",
+                "SUBMODULES"
+            ]
+        );
+        assert!(rows.iter().any(|r| matches!(
+            r.kind,
+            RowKind::Section {
+                section: Section::Tags,
+                count: 0,
+                ..
+            }
+        )));
+        // While filtering, sections without matches stay hidden.
+        assert!(build_rows(&m, "zzz", &HashSet::new()).is_empty());
+    }
+
+    #[test]
+    fn rows_know_their_section() {
+        let (_t, m) = model_with_refs();
+        let rows = build_rows(&m, "", &HashSet::new());
+        let at = |key: &str| section_of(&rows, rows.iter().position(|r| r.key == key).unwrap());
+        assert_eq!(at(&Section::Branches.key()), Some(Section::Branches));
+        assert_eq!(at("branch:feature/ui/button"), Some(Section::Branches));
+        assert_eq!(at("rbranch:origin/main"), Some(Section::Remotes));
+        assert_eq!(at("tag:v1.0"), Some(Section::Tags));
+        assert_eq!(at(&Section::Submodules.key()), Some(Section::Submodules));
+        assert_eq!(section_of(&rows, rows.len()), None);
+        assert_eq!(section_of(&[], 0), None);
+        for s in Section::ALL {
+            assert_eq!(Section::from_key(&s.key()), Some(s));
+            assert!(s.create_label().ends_with('…'));
+        }
+        assert_eq!(Section::from_key("folder:branches:feature"), None);
     }
 
     #[test]

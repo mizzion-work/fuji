@@ -599,6 +599,25 @@ pub fn push(
     run_net(g, net, progress).map(|_| ())
 }
 
+// ---------------------------------------------------------------- submodules
+
+/// `git submodule add -- <url> [<path>]`: clones `url` into `path` (empty =
+/// git's default, the repository name) and stages the new gitlink and
+/// `.gitmodules`. Nothing is committed.
+pub fn add_submodule(
+    repo: &Repo,
+    url: &str,
+    path: &str,
+    net: &NetOptions,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<(), NetworkError> {
+    let mut g = repo.git().args(["submodule", "add", "--"]).arg(url);
+    if !path.trim().is_empty() {
+        g = g.arg(path.trim());
+    }
+    run_net(g, net, progress).map(|_| ())
+}
+
 // ---------------------------------------------------------------- clone
 
 /// `git clone <url> <dest>` with progress; returns the opened repository.
@@ -1174,6 +1193,39 @@ mod tests {
                 .run()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn adds_a_submodule_and_stages_it() {
+        let s = setup();
+        // Local paths as submodule urls need protocol.file.allow (git 2.38+).
+        let mut net = net();
+        net.env.extend([
+            ("GIT_CONFIG_COUNT".into(), "1".into()),
+            ("GIT_CONFIG_KEY_0".into(), "protocol.file.allow".into()),
+            ("GIT_CONFIG_VALUE_0".into(), "always".into()),
+        ]);
+        let url = format!("file://{}", s.bare.display());
+        add_submodule(&s.b, &url, "libs/dep", &net, &mut noop()).unwrap();
+        assert!(s.b.workdir.join("libs/dep/f.txt").is_file());
+        let gitmodules = std::fs::read_to_string(s.b.workdir.join(".gitmodules")).unwrap();
+        assert!(gitmodules.contains("path = libs/dep"), "{gitmodules}");
+        let staged =
+            s.b.read()
+                .args(["diff", "--cached", "--name-only"])
+                .run()
+                .unwrap();
+        assert!(
+            staged.contains("libs/dep") && staged.contains(".gitmodules"),
+            "{staged}"
+        );
+        let subs = crate::refs::list_submodules(&s.b).unwrap();
+        assert_eq!(subs.len(), 1);
+        assert!(subs[0].initialized);
+
+        // A path that is already taken fails without touching the index.
+        let err = add_submodule(&s.b, &url, "f.txt", &net, &mut noop()).unwrap_err();
+        assert!(!err.to_string().is_empty());
     }
 
     #[test]

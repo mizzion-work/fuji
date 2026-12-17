@@ -5,6 +5,8 @@
 //! * double-click or Enter: checkout / open the worktree in a new tab;
 //! * right-click: context menu (see `ops.rs`);
 //! * ↑/↓ move the selection, Enter activates;
+//! * "+" on a section header (on hover, or while selected) and ⌘N create in
+//!   that section: branch, remote, tag, stash, worktree, submodule;
 //! * drag a branch / remote branch row onto another one (or onto a graph
 //!   pill or commit row): drag-to-merge / rebase / push menu at the drop
 //!   point (`branch_ops::drag`).
@@ -31,12 +33,12 @@ use gpui_kit::{
     Styled as _, Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
-use crate::actions::{Confirm, SelectNext, SelectPrevious};
+use crate::actions::{Confirm, NewInSection, SelectNext, SelectPrevious};
 use crate::branch_ops::drag::{self, BranchDrag, DropMenu, DropTarget};
 use crate::icons::IconName;
 use crate::repo_view::{GitOp, RefreshScope, RepoEvent, RepoView};
 use crate::theme;
-use tree::{Row, RowKind};
+use tree::{Row, RowKind, Section};
 
 const INDENT: f32 = 12.;
 
@@ -158,7 +160,7 @@ impl Sidebar {
         if collapsed {
             self.collapsed.insert(key.to_string());
         }
-        if tree::Section::ALL.iter().any(|s| s.key() == key) {
+        if Section::from_key(key).is_some() {
             crate::state::update_ui_prefs(cx, |p| p.set_section_collapsed(key, collapsed));
         }
         self.rebuild(cx);
@@ -215,6 +217,62 @@ impl Sidebar {
         } else {
             ops::activate(&self.repo, &row, window, cx);
         }
+    }
+
+    /// ⌘N: the create flow of the selected row's section (Branches when
+    /// nothing is selected).
+    fn new_in_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let section = self
+            .selected
+            .as_deref()
+            .and_then(|k| self.row_index(k))
+            .and_then(|ix| tree::section_of(&self.rows, ix))
+            .unwrap_or(Section::Branches);
+        self.create(section, window, cx);
+    }
+
+    fn create(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        self.repo
+            .update(cx, |rv, cx| ops::create_in(section, rv, window, cx));
+    }
+
+    /// The "+" at the end of a section header: shown on hover and while the
+    /// header is selected; runs that section's create flow (also ⌘N).
+    fn add_button(
+        &self,
+        section: Section,
+        selected: bool,
+        group: SharedString,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let tip: SharedString = section.create_label().into();
+        div()
+            .id(SharedString::from(format!("add-{}", section.key())))
+            .flex_none()
+            .size(px(18.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(theme::CHIP_RADIUS)
+            .hover(|s| s.bg(cx.theme().list_active))
+            .when(!selected, |d| {
+                d.invisible().group_hover(group, |s| s.visible())
+            })
+            .child(Icon::new(IconName::Plus).size(px(13.)).text_color(muted))
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                    .action(&NewInSection, Some("Sidebar"))
+                    .build(window, cx)
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.selected = Some(section.key());
+                window.focus(&this.focus_handle, cx);
+                this.create(section, window, cx);
+            }))
+            .into_any_element()
     }
 
     /// The eye button at the end of a branch / folder / remote row: shown on
@@ -480,6 +538,12 @@ impl Sidebar {
         }
         let group = SharedString::from(format!("sb-{}", row.key));
         let eye = vis.map(|v| self.eye_button(v, group.clone(), cx));
+        let add = match &row.kind {
+            RowKind::Section { section, .. } => {
+                Some(self.add_button(*section, selected, group.clone(), cx))
+            }
+            _ => None,
+        };
         let base = h_flex()
             .id(SharedString::from(row.key.clone()))
             .group(group);
@@ -534,6 +598,7 @@ impl Sidebar {
             .child(label)
             .child(h_flex().flex_none().gap_1().children(badges))
             .children(eye)
+            .children(add)
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 this.click_row(ix, ev, window, cx)
             }))
@@ -631,6 +696,9 @@ impl Render for Sidebar {
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &NewInSection, window, cx| this.new_in_section(window, cx)),
+            )
             .children(drag::render_drop_menu(&self.drop_menu))
             .child(
                 h_flex()

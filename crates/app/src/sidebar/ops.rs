@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use git_core::remote::{FetchOptions, PushOptions};
 use git_core::worktree::WorktreeTarget;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, Context, Entity, Window};
 
 use super::tree::{Row, RowKind, Section};
@@ -263,35 +265,18 @@ pub fn context_menu(repo: &Entity<RepoView>, row: &Row, menu: PopupMenu, cx: &Ap
                 rv.open_repository(full, cx)
             });
         }
-        RowKind::Section {
-            section: Section::Worktrees,
-            ..
-        } => {
-            m.item("Add Worktree…", move |rv, w, cx| {
-                add_worktree(rv, None, "worktree", w, cx)
+        RowKind::Section { section, .. } => {
+            m.item(section.create_label(), move |rv, w, cx| {
+                create_in(section, rv, w, cx)
             });
+            if section == Section::Remotes {
+                m.separator();
+                m.item("Fetch All", move |_, w, cx| {
+                    w.dispatch_action(Box::new(crate::actions::Fetch), cx)
+                });
+            }
         }
-        RowKind::Section {
-            section: Section::Branches,
-            ..
-        } => {
-            m.item("New Branch…", move |rv, w, cx| {
-                new_branch_from(rv, "HEAD".into(), w, cx)
-            });
-        }
-        RowKind::Section {
-            section: Section::Stashes,
-            ..
-        } => {
-            m.item("Stash Changes", move |_, w, cx| {
-                w.dispatch_action(Box::new(crate::actions::Stash), cx)
-            });
-        }
-        RowKind::Section {
-            section: Section::Remotes,
-            ..
-        }
-        | RowKind::Remote { .. } => {
+        RowKind::Remote { .. } => {
             m.item("Fetch All", move |_, w, cx| {
                 w.dispatch_action(Box::new(crate::actions::Fetch), cx)
             });
@@ -337,6 +322,156 @@ impl Menu {
 
 fn weak(cx: &Context<RepoView>) -> gpui_kit::WeakEntity<RepoView> {
     cx.entity().downgrade()
+}
+
+/// The create flow of a section: its header's "+" button, ⌘N in the
+/// sidebar and the first item of the header's context menu.
+pub fn create_in(section: Section, rv: Rv, window: &mut Window, cx: Cx) {
+    match section {
+        Section::Branches => new_branch_from(rv, "HEAD".into(), window, cx),
+        Section::Remotes => add_remote(rv, window, cx),
+        Section::Tags => create_tag(rv, "HEAD".into(), window, cx),
+        Section::Stashes => stash_changes(rv, window, cx),
+        Section::Worktrees => add_worktree(rv, None, "worktree", window, cx),
+        Section::Submodules => add_submodule(rv, window, cx),
+    }
+}
+
+/// Name suggested for a new remote: `origin` when there is none yet,
+/// otherwise empty (the user picks, e.g. `upstream`).
+pub fn suggested_remote_name(existing: &[&str]) -> &'static str {
+    if existing.is_empty() { "origin" } else { "" }
+}
+
+/// `git remote add`, then fetch it so its branches show right away.
+pub fn add_remote(rv: Rv, window: &mut Window, cx: Cx) {
+    let this = weak(cx);
+    let existing: Vec<&str> = rv
+        .model()
+        .refs
+        .as_ref()
+        .map(|r| r.remotes.iter().map(|r| r.name.as_str()).collect())
+        .unwrap_or_default();
+    let suggestion = suggested_remote_name(&existing);
+    dialogs::prompt(
+        window,
+        cx,
+        "Add Remote",
+        vec![
+            Field::new("Name")
+                .initial(suggestion)
+                .placeholder("upstream"),
+            Field::new("URL").placeholder("git@github.com:owner/repo.git"),
+        ],
+        "Add & Fetch",
+        move |v, window, cx| {
+            let (name, url) = (v[0].clone(), v[1].clone());
+            if name.is_empty() || url.is_empty() {
+                return;
+            }
+            this.update(cx, |rv, cx| {
+                rv.run_git_op(
+                    GitOp::new(format!("Add remote {name}")),
+                    move |ctx| {
+                        git_core::remote::add_remote(&ctx.repo, &name, &url)?;
+                        let opts = FetchOptions {
+                            remote: Some(name),
+                            ..Default::default()
+                        };
+                        git_core::remote::fetch(
+                            &ctx.repo,
+                            &opts,
+                            &ctx.net,
+                            &mut ctx.progress_sink(),
+                        )?;
+                        Ok(())
+                    },
+                    window,
+                    cx,
+                )
+                .detach();
+            })
+            .ok();
+        },
+    );
+}
+
+/// Stashes every local change (untracked files too, like the toolbar's
+/// Stash) with an optional message.
+pub fn stash_changes(_rv: Rv, window: &mut Window, cx: Cx) {
+    let this = weak(cx);
+    dialogs::prompt(
+        window,
+        cx,
+        "Stash Changes",
+        vec![Field::new("Message (optional)").placeholder("WIP: what you were doing")],
+        "Stash",
+        move |v, window, cx| {
+            let message = v[0].clone();
+            this.update(cx, |rv, cx| {
+                rv.run_git_op_then(
+                    GitOp::undoable("Stash changes"),
+                    move |ctx| {
+                        let msg = (!message.is_empty()).then_some(message.as_str());
+                        Ok(git_core::stash::save(&ctx.repo, msg, true, false, &[])?)
+                    },
+                    |_, oid, window, cx| {
+                        if oid.is_none() {
+                            window.push_notification(
+                                Notification::info("There are no local changes to stash."),
+                                cx,
+                            );
+                        }
+                    },
+                    window,
+                    cx,
+                )
+                .detach();
+            })
+            .ok();
+        },
+    );
+}
+
+/// `git submodule add`: clones it and stages the gitlink and `.gitmodules`
+/// (commit them like any other change).
+pub fn add_submodule(_rv: Rv, window: &mut Window, cx: Cx) {
+    let this = weak(cx);
+    dialogs::prompt(
+        window,
+        cx,
+        "Add Submodule",
+        vec![
+            Field::new("URL").placeholder("https://github.com/owner/repo.git"),
+            Field::new("Path (empty: the repository name)").placeholder("libs/repo"),
+        ],
+        "Add Submodule",
+        move |v, window, cx| {
+            let (url, path) = (v[0].clone(), v[1].clone());
+            if url.is_empty() {
+                return;
+            }
+            this.update(cx, |rv, cx| {
+                rv.run_git_op(
+                    GitOp::new(format!("Add submodule {url}")),
+                    move |ctx| {
+                        git_core::remote::add_submodule(
+                            &ctx.repo,
+                            &url,
+                            &path,
+                            &ctx.net,
+                            &mut ctx.progress_sink(),
+                        )?;
+                        Ok(())
+                    },
+                    window,
+                    cx,
+                )
+                .detach();
+            })
+            .ok();
+        },
+    );
 }
 
 pub fn new_branch_from(_rv: Rv, start: String, window: &mut Window, cx: Cx) {
@@ -717,6 +852,12 @@ pub fn worktree_lock(rv: Rv, path: PathBuf, lock: bool, window: &mut Window, cx:
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn first_remote_is_origin() {
+        assert_eq!(suggested_remote_name(&[]), "origin");
+        assert_eq!(suggested_remote_name(&["origin"]), "");
+    }
 
     #[test]
     fn worktree_path_is_a_sibling() {

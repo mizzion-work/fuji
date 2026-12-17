@@ -69,6 +69,8 @@ gpui_kit::actions!(
         SelectPrevious,
         SelectNext,
         Confirm,
+        // Sidebar: create in the selected row's section (branch, tag, …)
+        NewInSection,
     ]
 );
 
@@ -108,6 +110,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", SelectPrevious, Some("Sidebar")),
         KeyBinding::new("down", SelectNext, Some("Sidebar")),
         KeyBinding::new("enter", Confirm, Some("Sidebar")),
+        KeyBinding::new("cmd-n", NewInSection, Some("Sidebar")),
         KeyBinding::new("up", SelectPrevious, Some("GraphPane")),
         KeyBinding::new("down", SelectNext, Some("GraphPane")),
         KeyBinding::new("cmd-alt-1", ShowGraph, Some("RepoView")),
