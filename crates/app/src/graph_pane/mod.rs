@@ -95,6 +95,7 @@ const AUTO_GRAPH_LANES: usize = 14;
 /// A resizable column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Col {
+    Refs,
     Graph,
     Author,
     Date,
@@ -104,6 +105,8 @@ enum Col {
 /// Column widths in pixels. The subject column takes the rest.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Columns {
+    /// The Branch / Tag column left of the graph.
+    refs: f32,
     /// `None`: fit the widest graph (up to [`AUTO_GRAPH_LANES`]).
     graph: Option<f32>,
     author: f32,
@@ -114,6 +117,7 @@ struct Columns {
 impl Default for Columns {
     fn default() -> Self {
         Self {
+            refs: 190.,
             graph: None,
             author: 156.,
             date: 110.,
@@ -125,6 +129,7 @@ impl Default for Columns {
 impl Columns {
     fn width(&self, col: Col, max_lanes: usize) -> f32 {
         match col {
+            Col::Refs => self.refs,
             Col::Graph => self
                 .graph
                 .unwrap_or_else(|| paint::graph_width(max_lanes.min(AUTO_GRAPH_LANES))),
@@ -135,9 +140,11 @@ impl Columns {
     }
 
     /// Applies a drag of `dx` pixels to a column that was `start` wide. The
-    /// graph's handle is on its right edge; the others' on their left edge.
+    /// graph's and the refs column's handles are on their right edge; the
+    /// others' on their left edge.
     fn resize(&mut self, col: Col, start: f32, dx: f32) {
         match col {
+            Col::Refs => self.refs = (start + dx).clamp(70., 420.),
             Col::Graph => self.graph = Some((start + dx).clamp(24., 800.)),
             Col::Author => self.author = (start - dx).clamp(50., 400.),
             Col::Date => self.date = (start - dx).clamp(60., 300.),
@@ -149,6 +156,7 @@ impl Columns {
 impl Columns {
     fn from_prefs(p: &crate::state::GraphPrefs) -> Self {
         Self {
+            refs: p.refs_width,
             graph: p.graph_width,
             author: p.author_width,
             date: p.date_width,
@@ -157,6 +165,7 @@ impl Columns {
     }
 
     fn store(&self, p: &mut crate::state::GraphPrefs) {
+        p.refs_width = self.refs;
         p.graph_width = self.graph;
         p.author_width = self.author;
         p.date_width = self.date;
@@ -798,6 +807,7 @@ impl GraphPane {
                             } else {
                                 WcLink::None
                             },
+                            ref_link: false,
                         };
                         (w, rg)
                     });
@@ -812,6 +822,7 @@ impl GraphPane {
                 }
                 Some(RowKind::Commit(i)) => {
                     let c = &shown.commits[i];
+                    let pills = rows::group_pills(&c.refs, &self.view);
                     let graph = graph_w.and_then(|w| {
                         let gr = shown.graph.rows.get(i)?;
                         let style = if rows::commit_stash_index(&c.refs).is_some() {
@@ -827,12 +838,14 @@ impl GraphPane {
                         if i == 0 && head_row == Some(0) && shown.map.working_copy {
                             rg.wc_link = WcLink::Up;
                         }
+                        rg.ref_link = !pills.is_empty();
                         Some((w, rg))
                     });
                     let lane_color = shown.graph.rows.get(i).map_or(0, |r| r.color);
                     self.commit_row(
                         row,
                         c,
+                        pills,
                         graph,
                         &colors,
                         lane_color,
@@ -945,6 +958,7 @@ impl GraphPane {
             .then(|| crate::repo_view::op_state_name(model.op_state.as_ref()));
         let pending = theme::modified(cx);
         self.row_base(row, selected, cx)
+            .child(div().w(px(self.columns.refs)).h_full().flex_none())
             .when_some(graph, |d, (w, rg)| d.child(Self::graph_cell(w, rg, colors)))
             .child(
                 h_flex()
@@ -998,6 +1012,7 @@ impl GraphPane {
         &self,
         row: usize,
         c: &Commit,
+        pills: Vec<Pill>,
         graph: Option<(f32, RowGraph)>,
         colors: &Colors,
         lane_color: usize,
@@ -1008,7 +1023,6 @@ impl GraphPane {
     ) -> AnyElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let pills = rows::group_pills(&c.refs, &self.view);
         let current = pills.iter().any(Pill::is_current_branch);
         let stash = rows::commit_stash_index(&c.refs).is_some();
         let time = c.committer.time;
@@ -1026,13 +1040,10 @@ impl GraphPane {
             format!("{} <{}>", c.author.name, c.author.email)
         };
 
-        let pill_els: Vec<AnyElement> = pills
-            .into_iter()
-            .enumerate()
-            .map(|(k, p)| self.pill(k, p, &oid, colors.lane(lane_color), cx))
-            .collect();
+        let refs_cell = self.refs_cell(pills, &oid, colors.lane(lane_color), graph.is_some(), cx);
 
         self.row_base(row, selected, cx)
+            .child(refs_cell)
             .when_some(graph, |d, (w, rg)| d.child(Self::graph_cell(w, rg, colors)))
             .child(
                 h_flex()
@@ -1044,7 +1055,6 @@ impl GraphPane {
                     .gap_1p5()
                     .items_center()
                     .overflow_hidden()
-                    .children(pill_els)
                     .child(
                         div()
                             .flex_1()
@@ -1118,12 +1128,84 @@ impl GraphPane {
             .into_any_element()
     }
 
+    /// The Branch / Tag cell: the leading ref as a pill, "+N" for the rest,
+    /// and a connector in the lane's colour running on to the graph node.
+    fn refs_cell(
+        &self,
+        mut pills: Vec<Pill>,
+        oid: &Oid,
+        lane: gpui_kit::Hsla,
+        link: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme();
+        let width = self.columns.refs;
+        let cell = h_flex()
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .pl(theme::PAD_X - px(4.))
+            .items_center()
+            .overflow_hidden();
+        if pills.is_empty() {
+            return cell.into_any_element();
+        }
+        let hidden = pills.split_off(1);
+        let first = pills.pop().expect("one pill");
+        let max_w = rows::lead_pill_width(width, hidden.len());
+        let more = (!hidden.is_empty()).then(|| {
+            let tip = rows::hidden_pills_tooltip(&hidden);
+            let repo = self.repo.clone();
+            let menu_oid = oid.clone();
+            div()
+                .id("more-refs")
+                .flex_none()
+                .ml_1()
+                .h(px(18.))
+                .px_1()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(theme::hairline(cx))
+                .bg(theme::surface_raised(cx))
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(format!("+{}", hidden.len()))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .context_menu(move |mut menu, _, cx| {
+                    let state = ops::RepoState::read(repo.read(cx));
+                    for (k, p) in hidden.iter().enumerate() {
+                        if k > 0 {
+                            menu = menu.separator();
+                        }
+                        menu = menu.label(p.name.clone());
+                        menu = ops::pill_menu(&repo, p.clone(), menu_oid.clone(), state.clone(), menu);
+                    }
+                    menu
+                })
+        });
+        cell.child(self.pill(0, first, oid, lane, max_w, cx))
+            .children(more)
+            .when(link, |d| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(6.))
+                        .ml_1()
+                        .h(px(paint::REF_LINK_W))
+                        .bg(lane.opacity(0.85)),
+                )
+            })
+            .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn pill(
         &self,
         k: usize,
         pill: Pill,
         oid: &Oid,
         lane: gpui_kit::Hsla,
+        max_w: f32,
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
@@ -1160,6 +1242,7 @@ impl GraphPane {
             style.dashed,
             cx,
         )
+        .max_w(px(max_w))
         .id(("pill", k))
         .when(remotes > 0, |d| {
             d.child(
@@ -1222,6 +1305,7 @@ impl GraphPane {
             let start_w = self.columns.width(col, max_lanes);
             h_flex()
                 .id(match col {
+                    Col::Refs => "resize-refs",
                     Col::Graph => "resize-graph",
                     Col::Author => "resize-author",
                     Col::Date => "resize-date",
@@ -1261,10 +1345,16 @@ impl GraphPane {
             .border_b_1()
             .border_color(line)
             .bg(theme.background)
+            .child(
+                cell("Branch / Tag")
+                    .pl(theme::PAD_X - px(4.))
+                    .w(px(self.columns.refs - 7.))
+                    .flex_none(),
+            )
+            .child(handle(Col::Refs, cx))
             .when(show_graph, |d| {
                 d.child(
-                    cell("")
-                        .pl(theme::PAD_X - px(4.))
+                    cell("Graph")
                         .w(px(self.columns.width(Col::Graph, max_lanes) - 7.))
                         .flex_none(),
                 )
@@ -1272,7 +1362,6 @@ impl GraphPane {
             })
             .child(
                 cell("Description")
-                    .when(!show_graph, |d| d.pl(theme::PAD_X))
                     .flex_1()
                     .min_w_0(),
             )
@@ -1496,6 +1585,11 @@ mod tests {
         assert_eq!(c.sha, 50.);
         c.resize(Col::Date, 110., -1000.);
         assert_eq!(c.date, 300.);
+        // The Branch / Tag handle is on its right edge, like the graph's.
+        c.resize(Col::Refs, 190., 40.);
+        assert_eq!(c.refs, 230.);
+        c.resize(Col::Refs, 190., -1000.);
+        assert_eq!(c.refs, 70.);
     }
 
     #[test]
@@ -1520,6 +1614,7 @@ mod tests {
         let mut c = Columns::default();
         c.resize(Col::Graph, 50., 30.);
         c.resize(Col::Sha, 72., 10.);
+        c.resize(Col::Refs, 190., 25.);
         c.store(&mut p);
         assert_eq!(Columns::from_prefs(&p), c);
         let v = ViewOptions {

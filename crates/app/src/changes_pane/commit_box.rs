@@ -74,8 +74,9 @@ pub enum CounterLevel {
     TooLong,
 }
 
-/// Character count of the summary and its level.
-pub fn summary_counter(summary: &str) -> (usize, CounterLevel) {
+/// Characters left before the summary passes 72 (negative once over), and
+/// the level. The counter counts down from 72 like Adar's.
+pub fn summary_remaining(summary: &str) -> (i64, CounterLevel) {
     let n = summary.trim().chars().count();
     let level = if n > SUMMARY_HARD_LIMIT {
         CounterLevel::TooLong
@@ -84,7 +85,7 @@ pub fn summary_counter(summary: &str) -> (usize, CounterLevel) {
     } else {
         CounterLevel::Normal
     };
-    (n, level)
+    (SUMMARY_HARD_LIMIT as i64 - n as i64, level)
 }
 
 /// The hint shown next to the counter (never colour alone).
@@ -110,6 +111,8 @@ pub enum Concluding {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CommitContext {
     pub staged: usize,
+    /// Unstaged and untracked files ("Stage all & commit" takes them).
+    pub unstaged: usize,
     pub conflicts: usize,
     /// Checked-out branch; `None` when detached.
     pub branch: Option<String>,
@@ -129,6 +132,8 @@ pub struct ButtonState {
     pub reason: Option<String>,
     /// "Commit and Push" is possible (enabled and on a branch).
     pub can_push: bool,
+    /// Nothing is staged: the button stages every change, then commits.
+    pub stage_all: bool,
 }
 
 fn files(n: usize) -> String {
@@ -144,7 +149,14 @@ pub fn button_state(draft: &CommitDraft, ctx: &CommitContext) -> ButtonState {
         Some(b) => format!("to {b}"),
         None => "(detached HEAD)".to_string(),
     };
-    let label = if draft.amend {
+    let stage_all = !draft.amend
+        && ctx.staged == 0
+        && ctx.conflicts == 0
+        && ctx.unstaged > 0
+        && ctx.concluding != Some(Concluding::Merge);
+    let label = if stage_all {
+        format!("Stage all & commit ({})", files(ctx.unstaged))
+    } else if draft.amend {
         let sha = ctx.head_short.as_deref().unwrap_or("HEAD");
         if ctx.staged > 0 {
             format!("Amend {sha} with {}", files(ctx.staged))
@@ -169,8 +181,14 @@ pub fn button_state(draft: &CommitDraft, ctx: &CommitContext) -> ButtonState {
         ))
     } else if draft.amend && ctx.head_short.is_none() {
         Some("There is no commit to amend yet".to_string())
-    } else if !draft.amend && ctx.staged == 0 && ctx.concluding != Some(Concluding::Merge) {
+    } else if !draft.amend
+        && !stage_all
+        && ctx.staged == 0
+        && ctx.concluding != Some(Concluding::Merge)
+    {
         Some("Stage changes to commit".to_string())
+    } else if draft.summary.trim().is_empty() && stage_all {
+        Some("Enter a commit summary, or stage files".to_string())
     } else if draft.summary.trim().is_empty() {
         Some("Enter a summary".to_string())
     } else {
@@ -182,6 +200,7 @@ pub fn button_state(draft: &CommitDraft, ctx: &CommitContext) -> ButtonState {
         label,
         reason,
         can_push: enabled && ctx.branch.is_some(),
+        stage_all,
     }
 }
 
@@ -311,14 +330,14 @@ mod tests {
     }
 
     #[test]
-    fn counter_levels() {
-        assert_eq!(summary_counter(""), (0, CounterLevel::Normal));
-        assert_eq!(summary_counter(&"a".repeat(50)).1, CounterLevel::Normal);
-        assert_eq!(summary_counter(&"a".repeat(51)).1, CounterLevel::Long);
-        assert_eq!(summary_counter(&"a".repeat(72)).1, CounterLevel::Long);
-        assert_eq!(summary_counter(&"a".repeat(73)).1, CounterLevel::TooLong);
+    fn counter_counts_down_from_72() {
+        assert_eq!(summary_remaining(""), (72, CounterLevel::Normal));
+        assert_eq!(summary_remaining(&"a".repeat(50)), (22, CounterLevel::Normal));
+        assert_eq!(summary_remaining(&"a".repeat(51)).1, CounterLevel::Long);
+        assert_eq!(summary_remaining(&"a".repeat(72)), (0, CounterLevel::Long));
+        assert_eq!(summary_remaining(&"a".repeat(75)), (-3, CounterLevel::TooLong));
         // Characters, not bytes; surrounding spaces don't count.
-        assert_eq!(summary_counter("  แก้ไข  ").0, 5);
+        assert_eq!(summary_remaining("  แก้ไข  ").0, 67);
         assert!(counter_hint(CounterLevel::Normal).is_none());
         assert!(counter_hint(CounterLevel::TooLong).unwrap().contains("72"));
     }
@@ -365,6 +384,47 @@ mod tests {
         c.conflicts = 0;
         c.busy = true;
         assert!(!button_state(&d, &c).enabled);
+    }
+
+    #[test]
+    fn stage_all_and_commit_when_nothing_is_staged() {
+        let mut c = ctx(0);
+        c.unstaged = 3;
+        let b = button_state(&draft("Fix", ""), &c);
+        assert!(b.enabled && b.stage_all && b.can_push);
+        assert_eq!(b.label, "Stage all & commit (3 files)");
+        c.unstaged = 1;
+        assert_eq!(
+            button_state(&draft("Fix", ""), &c).label,
+            "Stage all & commit (1 file)"
+        );
+
+        let b = button_state(&draft("", ""), &c);
+        assert!(!b.enabled && b.stage_all);
+        assert_eq!(
+            b.reason.as_deref(),
+            Some("Enter a commit summary, or stage files")
+        );
+
+        // Something staged: only the staged files are committed.
+        let mut c = ctx(2);
+        c.unstaged = 5;
+        let b = button_state(&draft("Fix", ""), &c);
+        assert!(!b.stage_all);
+        assert_eq!(b.label, "Commit 2 files to main");
+
+        // Conflicts, amend and a merge keep their own behaviour.
+        let mut c = ctx(0);
+        c.unstaged = 2;
+        c.conflicts = 1;
+        assert!(!button_state(&draft("Fix", ""), &c).stage_all);
+        let mut c = ctx(0);
+        c.unstaged = 2;
+        let mut d = draft("Fix", "");
+        d.amend = true;
+        assert!(!button_state(&d, &c).stage_all);
+        c.concluding = Some(Concluding::Merge);
+        assert!(!button_state(&draft("Fix", ""), &c).stage_all);
     }
 
     #[test]

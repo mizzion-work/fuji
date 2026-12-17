@@ -48,6 +48,7 @@ use git_core::commit::CommitOptions;
 use git_core::ops::OpState;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _, DropdownButton};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{
@@ -70,7 +71,7 @@ use crate::repo_view::{FileOrigin, GitOp, RepoEvent, RepoView, Selection, push_b
 use crate::theme;
 use commit_box::{
     ButtonState, CommitContext, Concluding, CounterLevel, DraftState, DraftStore, button_state,
-    counter_hint, summary_counter,
+    counter_hint, summary_remaining,
 };
 use lists::{FileItem, Row, RowKind, Section, SortMode, ViewMode};
 use menu::{MenuCmd, MenuEntry};
@@ -101,6 +102,35 @@ impl Global for KeysBound {}
 #[derive(Default)]
 struct Drafts(DraftStore);
 impl Global for Drafts {}
+
+/// Who git will record as the author of the next commit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Identity {
+    name: Option<String>,
+    email: Option<String>,
+}
+
+/// The "Committing as" line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum IdentityLine {
+    Complete { name: String, email: String },
+    /// What git config lacks (git refuses to commit without it).
+    Missing(String),
+}
+
+fn identity_line(id: &Identity) -> IdentityLine {
+    match (&id.name, &id.email) {
+        (Some(n), Some(e)) => IdentityLine::Complete {
+            name: n.clone(),
+            email: e.clone(),
+        },
+        (None, Some(_)) => IdentityLine::Missing("No user.name in git config".into()),
+        (Some(_), None) => IdentityLine::Missing("No user.email in git config".into()),
+        (None, None) => {
+            IdentityLine::Missing("No user.name or user.email in git config".into())
+        }
+    }
+}
 
 fn ensure_keys(cx: &mut App) {
     if cx.has_global::<KeysBound>() {
@@ -176,6 +206,9 @@ pub struct ChangesPane {
     draft: DraftState,
     _prefill_task: Option<Task<()>>,
     _amend_task: Option<Task<()>>,
+    /// `user.name` / `user.email` from git config, for "Committing as".
+    identity: Option<Identity>,
+    _identity_task: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -263,6 +296,8 @@ impl ChangesPane {
             draft: DraftState::default(),
             _prefill_task: None,
             _amend_task: None,
+            identity: None,
+            _identity_task: None,
             _subs: subs,
         }
     }
@@ -288,7 +323,35 @@ impl ChangesPane {
         self.selection.revalidate(&old, &new, true);
         self.sync_selection(cx);
         self.load_prefill(window, cx);
+        self.load_identity(cx);
         cx.notify();
+    }
+
+    /// Reads who commits (git config) in the background; refreshed with
+    /// every reload so a changed config shows up.
+    fn load_identity(&mut self, cx: &mut Context<Self>) {
+        if self._identity_task.is_some() {
+            return;
+        }
+        let repo = self.repo.read(cx).repo().clone();
+        let work = cx.background_spawn(async move {
+            let get = |k: &str| repo.config_get(k).ok().flatten().filter(|v| !v.is_empty());
+            Identity {
+                name: get("user.name"),
+                email: get("user.email"),
+            }
+        });
+        self._identity_task = Some(cx.spawn(async move |this, cx| {
+            let identity = work.await;
+            this.update(cx, |this, cx| {
+                this._identity_task = None;
+                if this.identity.as_ref() != Some(&identity) {
+                    this.identity = Some(identity);
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
     }
 
     fn rebuild_rows(&mut self) {
@@ -737,6 +800,7 @@ impl ChangesPane {
         let model = rv.model();
         CommitContext {
             staged: self.items[ix(Section::Staged)].len(),
+            unstaged: self.items[ix(Section::Unstaged)].len(),
             conflicts: self.items[ix(Section::Conflicts)].len(),
             branch: model.current_branch().map(str::to_string),
             head_short: model.head_oid().map(|o| o.short().to_string()),
@@ -766,8 +830,11 @@ impl ChangesPane {
             no_verify: d.no_verify,
             ..Default::default()
         };
+        let stage_all = state.stage_all;
         let label = if d.amend {
             "Amend commit".to_string()
+        } else if stage_all {
+            format!("Stage all and commit {}", opts.summary)
         } else {
             format!("Commit {}", opts.summary)
         };
@@ -776,7 +843,12 @@ impl ChangesPane {
         self.repo.update(cx, |rv, cx| {
             rv.run_git_op_then(
                 GitOp::undoable(label),
-                move |c| Ok(git_core::commit::commit(&c.repo, &opts)?),
+                move |c| {
+                    if stage_all {
+                        git_core::stage::stage_all(&c.repo)?;
+                    }
+                    Ok(git_core::commit::commit(&c.repo, &opts)?)
+                },
                 move |rv, _oid, window, cx| {
                     pane.update(cx, |p, cx| p.after_commit(window, cx)).ok();
                     if push && let Some(b) = branch {
@@ -1278,13 +1350,48 @@ impl ChangesPane {
         crate::ui::empty_state(icon, title, Some(hint.into()), cx).into_any_element()
     }
 
+    /// "Committing as <name> <email>", or what is missing from git config.
+    fn render_identity(&self, id: Identity, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let row = h_flex()
+            .id("committing-as")
+            .justify_center()
+            .gap_1()
+            .min_w_0()
+            .text_xs()
+            .text_color(muted)
+            .child(Icon::new(IconName::UserRound).size(px(12.)).flex_none());
+        match identity_line(&id) {
+            IdentityLine::Complete { name, email } => row
+                .child(div().flex_none().child("Committing as"))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child(name),
+                )
+                .child(div().min_w_0().truncate().child(email))
+                .into_any_element(),
+            IdentityLine::Missing(text) => row
+                .text_color(theme::conflict(cx))
+                .child(div().min_w_0().truncate().child(format!("⚠ {text}")))
+                .tooltip(|window, cx| {
+                    Tooltip::new("Set it with: git config --global user.name \"Your Name\"")
+                        .build(window, cx)
+                })
+                .into_any_element(),
+        }
+    }
+
     fn render_commit_box(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let ctx = self.commit_context(cx);
         let state: ButtonState = button_state(&self.draft.draft, &ctx);
         let draft = &self.draft.draft;
-        let (count, level) = summary_counter(&draft.summary);
+        let (count, level) = summary_remaining(&draft.summary);
         let counter_color: Hsla = match level {
             CounterLevel::Normal => muted,
             CounterLevel::Long => theme::modified(cx),
@@ -1319,7 +1426,11 @@ impl ChangesPane {
             .icon(Icon::new(IconName::Check))
             .label(state.label.clone())
             .disabled(!state.enabled)
-            .tooltip("Commit (⌘↩)")
+            .tooltip(if state.stage_all {
+                "Stage every change, then commit (⌘↩)"
+            } else {
+                "Commit (⌘↩)"
+            })
             .on_click(cx.listener(|this, _, window, cx| this.commit(false, window, cx)));
         let pane = cx.entity().downgrade();
         let commit = DropdownButton::new("commit-dropdown")
@@ -1423,6 +1534,9 @@ impl ChangesPane {
                         .text_center()
                         .child(reason),
                 )
+            })
+            .when_some(self.identity.clone(), |d, id| {
+                d.child(self.render_identity(id, cx))
             })
             .into_any_element()
     }
@@ -1552,5 +1666,37 @@ mod layout_prefs_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    fn id(name: Option<&str>, email: Option<&str>) -> Identity {
+        Identity {
+            name: name.map(str::to_string),
+            email: email.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn committing_as_line() {
+        assert_eq!(
+            identity_line(&id(Some("mee"), Some("mee@example.com"))),
+            IdentityLine::Complete {
+                name: "mee".into(),
+                email: "mee@example.com".into()
+            }
+        );
+        assert_eq!(
+            identity_line(&id(None, Some("e"))),
+            IdentityLine::Missing("No user.name in git config".into())
+        );
+        assert_eq!(
+            identity_line(&id(Some("n"), None)),
+            IdentityLine::Missing("No user.email in git config".into())
+        );
+        assert!(matches!(identity_line(&id(None, None)), IdentityLine::Missing(t) if t.contains("user.name or user.email")));
     }
 }

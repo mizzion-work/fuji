@@ -227,6 +227,24 @@ pub fn group_pills(refs: &[RefLabel], opts: &ViewOptions) -> Vec<Pill> {
     out
 }
 
+/// Width the leading pill of the Branch / Tag column may take: the column
+/// less its left padding, the "+N" badge (when refs are hidden) and room for
+/// the connector to the graph.
+pub fn lead_pill_width(column: f32, hidden: usize) -> f32 {
+    const PAD: f32 = 8.0;
+    const LINK: f32 = 12.0;
+    const BADGE: f32 = 34.0;
+    let badge = if hidden > 0 { BADGE } else { 0.0 };
+    (column - PAD - LINK - badge).max(40.0)
+}
+
+/// Hover text of the "+N" badge: one line per ref it stands for.
+pub fn hidden_pills_tooltip(hidden: &[Pill]) -> String {
+    let mut lines: Vec<String> = hidden.iter().map(Pill::tooltip).collect();
+    lines.push("Right-click for actions".into());
+    lines.join("\n")
+}
+
 /// Index `n` of a `stash@{n}` label.
 pub fn stash_index(name: &str) -> Option<usize> {
     name.strip_prefix("stash@{")?
@@ -355,6 +373,27 @@ mod tests {
         );
         assert_eq!(pills[2].kind, PillKind::Stash);
         assert!(group_pills(&[], &opts).is_empty());
+    }
+
+    #[test]
+    fn branch_tag_column_layout() {
+        assert_eq!(lead_pill_width(190.0, 0), 170.0);
+        assert_eq!(lead_pill_width(190.0, 2), 136.0);
+        assert_eq!(lead_pill_width(50.0, 3), 40.0);
+        let hidden = vec![
+            Pill {
+                kind: PillKind::Tag,
+                name: "v1".into(),
+            },
+            Pill {
+                kind: PillKind::Remote,
+                name: "origin/x".into(),
+            },
+        ];
+        assert_eq!(
+            hidden_pills_tooltip(&hidden),
+            "Tag v1\nRemote branch origin/x\nRight-click for actions"
+        );
     }
 
     #[test]

@@ -273,6 +273,8 @@ pub struct GraphPrefs {
     pub show_tags: bool,
     pub show_stashes: bool,
     pub current_branch_only: bool,
+    /// Width of the Branch / Tag column.
+    pub refs_width: f32,
     /// `None`: fit the graph to its lanes.
     pub graph_width: Option<f32>,
     pub author_width: f32,
@@ -287,6 +289,7 @@ impl Default for GraphPrefs {
             show_tags: true,
             show_stashes: true,
             current_branch_only: false,
+            refs_width: 190.,
             graph_width: None,
             author_width: 156.,
             date_width: 110.,
@@ -522,6 +525,7 @@ mod tests {
                 show_tags: false,
                 show_stashes: true,
                 current_branch_only: true,
+                refs_width: 240.,
                 graph_width: Some(120.),
                 author_width: 200.,
                 date_width: 90.,

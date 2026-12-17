@@ -93,6 +93,19 @@ pub struct RowGraph {
     /// Dashed connector from the working-copy node down to HEAD (top edge →
     /// node in HEAD's row, node → bottom edge in the working-copy row).
     pub wc_link: WcLink,
+    /// A ref pill in the Branch / Tag column points at this node: draw a
+    /// connector from the cell's left edge to the node.
+    pub ref_link: bool,
+}
+
+/// Width of the connector between a ref pill and its node.
+pub const REF_LINK_W: f32 = 1.5;
+
+/// The connector from the left edge to the node of `lane` (stops at the
+/// node's edge so the node keeps its shape).
+pub fn ref_link_shape(lane: usize, h: f32) -> Vec<Op> {
+    let c = h / 2.0;
+    vec![Op::Move(0.0, c), Op::Line(lane_x(lane) - NODE_R, c)]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +125,7 @@ impl RowGraph {
             node_color: row.color,
             node,
             wc_link: WcLink::None,
+            ref_link: false,
         }
     }
 }
@@ -152,6 +166,14 @@ pub fn paint_row(
     let h = f32::from(bounds.size.height);
     let origin = bounds.origin;
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
+        // Under the lanes, so lines it crosses stay on top.
+        if row.ref_link {
+            let mut b = PathBuilder::stroke(px(REF_LINK_W));
+            add_ops(&mut b, origin, &ref_link_shape(row.node_lane, h));
+            if let Ok(path) = b.build() {
+                window.paint_path(path, colors.lane(row.node_color).opacity(0.85));
+            }
+        }
         // One stroked path per colour keeps the number of paths small.
         let mut done = [false; crate::theme::LANE_COUNT];
         for (i, seg) in row.segments.iter().enumerate() {
@@ -330,6 +352,20 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn ref_link_runs_from_the_left_edge_to_the_node() {
+        let ops = ref_link_shape(3, ROW_H);
+        assert_eq!(start(&ops), (0.0, ROW_H / 2.0));
+        assert_eq!(end(&ops), (lane_x(3) - NODE_R, ROW_H / 2.0));
+        let row = GraphRow {
+            lane: 0,
+            color: 0,
+            segments: vec![],
+            width: 1,
+        };
+        assert!(!RowGraph::from_row(&row, NodeStyle::Commit).ref_link);
     }
 
     #[test]
