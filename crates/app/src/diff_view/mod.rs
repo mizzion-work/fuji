@@ -63,8 +63,8 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, KeyDownEvent, ListAlignment,
     ListHorizontalSizingBehavior, ListOffset, ListState, MouseButton, MouseDownEvent,
     MouseMoveEvent, ObjectFit, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
-    Styled as _, StyledImage as _, StyledText, Subscription, Task, UniformListScrollHandle, Window,
-    div, img, list, px, uniform_list,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, StyledText, Subscription, Task,
+    UniformListScrollHandle, Window, div, img, list, px, uniform_list,
 };
 
 use crate::icons::IconName;
@@ -144,6 +144,7 @@ fn prefs_from_state(p: &crate::state::DiffViewPrefs) -> DiffPrefs {
             C::Ten => ContextLines::Ten,
             C::All => ContextLines::WholeFile,
         },
+        syntax: p.syntax,
     }
 }
 
@@ -161,6 +162,7 @@ fn prefs_to_state(p: DiffPrefs) -> crate::state::DiffViewPrefs {
             ContextLines::WholeFile => C::All,
         },
         wrap: p.wrap,
+        syntax: p.syntax,
     }
 }
 
@@ -239,6 +241,8 @@ pub struct DiffView {
     prefs: DiffPrefs,
     /// Reload without `max_bytes` ("Show anyway").
     show_large: bool,
+    /// Syntax mode is on but `difft` was not found (line diff shown).
+    syntax_missing: bool,
     staging: Option<StagingMode>,
     content: Option<Content>,
     state: LoadState,
@@ -283,6 +287,7 @@ impl DiffView {
             source: None,
             prefs: prefs_from_state(&crate::state::ui_prefs(cx).diff),
             show_large: false,
+            syntax_missing: false,
             staging: None,
             content: None,
             state: LoadState::Idle,
@@ -415,14 +420,21 @@ impl DiffView {
         }
         let repo = self.repo.read(cx).repo().clone();
         let opts = self.diff_options();
+        let syntax = self.prefs.syntax.then_some(self.prefs.context.value());
         let window = self.window;
         self._load_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    load::load(&repo, &source, &opts).map(|l| {
-                        let binary = l.binary.into_iter().map(|b| b.map(decode)).collect();
-                        (l.files, binary)
-                    })
+                    let mut l = load::load(&repo, &source, &opts)?;
+                    let missing = match syntax {
+                        Some(context) => {
+                            load::apply_syntax(&repo, &source, &mut l.files, context)?
+                                == load::SyntaxOutcome::Missing
+                        }
+                        None => false,
+                    };
+                    let binary = l.binary.into_iter().map(|b| b.map(decode)).collect();
+                    Ok::<_, git_core::Error>((l.files, binary, missing))
                 })
                 .await;
             this.update(cx, |this, cx| {
@@ -430,7 +442,8 @@ impl DiffView {
                     return;
                 }
                 match result {
-                    Ok((files, binary)) => {
+                    Ok((files, binary, missing)) => {
+                        this.syntax_missing = missing;
                         let fresh = std::mem::take(&mut this.pending_fresh);
                         this.apply(files, binary, fresh);
                     }
@@ -498,6 +511,7 @@ impl DiffView {
         crate::state::update_ui_prefs(cx, |p| p.diff = stored);
         if before.context != self.prefs.context
             || before.ignore_whitespace != self.prefs.ignore_whitespace
+            || before.syntax != self.prefs.syntax
         {
             self.reload(false, cx);
         }
@@ -679,11 +693,17 @@ impl DiffView {
 
     // ------------------------------------------------------------ staging
 
-    /// Staging controls apply (single file, whitespace not ignored).
+    /// The syntax diff is on screen (Syntax mode with difft installed).
+    fn syntax_shown(&self) -> bool {
+        self.prefs.syntax && !self.syntax_missing
+    }
+
+    /// Staging controls apply (single file, whitespace not ignored, line diff).
     fn staging_active(&self) -> Option<StagingMode> {
         let c = self.content.as_ref()?;
         (c.files.len() == 1
             && !self.prefs.ignore_whitespace
+            && !self.syntax_shown()
             && matches!(self.source, Some(DiffSource::WorkingCopy { .. })))
         .then_some(self.staging?)
     }
@@ -1302,6 +1322,39 @@ impl DiffView {
                 };
                 this.update_prefs(cx, |p| p.layout = layout)
             }));
+        let mode = ButtonGroup::new("diff-mode")
+            .xsmall()
+            .outline()
+            .child(
+                Button::new("mode-lines")
+                    .label("Lines")
+                    .tooltip("Line diff")
+                    .selected(!prefs.syntax),
+            )
+            .child(
+                Button::new("mode-syntax")
+                    .label("Syntax")
+                    .tooltip("Syntax-aware diff (difftastic)")
+                    .selected(prefs.syntax),
+            )
+            .on_click(cx.listener(|this, ixs: &Vec<usize>, _, cx| {
+                let syntax = ixs.first() == Some(&1);
+                this.update_prefs(cx, |p| p.syntax = syntax)
+            }));
+        let missing = (prefs.syntax && self.syntax_missing).then(|| {
+            div()
+                .id("difft-missing")
+                .flex_none()
+                .text_xs()
+                .text_color(cx.theme().warning)
+                .child("difftastic not installed")
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(
+                        "Install it with: brew install difftastic",
+                    )
+                    .build(window, cx)
+                })
+        });
         let context = ButtonGroup::new("diff-context")
             .xsmall()
             .outline()
@@ -1321,6 +1374,9 @@ impl DiffView {
             .px(theme::PAD_X)
             .gap_1()
             .child(layout)
+            .child(separator(cx))
+            .child(mode)
+            .children(missing)
             .child(separator(cx))
             .child(
                 toggle_button(
@@ -1395,6 +1451,11 @@ impl DiffView {
                 .child(div().flex_1().min_w_0().truncate().child(text))
                 .into_any_element()
         };
+        if self.syntax_shown() {
+            return Some(hint(
+                "Line staging is off in Syntax mode. Switch to Lines to stage lines.",
+            ));
+        }
         if self.prefs.ignore_whitespace {
             return Some(hint("Line staging is off while whitespace is ignored."));
         }
@@ -1972,6 +2033,7 @@ mod tests {
                     wrap: true,
                     ignore_whitespace: true,
                     context,
+                    syntax: layout == Layout::Split,
                 };
                 assert_eq!(prefs_from_state(&prefs_to_state(p)), p);
             }

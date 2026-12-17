@@ -6,9 +6,7 @@
 
 use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{
-    App, Div, IntoElement, ParentElement as _, SharedString, Styled as _, div, px,
-};
+use gpui_kit::{App, Div, IntoElement, ParentElement as _, SharedString, Styled as _, div, px};
 
 use crate::icons::IconName;
 use crate::theme;

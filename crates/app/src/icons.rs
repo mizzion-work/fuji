@@ -112,7 +112,11 @@ mod tests {
 
     #[test]
     fn git_icons_resolve() {
-        for name in [IconName::GitBranch, IconName::CloudDownload, IconName::Archive] {
+        for name in [
+            IconName::GitBranch,
+            IconName::CloudDownload,
+            IconName::Archive,
+        ] {
             let path = gpui_kit::component::IconNamed::path(name);
             assert!(AppAssets.load(&path).unwrap().is_some(), "{path}");
         }

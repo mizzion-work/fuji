@@ -11,8 +11,8 @@ use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
-    ActiveTheme as _, Icon, ResizableState, Selectable as _, Sizable as _, WindowExt as _, h_flex, h_resizable,
-    resizable_panel, v_flex,
+    ActiveTheme as _, Icon, ResizableState, Selectable as _, Sizable as _, WindowExt as _, h_flex,
+    h_resizable, resizable_panel, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -31,8 +31,8 @@ use super::{
     CollapseTreeItem, EDITOR_CONTEXT, ExpandTreeItem, PANE_CONTEXT, TREE_CONTEXT, quick_open,
 };
 use crate::actions::{Confirm, SelectNext, SelectPrevious};
-use crate::repo_view::{RepoEvent, RepoView};
 use crate::icons::IconName;
+use crate::repo_view::{RepoEvent, RepoView};
 use crate::theme;
 
 const INDENT: f32 = 14.;
@@ -1168,12 +1168,7 @@ impl FilesPane {
                     )
                     .child(slot(14.).when(changed, |d| {
                         // A dot (not just a colour) for "something changed inside".
-                        d.child(
-                            div()
-                                .size(px(6.))
-                                .rounded_full()
-                                .bg(theme::modified(cx)),
-                        )
+                        d.child(div().size(px(6.)).rounded_full().bg(theme::modified(cx)))
                     }));
             }
             RowKind::File => {
@@ -1306,11 +1301,10 @@ impl FilesPane {
                     .border_b_1()
                     .border_color(theme::hairline(cx))
                     .child(
-                        Input::new(&self.filter).small().cleanable(true).prefix(
-                            Icon::new(IconName::Search)
-                                .size(px(14.))
-                                .text_color(muted),
-                        ),
+                        Input::new(&self.filter)
+                            .small()
+                            .cleanable(true)
+                            .prefix(Icon::new(IconName::Search).size(px(14.)).text_color(muted)),
                     ),
             )
             .child(
@@ -1384,7 +1378,11 @@ impl FilesPane {
                 .child(
                     Icon::new(files::file_icon(tab.name()))
                         .size(px(14.))
-                        .text_color(if active { accent } else { theme.muted_foreground }),
+                        .text_color(if active {
+                            accent
+                        } else {
+                            theme.muted_foreground
+                        }),
                 )
                 .child(
                     div()
@@ -1406,11 +1404,7 @@ impl FilesPane {
                         .hover(move |s| s.bg(close_hover))
                         // A filled dot for unsaved changes, × otherwise.
                         .child(if dirty {
-                            div()
-                                .size(px(8.))
-                                .rounded_full()
-                                .bg(fg)
-                                .into_any_element()
+                            div().size(px(8.)).rounded_full().bg(fg).into_any_element()
                         } else {
                             Icon::new(IconName::Close)
                                 .size(px(12.))
@@ -1469,7 +1463,12 @@ impl FilesPane {
 
     /// The strip under the tabs: the file's folder path, and for Markdown
     /// the Edit / Preview / Split switch.
-    fn render_path_bar(&self, ix: usize, mode: Option<MdMode>, cx: &mut Context<Self>) -> AnyElement {
+    fn render_path_bar(
+        &self,
+        ix: usize,
+        mode: Option<MdMode>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
         let tab = &self.tabs[ix];
         let dir = files::parent(&tab.path);

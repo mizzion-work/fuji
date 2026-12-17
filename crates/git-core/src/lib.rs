@@ -14,6 +14,7 @@ pub mod types;
 // Reads
 pub mod blame;
 pub mod diff;
+pub mod difftastic;
 pub mod graph;
 pub mod history;
 pub mod log;

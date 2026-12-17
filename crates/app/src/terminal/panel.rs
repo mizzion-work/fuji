@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use git_core::Worktree;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _};
 use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -25,9 +25,9 @@ use super::{
     ClearTerminal, CloseTerminalTab, NewAgent, NewTerminal, NextTerminalTab, PreviousTerminalTab,
     ShowAgents,
 };
+use crate::actions::ToggleTerminal;
 use crate::icons::IconName;
 use crate::repo_view::{RepoEvent, RepoView};
-use crate::actions::ToggleTerminal;
 
 /// Label for the worktree that contains `cwd`: its branch, `detached
 /// <short>` or its folder name; the folder name of `cwd` when no worktree
@@ -331,7 +331,9 @@ impl TerminalPanel {
                         .bg(accent),
                 )
             })
-            .when(!selected, |d| d.text_color(muted).hover(move |s| s.bg(hover)))
+            .when(!selected, |d| {
+                d.text_color(muted).hover(move |s| s.bg(hover))
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(i) = this.index_of(id) {
                     this.activate(i, cx);

@@ -92,7 +92,6 @@ pub struct TabGroupState {
     pub tabs: Vec<PathBuf>,
 }
 
-
 /// Default background fetch interval in minutes.
 pub const DEFAULT_FETCH_MINUTES: u32 = 5;
 /// Longest accepted background fetch interval (one day).
@@ -324,6 +323,8 @@ pub struct DiffViewPrefs {
     pub ignore_whitespace: bool,
     pub context: DiffContextPref,
     pub wrap: bool,
+    /// Syntax-aware diffs (difftastic).
+    pub syntax: bool,
 }
 
 /// Sidebar: which sections are collapsed (section keys, `section:tags`).
@@ -531,6 +532,7 @@ mod tests {
                 ignore_whitespace: true,
                 context: DiffContextPref::All,
                 wrap: true,
+                syntax: true,
             },
             changes: ChangesPrefs {
                 tree: true,

@@ -24,6 +24,8 @@ cargo run -p fuji -- ~/path/to/repo
 
 Shortcuts: ⌘O เปิด repo, ⌘R refresh, ⌘Q ออก
 
+โหมด **Syntax** ใน diff (diff ตาม syntax ของภาษา) ใช้ [difftastic](https://difftastic.wilfred.me.uk) ต้องลงเพิ่ม: `brew install difftastic` (หรือชี้ path เองด้วย env `FUJI_DIFFT`)
+
 ## Test
 
 ```sh

@@ -13,9 +13,9 @@ use gpui_kit::{
 
 use super::FilesPane;
 use super::files::{file_icon, parent};
+use super::fuzzy;
 use crate::icons::IconName;
 use crate::ui::kbd;
-use super::fuzzy;
 
 const MAX_ROWS: usize = 12;
 
@@ -128,7 +128,12 @@ impl Render for QuickOpenView {
                                 theme.muted_foreground
                             }),
                     )
-                    .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(name))
+                    .child(
+                        div()
+                            .flex_none()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(name),
+                    )
                     .child(
                         div()
                             .flex_1()

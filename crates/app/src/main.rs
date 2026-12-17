@@ -11,6 +11,7 @@ mod background_fetch;
 mod blame_view;
 mod branch_ops;
 mod changes_pane;
+mod chrome;
 mod cli;
 mod clone;
 mod commit_details;
@@ -20,7 +21,6 @@ mod diff_view;
 mod editor;
 mod file_history;
 mod graph_pane;
-mod chrome;
 mod icons;
 mod instance;
 mod model;
@@ -33,10 +33,10 @@ mod sidebar;
 mod state;
 mod status_bar;
 mod tab_groups;
-mod ui;
 mod terminal;
 mod theme;
 mod toolbar;
+mod ui;
 mod watcher;
 mod workspace;
 
@@ -47,8 +47,8 @@ use std::path::PathBuf;
 
 use futures::StreamExt as _;
 use gpui_kit::{
-    App, AppContext as _, Bounds, Global, TaskExt as _, WindowBounds,
-    WindowOptions, point, px, size,
+    App, AppContext as _, Bounds, Global, TaskExt as _, WindowBounds, WindowOptions, point, px,
+    size,
 };
 
 use crate::cli::Command;

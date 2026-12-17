@@ -316,8 +316,8 @@ pub fn file_icon(name: &str) -> crate::icons::IconName {
     match ext {
         "rs" | "go" | "c" | "h" | "cc" | "cpp" | "hpp" | "js" | "jsx" | "ts" | "tsx" | "mjs"
         | "py" | "rb" | "java" | "kt" | "swift" | "zig" | "dart" | "sh" | "bash" | "zsh"
-        | "fish" | "lua" | "php" | "cs" | "scala" | "ex" | "exs" | "hs" | "ml" | "sql"
-        | "html" | "css" | "scss" | "vue" | "svelte" => IconName::FileCode,
+        | "fish" | "lua" | "php" | "cs" | "scala" | "ex" | "exs" | "hs" | "ml" | "sql" | "html"
+        | "css" | "scss" | "vue" | "svelte" => IconName::FileCode,
         "md" | "markdown" | "txt" | "rst" | "adoc" | "org" => IconName::FileText,
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" | "tiff" | "avif" => {
             IconName::FileImage
@@ -328,9 +328,7 @@ pub fn file_icon(name: &str) -> crate::icons::IconName {
         _ if lower.starts_with('.') || lower == "makefile" || lower == "dockerfile" => {
             IconName::FileCog
         }
-        _ if lower == "license" || lower == "readme" || lower == "changelog" => {
-            IconName::FileText
-        }
+        _ if lower == "license" || lower == "readme" || lower == "changelog" => IconName::FileText,
         _ => IconName::File,
     }
 }

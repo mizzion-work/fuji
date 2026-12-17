@@ -51,8 +51,8 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, ResizableState, Selectable as _, Sizable as _, h_flex,
-    resizable_panel, v_flex, v_resizable,
+    ActiveTheme as _, Disableable as _, Icon, ResizableState, Selectable as _, Sizable as _,
+    h_flex, resizable_panel, v_flex, v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -65,8 +65,8 @@ use gpui_kit::{
 
 use crate::actions::{Confirm, SelectNext, SelectPrevious};
 use crate::diff_view::{DiffSource, DiffView, DiffViewEvent, StagingMode};
-use crate::repo_view::{FileOrigin, GitOp, RepoEvent, RepoView, Selection, push_branch};
 use crate::icons::IconName;
+use crate::repo_view::{FileOrigin, GitOp, RepoEvent, RepoView, Selection, push_branch};
 use crate::theme;
 use commit_box::{
     ButtonState, CommitContext, Concluding, CounterLevel, DraftState, DraftStore, button_state,

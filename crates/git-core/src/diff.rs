@@ -147,6 +147,10 @@ pub struct Hunk {
     pub section_header: String,
     /// Lines of the hunk.
     pub lines: Vec<DiffLine>,
+    /// Explicit side-by-side rows as indices into `lines` (old, new), set by
+    /// diffs that align lines themselves (difftastic). `None`: removed runs
+    /// pair with the following added runs, see [`side_by_side`].
+    pub align: Option<Vec<(Option<usize>, Option<usize>)>>,
 }
 
 /// Kind of a diff line.
@@ -527,6 +531,7 @@ fn parse_hunk(lines: &[&[u8]], start: usize) -> Result<(Hunk, usize)> {
         new_lines: new.1,
         section_header,
         lines: Vec::new(),
+        align: None,
     };
     let (mut old_rem, mut new_rem) = (old.1, new.1);
     let (mut old_no, mut new_no) = (old.0, new.0);
@@ -711,6 +716,15 @@ fn compute_intra(hunk: &mut Hunk) {
 /// next to the following added runs.
 pub fn side_by_side(hunk: &Hunk) -> Vec<SideBySideRow> {
     let lines = &hunk.lines;
+    if let Some(align) = &hunk.align {
+        return align
+            .iter()
+            .map(|&(l, r)| SideBySideRow {
+                left: l.and_then(|i| lines.get(i).cloned()),
+                right: r.and_then(|i| lines.get(i).cloned()),
+            })
+            .collect();
+    }
     let mut rows = Vec::new();
     let mut i = 0;
     while i < lines.len() {

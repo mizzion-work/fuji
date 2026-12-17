@@ -268,31 +268,30 @@ pub fn build_rows(model: &RepoModel, filter: &str, collapsed: &HashSet<String>) 
         .map(|br| br.name.as_str())
         .filter(|n| filter.matches(n))
         .collect();
-    if (!names.is_empty() || filter.is_empty())
-        && b.section(Section::Branches, names.len()) {
-            let tree = branch_folders(&names);
-            b.folders(&tree, "branches", 1, &mut |full, depth| {
-                let br = branches[full];
-                let (ahead, behind) = br
-                    .ahead_behind
-                    .map(|ab| (ab.ahead, ab.behind))
-                    .unwrap_or((0, 0));
-                Row {
-                    key: format!("branch:{full}"),
-                    depth,
-                    label: last_segment(full),
-                    kind: RowKind::Branch {
-                        name: full.to_string(),
-                        oid: br.oid.clone(),
-                        is_head: br.is_head,
-                        upstream: br.upstream.as_ref().map(|u| u.short_name.clone()),
-                        upstream_gone: br.upstream_gone,
-                        ahead,
-                        behind,
-                    },
-                }
-            });
-        }
+    if (!names.is_empty() || filter.is_empty()) && b.section(Section::Branches, names.len()) {
+        let tree = branch_folders(&names);
+        b.folders(&tree, "branches", 1, &mut |full, depth| {
+            let br = branches[full];
+            let (ahead, behind) = br
+                .ahead_behind
+                .map(|ab| (ab.ahead, ab.behind))
+                .unwrap_or((0, 0));
+            Row {
+                key: format!("branch:{full}"),
+                depth,
+                label: last_segment(full),
+                kind: RowKind::Branch {
+                    name: full.to_string(),
+                    oid: br.oid.clone(),
+                    is_head: br.is_head,
+                    upstream: br.upstream.as_ref().map(|u| u.short_name.clone()),
+                    upstream_gone: br.upstream_gone,
+                    ahead,
+                    behind,
+                },
+            }
+        });
+    }
 
     // Remotes
     let remotes: Vec<_> = refs

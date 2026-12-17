@@ -59,6 +59,8 @@ pub struct DiffPrefs {
     pub wrap: bool,
     pub ignore_whitespace: bool,
     pub context: ContextLines,
+    /// Syntax-aware diff from difftastic instead of the line diff.
+    pub syntax: bool,
 }
 
 /// One row of the virtual list. Indices point into the rendered
@@ -185,6 +187,9 @@ pub fn build_rows(files: &[FileDiff], layout: Layout) -> Vec<Row> {
 /// `git_core::diff::side_by_side` and maps its rows back to `hunk.lines`
 /// (old-side lines appear in order on the left, new-side lines on the right).
 pub fn split_indices(hunk: &git_core::diff::Hunk) -> Vec<(Option<usize>, Option<usize>)> {
+    if let Some(align) = &hunk.align {
+        return align.clone();
+    }
     let old: Vec<usize> = (0..hunk.lines.len())
         .filter(|&i| hunk.lines[i].kind != LineKind::Added)
         .collect();

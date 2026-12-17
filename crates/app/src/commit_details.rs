@@ -2648,7 +2648,9 @@ mod tests {
     fn body_markdown_reflows_hard_wrapped_prose() {
         let body = "Hope main took 0109, so the branch\nrenumbered its four\nmigrations.\n\nChanges:\n- one\n- two\n1. three\n\nCo-Authored-By: A <a@x>\nClaude-Session: s1\nFixes: #3";
         // Hard breaks shown as ⏎, escapes dropped.
-        let plain = body_to_markdown(body).replace("\\\n", "⏎").replace('\\', "");
+        let plain = body_to_markdown(body)
+            .replace("\\\n", "⏎")
+            .replace('\\', "");
         assert_eq!(
             plain,
             "Hope main took 0109, so the branch renumbered its four migrations.\n\n\
@@ -2656,7 +2658,10 @@ mod tests {
              Co-Authored-By: A <a@x>⏎Claude-Session: s1⏎Fixes: #3"
         );
         // A lowercase "key: value" inside prose is not a trailer.
-        assert!(!keeps_line_break("renumbered its four", "migrations: a -> b,"));
+        assert!(!keeps_line_break(
+            "renumbered its four",
+            "migrations: a -> b,"
+        ));
         assert!(keeps_line_break("x", "Signed-off-by: B <b@x>"));
     }
 

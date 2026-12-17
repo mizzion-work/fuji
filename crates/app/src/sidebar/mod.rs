@@ -26,15 +26,14 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, Render,
-    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    UniformListScrollHandle, Window, div, px, uniform_list,
+    ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
 };
 
 use crate::actions::{Confirm, SelectNext, SelectPrevious};
 use crate::branch_ops::drag::{self, BranchDrag, DropMenu, DropTarget};
-use crate::repo_view::{RepoEvent, RepoView};
 use crate::icons::IconName;
+use crate::repo_view::{RepoEvent, RepoView};
 use crate::theme;
 use tree::{Row, RowKind};
 
@@ -379,7 +378,8 @@ impl Sidebar {
             .text_sm()
             .text_color(fg)
             .when(is_section && ix > 0, |d| {
-                d.border_t_1().border_color(theme::hairline(cx).opacity(0.6))
+                d.border_t_1()
+                    .border_color(theme::hairline(cx).opacity(0.6))
             })
             .when(selected, |d| {
                 d.bg(active).child(
@@ -525,15 +525,12 @@ impl Render for Sidebar {
                     .border_b_1()
                     .border_color(theme::hairline(cx))
                     .child(
-                    Input::new(&self.filter)
-                        .small()
-                        .cleanable(true)
-                        .prefix(
+                        Input::new(&self.filter).small().cleanable(true).prefix(
                             Icon::new(IconName::Search)
                                 .size(px(14.))
                                 .text_color(theme.muted_foreground),
                         ),
-                ),
+                    ),
             )
             .child(
                 div()
@@ -543,7 +540,10 @@ impl Render for Sidebar {
                         d.child(crate::ui::empty_state(
                             IconName::Search,
                             "No matches",
-                            Some(format!("Nothing in the sidebar matches “{}”.", self.filter_text).into()),
+                            Some(
+                                format!("Nothing in the sidebar matches “{}”.", self.filter_text)
+                                    .into(),
+                            ),
                             cx,
                         ))
                     })

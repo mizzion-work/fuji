@@ -212,6 +212,105 @@ pub fn image_format_ext(path: &str) -> Option<&'static str> {
     })
 }
 
+/// Outcome of [`apply_syntax`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyntaxOutcome {
+    /// difftastic ran (or had nothing to do).
+    Applied,
+    /// `difft` is not installed: the line diff stays.
+    Missing,
+}
+
+/// Files with more changed files than this keep the line diff in Syntax
+/// mode (each file is one `difft` run).
+const MAX_SYNTAX_FILES: usize = 200;
+
+/// True when difftastic can diff the file: text, both versions exist.
+fn syntax_candidate(f: &FileDiff) -> bool {
+    !f.binary
+        && !f.too_large
+        && !f.is_submodule
+        && !f.hunks.is_empty()
+        && matches!(
+            f.change,
+            diff::ChangeKind::Modified
+                | diff::ChangeKind::Renamed { .. }
+                | diff::ChangeKind::Copied { .. }
+        )
+}
+
+/// Replaces the line hunks of each text file with difftastic's
+/// syntax-aware hunks. A file difft fails on keeps its line diff.
+pub fn apply_syntax(
+    repo: &Repo,
+    source: &DiffSource,
+    files: &mut [FileDiff],
+    context: u32,
+) -> git_core::Result<SyntaxOutcome> {
+    use git_core::difftastic;
+    let Some(difft) = difftastic::find_difft() else {
+        return Ok(SyntaxOutcome::Missing);
+    };
+    let targets: Vec<usize> = (0..files.len())
+        .filter(|&i| syntax_candidate(&files[i]))
+        .collect();
+    if targets.is_empty() || targets.len() > MAX_SYNTAX_FILES {
+        return Ok(SyntaxOutcome::Applied);
+    }
+    let (old_rev, new_revs) = revs(repo, source)?;
+    let Some(old_rev) = old_rev else {
+        return Ok(SyntaxOutcome::Applied);
+    };
+    let read = |rev: &Rev, path: &str| diff::read_blob(repo, &rev.spec(path)).ok().flatten();
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .clamp(1, 8);
+    let chunks: Vec<Vec<usize>> = targets
+        .chunks(targets.len().div_ceil(threads))
+        .map(|c| c.to_vec())
+        .collect();
+    let results: Vec<(usize, FileDiff)> = std::thread::scope(|s| {
+        let handles: Vec<_> = chunks
+            .into_iter()
+            .map(|chunk| {
+                let (old_rev, new_revs, difft, read) = (&old_rev, &new_revs, &difft, &read);
+                let files = &*files;
+                s.spawn(move || {
+                    let mut out = Vec::new();
+                    for i in chunk {
+                        let mut f = files[i].clone();
+                        let Some(old) = read(old_rev, &f.old_path) else {
+                            continue;
+                        };
+                        let Some(new) = new_revs.iter().find_map(|r| read(r, &f.new_path)) else {
+                            continue;
+                        };
+                        if old.len() > difftastic::MAX_BYTES
+                            || new.len() > difftastic::MAX_BYTES
+                            || old.contains(&0)
+                            || new.contains(&0)
+                        {
+                            continue;
+                        }
+                        if difftastic::apply(difft, &mut f, &old, &new, context).is_ok() {
+                            out.push((i, f));
+                        }
+                    }
+                    out
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+    for (i, f) in results {
+        files[i] = f;
+    }
+    Ok(SyntaxOutcome::Applied)
+}
+
 /// Loads the diff and, for a single binary file, both versions of it.
 pub fn load(repo: &Repo, source: &DiffSource, opts: &DiffOptions) -> git_core::Result<Loaded> {
     let files = load_diff(repo, source, opts)?;
@@ -414,6 +513,37 @@ mod tests {
         assert_eq!(b.new.size, Some(15));
         assert_eq!(b.new.image.as_deref(), Some(&b"\0png-new-longer"[..]));
         assert!(wants_preview(&l.files[0]));
+    }
+
+    #[test]
+    fn syntax_mode_uses_difftastic_when_installed() {
+        if git_core::difftastic::find_difft().is_none() {
+            eprintln!("difft not installed; skipped");
+            return;
+        }
+        let t = TestRepo::new();
+        t.commit(
+            "one",
+            &[("a.rs", "fn f() {\n    let x = 1;\n}\n"), ("new.rs", "x")],
+        );
+        t.write("a.rs", "fn f() {\n    let x = 2;\n}\n");
+        let wc = DiffSource::WorkingCopy {
+            path: "a.rs".into(),
+            staged: false,
+        };
+        let mut files = load(&t.repo, &wc, &opts()).unwrap().files;
+        assert!(files[0].hunks.iter().all(|h| h.align.is_none()));
+        let out = apply_syntax(&t.repo, &wc, &mut files, 3).unwrap();
+        assert_eq!(out, SyntaxOutcome::Applied);
+        let h = &files[0].hunks[0];
+        assert!(h.align.is_some());
+        let removed = h
+            .lines
+            .iter()
+            .find(|l| l.kind == diff::LineKind::Removed)
+            .unwrap();
+        // Only the literal changed, not the whole line.
+        assert_eq!(removed.intra, vec![12..13]);
     }
 
     #[test]
