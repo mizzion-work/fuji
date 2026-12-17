@@ -78,7 +78,7 @@ use crate::repo_view::{RepoEvent, RepoView, Selection};
 use crate::theme;
 use crate::ui::GraphChipFill;
 use paint::{Colors, NodeStyle, ROW_H, RowGraph, WcLink};
-use query::{LogData, PAGE, Query, RevealStep, ViewOptions};
+use query::{LogData, Query, RevealStep, ViewOptions};
 use rows::{Pill, PillKind, RowKind, RowMap};
 use selection::{ClickMode, MultiSelect};
 
@@ -369,6 +369,11 @@ impl GraphPane {
             InputState::new(window, cx).placeholder("Search commits  (⌘F)   author:  sha:  path:")
         });
         let subs = vec![
+            // Settings ▸ Graph changes the same toggles as the toolbar.
+            cx.observe_global::<crate::state::UiPrefsStore>(|this, cx| {
+                let view = ViewOptions::from_prefs(&crate::state::ui_prefs(cx).graph);
+                this.set_view(view, cx);
+            }),
             cx.subscribe_in(
                 &repo,
                 window,
@@ -401,7 +406,7 @@ impl GraphPane {
             query: Query::default(),
             view: ViewOptions::from_prefs(&prefs),
             own: None,
-            own_limit: PAGE,
+            own_limit: query::page(cx),
             own_loading: false,
             own_error: None,
             load_seq: 0,
@@ -532,7 +537,7 @@ impl GraphPane {
             if self.own_loading {
                 return;
             }
-            if let Some(next) = query::next_limit(self.own_limit, cap) {
+            if let Some(next) = query::next_limit_by(self.own_limit, query::page(cx), cap) {
                 self.own_limit = next;
                 self.reload_own(cx);
             }
@@ -583,7 +588,7 @@ impl GraphPane {
             return;
         }
         self.query = q;
-        self.own_limit = PAGE;
+        self.own_limit = query::page(cx);
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.reload_own(cx);
     }
@@ -594,7 +599,7 @@ impl GraphPane {
         }
         self.view = view;
         crate::state::update_ui_prefs(cx, |p| view.store(&mut p.graph));
-        self.own_limit = PAGE;
+        self.own_limit = query::page(cx);
         self.reload_own(cx);
         // Keep the selection in view in the new list.
         if let Some(oid) = self.repo.read(cx).model().selection.commit().cloned() {
@@ -1094,7 +1099,7 @@ impl GraphPane {
                     .px_2()
                     .truncate()
                     .text_color(muted)
-                    .child(rows::relative_time(now, time))
+                    .child(rows::date_label(now, time))
                     .tooltip(move |window, cx| {
                         let mut text = format!("Committed {}", rows::absolute_time(time));
                         if author_time != time {

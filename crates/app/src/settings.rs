@@ -1,24 +1,42 @@
-//! Fuji ▸ Settings… (⌘,): appearance, background fetch interval, default
-//! clone directory and "Install command line tool".
+//! Fuji ▸ Settings… (⌘,): one window with a section list on the left —
+//! General, Graph, Diff, Terminal, Integrations, Git.
 //!
-//! Every change applies at once (the workspace persists it in state.json);
-//! Done closes the dialog. Text fields apply as you type when they hold a
-//! valid value.
+//! Every change applies at once: workspace settings go through the
+//! workspace (state.json), view preferences through [`update_ui_prefs`]
+//! (open panes observe them), terminal options through
+//! [`update_terminal_config`] (terminal.json). The one exception is the Git
+//! identity, which writes `~/.gitconfig` only when you press Save.
 
-use std::cell::RefCell;
 use std::rc::Rc;
 
+use git_core::identity::{self, ConfigFile, Identity};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
+    h_flex, v_flex,
+};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Entity, IntoElement as _, ParentElement as _, PathPromptOptions,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement as _,
+    IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, px,
 };
 
 use crate::actions::InstallCommand;
 use crate::icons::IconName;
-use crate::state::{MAX_FETCH_MINUTES, ThemePref};
+use crate::state::{
+    COMMITS_PER_PAGE_CHOICES, ChangesSortPref, DateStylePref, DiffContextPref, DiffLayoutPref,
+    EDITOR_PRESETS, MAX_FETCH_MINUTES, PullPref, TERMINAL_APPS, ThemePref, UiPrefsStore, ui_prefs,
+    update_ui_prefs,
+};
+use crate::terminal::{
+    CursorStylePref, FONT_SIZES, SCROLLBACK_CHOICES, TerminalConfigStore, terminal_config,
+    update_terminal_config,
+};
+use crate::theme;
 use crate::workspace::Workspace;
 
 /// Parses the fetch interval field: whole minutes, 0 = off.
@@ -37,9 +55,74 @@ pub fn interval_text(minutes: u32) -> String {
     }
 }
 
-/// Opens the Settings dialog for `workspace`. Safe to call from inside a
-/// `Workspace` update (the action handler): the dialog opens on the next
-/// effect cycle, when the workspace can be read.
+/// "10,000" for menus.
+fn thousands(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn font_size_label(size: f32) -> String {
+    if size <= 0.0 {
+        "Theme size".into()
+    } else {
+        format!("{size} pt")
+    }
+}
+
+/// One page of the Settings window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    General,
+    Graph,
+    Diff,
+    Terminal,
+    Integrations,
+    Git,
+}
+
+impl Section {
+    pub const ALL: [Section; 6] = [
+        Self::General,
+        Self::Graph,
+        Self::Diff,
+        Self::Terminal,
+        Self::Integrations,
+        Self::Git,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::General => "General",
+            Self::Graph => "Graph",
+            Self::Diff => "Diff",
+            Self::Terminal => "Terminal",
+            Self::Integrations => "Integrations",
+            Self::Git => "Git",
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Self::General => IconName::SlidersHorizontal,
+            Self::Graph => IconName::GitGraph,
+            Self::Diff => IconName::FileDiff,
+            Self::Terminal => IconName::SquareTerminal,
+            Self::Integrations => IconName::Blocks,
+            Self::Git => IconName::GitBranch,
+        }
+    }
+}
+
+/// Opens the Settings window for `workspace`. Safe to call from inside a
+/// `Workspace` update (the action handler): it opens on the next effect
+/// cycle, when the workspace can be read.
 pub fn open(workspace: Entity<Workspace>, window: &mut Window, cx: &mut App) {
     window.defer(cx, move |window, cx| show(workspace, window, cx));
 }
@@ -48,120 +131,337 @@ fn show(workspace: Entity<Workspace>, window: &mut Window, cx: &mut App) {
     if window.has_active_dialog(cx) {
         return;
     }
-    let (fetch, clone_dir) = {
-        let ws = workspace.read(cx);
-        let s = ws.settings();
-        (
-            s.fetch_interval_minutes,
-            s.clone_dir
-                .clone()
-                .map(|d| d.display().to_string())
-                .unwrap_or_default(),
-        )
-    };
-    let default_clone = workspace.read(cx).settings().effective_clone_dir();
-    let fetch_input = cx.new(|cx| {
-        InputState::new(window, cx)
-            .placeholder("minutes, 0 = off")
-            .default_value(fetch.to_string())
+    let view = cx.new(|cx| SettingsView::new(workspace.downgrade(), window, cx));
+    window.open_dialog(cx, move |dialog, _window, _cx| {
+        dialog
+            .title("Settings")
+            .w(px(860.))
+            .child(view.clone())
+            .footer(
+                h_flex().w_full().justify_end().child(
+                    Button::new("settings-done")
+                        .primary()
+                        .label("Done")
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                ),
+            )
     });
-    let clone_input = cx.new(|cx| {
+}
+
+/// Where the Git identity form stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum IdentityState {
+    Loading,
+    /// What `~/.gitconfig` holds (the form is unchanged when it matches).
+    Loaded(Identity),
+    Saving,
+    Saved(Identity),
+    Failed(String),
+}
+
+pub struct SettingsView {
+    workspace: WeakEntity<Workspace>,
+    section: Section,
+    fetch_input: Entity<InputState>,
+    clone_input: Entity<InputState>,
+    editor_input: Entity<InputState>,
+    font_input: Entity<InputState>,
+    launcher_name: Entity<InputState>,
+    launcher_command: Entity<InputState>,
+    git_name: Entity<InputState>,
+    git_email: Entity<InputState>,
+    identity: IdentityState,
+    git_version: Option<String>,
+    _subs: Vec<Subscription>,
+}
+
+fn input(window: &mut Window, cx: &mut App, placeholder: &str, value: &str) -> Entity<InputState> {
+    let (placeholder, value) = (placeholder.to_string(), value.to_string());
+    cx.new(|cx| {
         InputState::new(window, cx)
-            .placeholder(default_clone.display().to_string())
-            .default_value(clone_dir)
-    });
-    let weak = workspace.downgrade();
-    let subs: Rc<RefCell<Vec<Subscription>>> = Rc::new(RefCell::new(Vec::new()));
-    {
-        let w = weak.clone();
-        subs.borrow_mut().push(window.subscribe(
-            &fetch_input,
-            cx,
-            move |state, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change)
-                    && let Some(m) = parse_minutes(&state.read(cx).value())
-                {
-                    w.update(cx, |ws, cx| ws.set_fetch_interval(m, cx)).ok();
-                }
-            },
-        ));
-        let w = weak.clone();
-        subs.borrow_mut().push(window.subscribe(
-            &clone_input,
-            cx,
-            move |state, ev: &InputEvent, _, cx| {
-                if matches!(ev, InputEvent::Change) {
-                    let text = state.read(cx).value().trim().to_string();
-                    let dir = (!text.is_empty()).then(|| crate::clone::expand_home(&text));
-                    if dir.as_ref().is_none_or(|d| d.is_absolute()) {
-                        w.update(cx, |ws, cx| ws.set_clone_dir(dir, cx)).ok();
+            .placeholder(placeholder)
+            .default_value(value)
+    })
+}
+
+impl SettingsView {
+    fn new(workspace: WeakEntity<Workspace>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let (fetch, clone_dir, default_clone) = workspace
+            .upgrade()
+            .map(|ws| {
+                let s = ws.read(cx).settings();
+                (
+                    s.fetch_interval_minutes,
+                    s.clone_dir
+                        .clone()
+                        .map(|d| d.display().to_string())
+                        .unwrap_or_default(),
+                    s.effective_clone_dir().display().to_string(),
+                )
+            })
+            .unwrap_or_default();
+        let general = ui_prefs(cx).general;
+        let term = terminal_config(cx);
+        let fetch_input = input(window, cx, "minutes, 0 = off", &fetch.to_string());
+        let clone_input = input(window, cx, &default_clone, &clone_dir);
+        let editor_input = input(window, cx, "Default text editor", &general.editor_command);
+        let font_input = input(window, cx, "Theme monospace font", &term.font_family);
+        let launcher_name = input(window, cx, "Name", "");
+        let launcher_command = input(window, cx, "Command, e.g. aider", "");
+        let git_name = input(window, cx, "Your Name", "");
+        let git_email = input(window, cx, "you@example.com", "");
+
+        let mut subs = vec![
+            cx.observe_global::<UiPrefsStore>(|_, cx| cx.notify()),
+            cx.observe_global::<TerminalConfigStore>(|_, cx| cx.notify()),
+            cx.subscribe_in(
+                &fetch_input,
+                window,
+                |this, state, ev: &InputEvent, _, cx| {
+                    if matches!(ev, InputEvent::Change)
+                        && let Some(m) = parse_minutes(&state.read(cx).value())
+                    {
+                        this.workspace
+                            .update(cx, |ws, cx| ws.set_fetch_interval(m, cx))
+                            .ok();
+                        cx.notify();
                     }
+                },
+            ),
+            cx.subscribe_in(
+                &clone_input,
+                window,
+                |this, state, ev: &InputEvent, _, cx| {
+                    if matches!(ev, InputEvent::Change) {
+                        let text = state.read(cx).value().trim().to_string();
+                        let dir = (!text.is_empty()).then(|| crate::clone::expand_home(&text));
+                        if dir.as_ref().is_none_or(|d| d.is_absolute()) {
+                            this.workspace
+                                .update(cx, |ws, cx| ws.set_clone_dir(dir, cx))
+                                .ok();
+                        }
+                    }
+                },
+            ),
+            cx.subscribe_in(&editor_input, window, |_, state, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let cmd = state.read(cx).value().trim().to_string();
+                    update_ui_prefs(cx, |p| p.general.editor_command = cmd);
                 }
-            },
-        ));
+            }),
+            cx.subscribe_in(&font_input, window, |_, state, ev: &InputEvent, _, cx| {
+                if matches!(ev, InputEvent::Change) {
+                    let font = state.read(cx).value().trim().to_string();
+                    update_terminal_config(cx, |c| c.font_family = font);
+                }
+            }),
+            cx.subscribe_in(
+                &launcher_command,
+                window,
+                |this, _, ev: &InputEvent, window, cx| {
+                    if matches!(ev, InputEvent::PressEnter { .. }) {
+                        this.add_launcher(window, cx);
+                    }
+                },
+            ),
+        ];
+        for field in [&git_name, &git_email] {
+            subs.push(cx.subscribe_in(
+                field,
+                window,
+                |this, _, ev: &InputEvent, window, cx| match ev {
+                    InputEvent::Change => cx.notify(),
+                    InputEvent::PressEnter { .. } => this.save_identity(window, cx),
+                    _ => {}
+                },
+            ));
+        }
+        if let Some(ws) = workspace.upgrade() {
+            subs.push(cx.observe(&ws, |_, _, cx| cx.notify()));
+        }
+
+        let this = Self {
+            workspace,
+            section: Section::General,
+            fetch_input,
+            clone_input,
+            editor_input,
+            font_input,
+            launcher_name,
+            launcher_command,
+            git_name,
+            git_email,
+            identity: IdentityState::Loading,
+            git_version: None,
+            _subs: subs,
+        };
+        this.load_git(window, cx);
+        this
     }
 
-    let target = crate::cli::launcher_target()
-        .map(|p| p.display().to_string())
-        .unwrap_or_default();
-    window.open_dialog(cx, move |dialog, _window, cx| {
-        let _keep = &subs;
-        let muted = cx.theme().muted_foreground;
-        let (theme, minutes) = weak
+    fn load_git(&self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let (id, version) = cx
+                .background_spawn(async move {
+                    (identity::identity(&ConfigFile::Global), identity::version())
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.git_version = version.ok();
+                match id {
+                    Ok(id) => {
+                        let name = id.name.clone().unwrap_or_default();
+                        let email = id.email.clone().unwrap_or_default();
+                        this.git_name
+                            .update(cx, |s, cx| s.set_value(name, window, cx));
+                        this.git_email
+                            .update(cx, |s, cx| s.set_value(email, window, cx));
+                        this.identity = IdentityState::Loaded(id);
+                    }
+                    Err(e) => this.identity = IdentityState::Failed(e.to_string()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The identity typed in the form.
+    fn typed_identity(&self, cx: &App) -> (String, String) {
+        (
+            self.git_name.read(cx).value().trim().to_string(),
+            self.git_email.read(cx).value().trim().to_string(),
+        )
+    }
+
+    fn identity_dirty(&self, cx: &App) -> bool {
+        let stored = match &self.identity {
+            IdentityState::Loaded(id) | IdentityState::Saved(id) => id,
+            IdentityState::Failed(_) => return true,
+            IdentityState::Loading | IdentityState::Saving => return false,
+        };
+        let (name, email) = self.typed_identity(cx);
+        stored.name.clone().unwrap_or_default() != name
+            || stored.email.clone().unwrap_or_default() != email
+    }
+
+    fn save_identity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.identity_dirty(cx) {
+            return;
+        }
+        let (name, email) = self.typed_identity(cx);
+        self.identity = IdentityState::Saving;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    identity::set_identity(&ConfigFile::Global, &name, &email)?;
+                    identity::identity(&ConfigFile::Global)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.identity = match result {
+                    Ok(id) => IdentityState::Saved(id),
+                    Err(e) => IdentityState::Failed(e.to_string()),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn add_launcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.launcher_name.read(cx).value().to_string();
+        let command = self.launcher_command.read(cx).value().to_string();
+        let mut added = false;
+        update_terminal_config(cx, |c| added = c.add_launcher(&name, &command));
+        if added {
+            for field in [&self.launcher_name, &self.launcher_command] {
+                field.update(cx, |s, cx| s.set_value("", window, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------ pages
+
+    fn general(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let g = ui_prefs(cx).general;
+        let (theme_pref, minutes) = self
+            .workspace
             .upgrade()
             .map(|ws| {
                 let ws = ws.read(cx);
                 (ws.theme_pref(), ws.settings().fetch_interval_minutes)
             })
             .unwrap_or((ThemePref::System, 0));
-        let hairline = crate::theme::hairline(cx);
-        // One settings row: name + hint on the left, the control on the right.
-        let row = |title: &'static str, hint: SharedString, control: gpui_kit::AnyElement| {
-            h_flex()
-                .py_3()
-                .gap_4()
-                .items_start()
-                .child(
-                    v_flex()
-                        .w(px(200.))
-                        .flex_none()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                .child(title),
-                        )
-                        .child(div().text_xs().text_color(muted).child(hint)),
-                )
-                .child(div().flex_1().min_w_0().child(control))
-        };
-        let rule = || div().h(px(1.)).bg(hairline);
+        let muted = cx.theme().muted_foreground;
 
-        let prefs = [
+        let themes = [
             (ThemePref::System, "System", IconName::Monitor),
             (ThemePref::Light, "Light", IconName::Sun),
             (ThemePref::Dark, "Dark", IconName::Moon),
         ];
         let appearance = crate::ui::shell_segment_track("appearance", cx).children(
-            prefs.iter().map(|(pref, name, icon)| {
-                let w = weak.clone();
+            themes.iter().map(|(pref, name, icon)| {
+                let ws = self.workspace.clone();
                 let pref = *pref;
                 crate::ui::shell_segment(
                     SharedString::from(format!("appearance-{name}")),
                     *icon,
                     *name,
-                    pref == theme,
+                    pref == theme_pref,
                     cx,
                 )
                 .on_click(move |_, window, cx| {
-                    w.update(cx, |ws, cx| ws.set_theme(pref, window, cx)).ok();
+                    ws.update(cx, |ws, cx| ws.set_theme(pref, window, cx)).ok();
                 })
             }),
         );
 
+        let level = crate::zoom::current(cx);
+        let zoom = menu_button(
+            "zoom",
+            &format!("{level}%"),
+            crate::zoom::STEPS
+                .iter()
+                .map(|z| {
+                    let z = *z;
+                    let pick: Pick = Rc::new(move |cx: &mut App| {
+                        update_ui_prefs(cx, |p| p.zoom = crate::zoom::stored(z))
+                    });
+                    (format!("{z}%"), z == level, pick)
+                })
+                .collect(),
+        );
+        let dates = segments(
+            "dates",
+            vec![
+                (DateStylePref::Relative, "3 hours ago".into()),
+                (DateStylePref::Absolute, "Oct 19, 11:24".into()),
+            ],
+            g.dates,
+            |d, cx| update_ui_prefs(cx, |p| p.general.dates = d),
+            cx,
+        );
+        let pull = menu_button(
+            "pull-mode",
+            g.pull.label(),
+            PullPref::ALL
+                .iter()
+                .map(|m| {
+                    let m = *m;
+                    let pick: Pick =
+                        Rc::new(move |cx: &mut App| update_ui_prefs(cx, |p| p.general.pull = m));
+                    (m.label().to_string(), m == g.pull, pick)
+                })
+                .collect(),
+        );
+
         let choose = {
-            let clone_input = clone_input.clone();
+            let clone_input = self.clone_input.clone();
             Button::new("choose-clone-dir")
                 .small()
                 .icon(IconName::FolderOpen)
@@ -190,75 +490,813 @@ fn show(workspace: Entity<Workspace>, window: &mut Window, cx: &mut App) {
                         .detach();
                 })
         };
+        let target = crate::cli::launcher_target()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
 
-        dialog
-            .title("Settings")
-            .w(px(640.))
-            .child(
-                v_flex()
-                    .child(row(
-                        "Appearance",
-                        "Follow the system or pick a theme.".into(),
-                        h_flex().child(appearance).into_any_element(),
-                    ))
-                    .child(rule())
-                    .child(row(
-                        "Background fetch",
-                        format!(
-                            "{}. Fetches all remotes with prune and never asks for \
-                             credentials. 0 turns it off.",
-                            interval_text(minutes)
-                        )
-                        .into(),
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(div().w(px(96.)).child(Input::new(&fetch_input).small()))
-                            .child(div().text_sm().text_color(muted).child("minutes"))
-                            .into_any_element(),
-                    ))
-                    .child(rule())
-                    .child(row(
-                        "Default clone folder",
-                        "Where Clone Repository… puts new clones.".into(),
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Input::new(&clone_input).small()),
-                            )
-                            .child(choose)
-                            .into_any_element(),
-                    ))
-                    .child(rule())
-                    .child(row(
-                        "Command line",
-                        format!("Writes a `fuji` launcher to {target}.").into(),
-                        h_flex()
-                            .child(
-                                Button::new("install-cli")
-                                    .small()
-                                    .icon(IconName::SquareTerminal)
-                                    .label("Install Command Line Tool")
-                                    .on_click(|_, window, cx| {
-                                        window.dispatch_action(Box::new(InstallCommand), cx)
-                                    }),
-                            )
-                            .into_any_element(),
-                    )),
-            )
-            .footer(
-                h_flex().w_full().justify_end().child(
-                    Button::new("settings-done")
-                        .primary()
-                        .label("Done")
-                        .on_click(|_, window, cx| window.close_dialog(cx)),
+        vec![
+            group("Appearance", cx),
+            row(
+                "Theme",
+                "Follow the system or pick one.",
+                h_flex().child(appearance).into_any_element(),
+                cx,
+            ),
+            row(
+                "Interface size",
+                "Scales text across the app. Also View ▸ Zoom In / Zoom Out.",
+                zoom,
+                cx,
+            ),
+            row(
+                "Dates",
+                "In the graph, commit details, blame and file history.",
+                dates,
+                cx,
+            ),
+            group("Behavior", cx),
+            row(
+                "Background fetch",
+                format!(
+                    "{}. Fetches all remotes with prune and never asks for credentials. \
+                     0 turns it off.",
+                    interval_text(minutes)
                 ),
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(80.))
+                            .child(Input::new(&self.fetch_input).small()),
+                    )
+                    .child(div().text_sm().text_color(muted).child("minutes"))
+                    .into_any_element(),
+                cx,
+            ),
+            row(
+                "Pull button",
+                "What Pull does when the branch has diverged.",
+                pull,
+                cx,
+            ),
+            switch_row(
+                "confirm-dangerous",
+                "Confirm dangerous actions",
+                "Force push, hard reset and discarding changes ask first.",
+                g.confirm_dangerous,
+                |on, cx| update_ui_prefs(cx, |p| p.general.confirm_dangerous = on),
+                cx,
+            ),
+            switch_row(
+                "menu-bar-icon",
+                "Show Fuji in the menu bar",
+                "Quick access to your repositories from the macOS menu bar.",
+                g.menu_bar_icon,
+                |on, cx| update_ui_prefs(cx, |p| p.general.menu_bar_icon = on),
+                cx,
+            ),
+            group("Files", cx),
+            row(
+                "Clone folder",
+                "Where Clone Repository… puts new clones.",
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.clone_input).small()),
+                    )
+                    .child(choose)
+                    .into_any_element(),
+                cx,
+            ),
+            row(
+                "Command line",
+                format!("Writes a `fuji` launcher to {target}."),
+                h_flex()
+                    .child(
+                        Button::new("install-cli")
+                            .small()
+                            .icon(IconName::SquareTerminal)
+                            .label("Install Command Line Tool")
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(InstallCommand), cx)
+                            }),
+                    )
+                    .into_any_element(),
+                cx,
+            ),
+        ]
+    }
+
+    fn graph(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let g = ui_prefs(cx).graph;
+        let per_page = menu_button(
+            "commits-per-page",
+            &thousands(g.commits_per_page),
+            COMMITS_PER_PAGE_CHOICES
+                .iter()
+                .map(|n| {
+                    let n = *n;
+                    let pick: Pick = Rc::new(move |cx: &mut App| {
+                        update_ui_prefs(cx, |p| p.graph.commits_per_page = n)
+                    });
+                    (thousands(n), n == g.commits_per_page, pick)
+                })
+                .collect(),
+        );
+        vec![
+            group("Show in the graph", cx),
+            switch_row(
+                "show-remotes",
+                "Remote branches",
+                "Commits only reachable from remote-tracking branches.",
+                g.show_remotes,
+                |on, cx| update_ui_prefs(cx, |p| p.graph.show_remotes = on),
+                cx,
+            ),
+            switch_row(
+                "show-tags",
+                "Tags",
+                "Tag chips on commits.",
+                g.show_tags,
+                |on, cx| update_ui_prefs(cx, |p| p.graph.show_tags = on),
+                cx,
+            ),
+            switch_row(
+                "show-stashes",
+                "Stashes",
+                "Stash entries as rows in the graph.",
+                g.show_stashes,
+                |on, cx| update_ui_prefs(cx, |p| p.graph.show_stashes = on),
+                cx,
+            ),
+            group("Loading", cx),
+            row(
+                "Commits per page",
+                "Loaded at first; scrolling to the end loads this many more. \
+                 Large pages cost memory in big repositories.",
+                per_page,
+                cx,
+            ),
+        ]
+    }
+
+    fn diff(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let d = ui_prefs(cx).diff;
+        let ch = ui_prefs(cx).changes;
+        vec![
+            group("Diff view", cx),
+            row(
+                "Layout",
+                "Changes inline, or old and new side by side.",
+                segments(
+                    "diff-layout",
+                    vec![
+                        (DiffLayoutPref::Unified, "Unified".into()),
+                        (DiffLayoutPref::Split, "Split".into()),
+                    ],
+                    d.layout,
+                    |l, cx| update_ui_prefs(cx, |p| p.diff.layout = l),
+                    cx,
+                ),
+                cx,
+            ),
+            row(
+                "Context",
+                "Lines around each change. Full file shows the whole file by default.",
+                segments(
+                    "diff-context",
+                    vec![
+                        (DiffContextPref::Three, "3 lines".into()),
+                        (DiffContextPref::Ten, "10 lines".into()),
+                        (DiffContextPref::All, "Full file".into()),
+                    ],
+                    d.context,
+                    |c, cx| update_ui_prefs(cx, |p| p.diff.context = c),
+                    cx,
+                ),
+                cx,
+            ),
+            switch_row(
+                "ignore-whitespace",
+                "Ignore whitespace",
+                "Hide changes that only touch spaces and tabs.",
+                d.ignore_whitespace,
+                |on, cx| update_ui_prefs(cx, |p| p.diff.ignore_whitespace = on),
+                cx,
+            ),
+            switch_row(
+                "wrap",
+                "Wrap long lines",
+                "Otherwise long lines scroll sideways.",
+                d.wrap,
+                |on, cx| update_ui_prefs(cx, |p| p.diff.wrap = on),
+                cx,
+            ),
+            switch_row(
+                "syntax",
+                "Syntax-aware diff",
+                "Uses difftastic when it is installed (brew install difftastic).",
+                d.syntax,
+                |on, cx| update_ui_prefs(cx, |p| p.diff.syntax = on),
+                cx,
+            ),
+            group("Changes list", cx),
+            row(
+                "Show files as",
+                "In the working copy's file list.",
+                segments(
+                    "changes-tree",
+                    vec![(false, "List".into()), (true, "Tree".into())],
+                    ch.tree,
+                    |t, cx| update_ui_prefs(cx, |p| p.changes.tree = t),
+                    cx,
+                ),
+                cx,
+            ),
+            row(
+                "Sort by",
+                "Order of the list view.",
+                segments(
+                    "changes-sort",
+                    vec![
+                        (ChangesSortPref::Path, "Path".into()),
+                        (ChangesSortPref::Name, "Name".into()),
+                        (ChangesSortPref::Status, "Status".into()),
+                    ],
+                    ch.sort,
+                    |s, cx| update_ui_prefs(cx, |p| p.changes.sort = s),
+                    cx,
+                ),
+                cx,
+            ),
+        ]
+    }
+
+    fn terminal(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let t = terminal_config(cx);
+        let g = ui_prefs(cx).general;
+        let theme = cx.theme();
+        let (muted, fg) = (theme.muted_foreground, theme.foreground);
+        let mono = theme.mono_font_family.clone();
+        let hairline = theme::hairline(cx);
+
+        let rows: Vec<_> = t
+            .launchers()
+            .map(|(ix, p)| {
+                h_flex()
+                    .id(ElementId::NamedInteger("launcher".into(), ix as u64))
+                    .h(px(30.))
+                    .px_2()
+                    .gap_3()
+                    .items_center()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(hairline)
+                    .child(
+                        div()
+                            .w(px(110.))
+                            .flex_none()
+                            .truncate()
+                            .text_sm()
+                            .text_color(fg)
+                            .child(p.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono.clone())
+                            .text_xs()
+                            .text_color(muted)
+                            .child(p.command.clone()),
+                    )
+                    .child(
+                        Button::new(ElementId::NamedInteger("remove-launcher".into(), ix as u64))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::X)
+                            .tooltip(format!("Remove {}", p.name))
+                            .on_click(move |_, _, cx| {
+                                update_terminal_config(cx, |c| c.remove_launcher(ix))
+                            }),
+                    )
+            })
+            .collect();
+        let launchers = v_flex()
+            .gap_1()
+            .children(rows)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .w(px(120.))
+                            .child(Input::new(&self.launcher_name).small()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.launcher_command).small()),
+                    )
+                    .child(
+                        Button::new("add-launcher")
+                            .small()
+                            .icon(IconName::Plus)
+                            .label("Add")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.add_launcher(window, cx)),
+                            ),
+                    ),
             )
-    });
+            .into_any_element();
+
+        let font_size = menu_button(
+            "terminal-font-size",
+            &font_size_label(t.font_size),
+            FONT_SIZES
+                .iter()
+                .map(|s| {
+                    let s = *s;
+                    let pick: Pick = Rc::new(move |cx: &mut App| {
+                        update_terminal_config(cx, |c| c.font_size = s)
+                    });
+                    (font_size_label(s), s == t.font_size, pick)
+                })
+                .collect(),
+        );
+        let scrollback = menu_button(
+            "scrollback",
+            &format!("{} lines", thousands(t.scrollback)),
+            SCROLLBACK_CHOICES
+                .iter()
+                .map(|n| {
+                    let n = *n;
+                    let pick: Pick = Rc::new(move |cx: &mut App| {
+                        update_terminal_config(cx, |c| c.scrollback = n)
+                    });
+                    (format!("{} lines", thousands(n)), n == t.scrollback, pick)
+                })
+                .collect(),
+        );
+        let cursor = segments(
+            "cursor-shape",
+            vec![
+                (CursorStylePref::Block, "▉ Block".into()),
+                (CursorStylePref::Bar, "▏ Bar".into()),
+                (CursorStylePref::Underline, "▁ Underline".into()),
+            ],
+            t.cursor,
+            |c, cx| update_terminal_config(cx, |t| t.cursor = c),
+            cx,
+        );
+
+        vec![
+            group("Launchers", cx),
+            row(
+                "Agents and tools",
+                "The + menu on the terminal opens these in a new tab, in your login shell.",
+                launchers,
+                cx,
+            ),
+            switch_row(
+                "agent-hooks",
+                "Know what agents are doing",
+                "Starts Claude Code with Fuji's hooks and Codex with terminal \
+                 notifications, only in tabs Fuji opens. Tabs then show working, \
+                 needs you and done.",
+                t.agent_hooks,
+                |on, cx| update_terminal_config(cx, |c| c.agent_hooks = on),
+                cx,
+            ),
+            group("Notifications", cx),
+            switch_row(
+                "notify-needs-you",
+                "An agent needs you",
+                "It asks a question or for permission.",
+                g.notify_agent_needs_you,
+                |on, cx| update_ui_prefs(cx, |p| p.general.notify_agent_needs_you = on),
+                cx,
+            ),
+            switch_row(
+                "notify-finished",
+                "An agent finished",
+                "Its turn ended while you were looking elsewhere.",
+                g.notify_agent_finished,
+                |on, cx| update_ui_prefs(cx, |p| p.general.notify_agent_finished = on),
+                cx,
+            ),
+            switch_row(
+                "notify-commits",
+                "Commits and pushes in the background",
+                "Something other than Fuji committed or pushed in a repository \
+                 that isn't in front.",
+                g.notify_agent_commits,
+                |on, cx| update_ui_prefs(cx, |p| p.general.notify_agent_commits = on),
+                cx,
+            ),
+            group("Look", cx),
+            row(
+                "Font",
+                "Empty uses the theme's monospace font.",
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.font_input).small()),
+                    )
+                    .child(font_size)
+                    .into_any_element(),
+                cx,
+            ),
+            row("Cursor", "Shape of the text cursor.", cursor, cx),
+            switch_row(
+                "cursor-blink",
+                "Blinking cursor",
+                "Blinks while the terminal has focus.",
+                t.cursor_blink,
+                |on, cx| update_terminal_config(cx, |c| c.cursor_blink = on),
+                cx,
+            ),
+            group("Behavior", cx),
+            row(
+                "Scrollback",
+                "Lines kept above the screen in each tab.",
+                scrollback,
+                cx,
+            ),
+            switch_row(
+                "option-as-meta",
+                "Option as Meta",
+                "⌥ sends Esc + key, for shell and editor shortcuts. Off: ⌥ types \
+                 special characters.",
+                t.option_as_meta,
+                |on, cx| update_terminal_config(cx, |c| c.option_as_meta = on),
+                cx,
+            ),
+            switch_row(
+                "copy-on-select",
+                "Copy on select",
+                "Selected text goes to the clipboard when you let go of the mouse.",
+                t.copy_on_select,
+                |on, cx| update_terminal_config(cx, |c| c.copy_on_select = on),
+                cx,
+            ),
+            switch_row(
+                "confirm-close",
+                "Ask before closing a busy tab",
+                "When a program is still running in it.",
+                t.confirm_close_running,
+                |on, cx| update_terminal_config(cx, |c| c.confirm_close_running = on),
+                cx,
+            ),
+        ]
+    }
+
+    fn integrations(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let g = ui_prefs(cx).general;
+        let presets = h_flex()
+            .gap_1()
+            .children(EDITOR_PRESETS.iter().map(|(name, cmd)| {
+                let input = self.editor_input.clone();
+                let cmd = *cmd;
+                Button::new(SharedString::from(format!("editor-{cmd}")))
+                    .xsmall()
+                    .outline()
+                    .label(*name)
+                    .selected(g.editor_command == cmd)
+                    .on_click(move |_, window, cx| {
+                        input.update(cx, |s, cx| s.set_value(cmd, window, cx));
+                    })
+            }));
+        let terminal_app = menu_button(
+            "terminal-app",
+            &g.terminal_app,
+            TERMINAL_APPS
+                .iter()
+                .map(|app| {
+                    let app = app.to_string();
+                    let on = app == g.terminal_app;
+                    let chosen = app.clone();
+                    let pick: Pick = Rc::new(move |cx: &mut App| {
+                        let chosen = chosen.clone();
+                        update_ui_prefs(cx, |p| p.general.terminal_app = chosen)
+                    });
+                    (app, on, pick)
+                })
+                .collect(),
+        );
+        vec![
+            group("Open in Editor", cx),
+            row(
+                "Editor command",
+                "Runs in your login shell with the file or folder added at the end. \
+                 Empty opens the default text editor.",
+                v_flex()
+                    .gap_2()
+                    .child(Input::new(&self.editor_input).small())
+                    .child(presets)
+                    .into_any_element(),
+                cx,
+            ),
+            group("Open in Terminal", cx),
+            row(
+                "Terminal app",
+                "Repository ▸ Open in Terminal opens the repository folder here.",
+                terminal_app,
+                cx,
+            ),
+        ]
+    }
+
+    fn git(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let muted = cx.theme().muted_foreground;
+        let dirty = self.identity_dirty(cx);
+        let (status, color): (SharedString, _) = match &self.identity {
+            IdentityState::Loading => ("Reading ~/.gitconfig…".into(), muted),
+            IdentityState::Saving => ("Saving…".into(), muted),
+            IdentityState::Failed(e) => (format!("! {e}").into(), theme::conflict(cx)),
+            IdentityState::Saved(_) if !dirty => {
+                ("✓ Saved to ~/.gitconfig".into(), theme::accent(cx))
+            }
+            _ if dirty => ("● Not saved yet".into(), theme::modified(cx)),
+            _ => ("".into(), muted),
+        };
+        let busy = matches!(
+            self.identity,
+            IdentityState::Loading | IdentityState::Saving
+        );
+        vec![
+            group("Identity", cx),
+            row(
+                "Name and email",
+                "git config --global user.name / user.email. Repositories with \
+                 their own identity keep it.",
+                v_flex()
+                    .gap_2()
+                    .child(Input::new(&self.git_name).small())
+                    .child(Input::new(&self.git_email).small())
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .child(
+                                Button::new("save-identity")
+                                    .small()
+                                    .primary()
+                                    .label("Save")
+                                    .disabled(!dirty || busy)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.save_identity(window, cx)
+                                    })),
+                            )
+                            .child(div().text_xs().text_color(color).child(status)),
+                    )
+                    .into_any_element(),
+                cx,
+            ),
+            group("Installation", cx),
+            row(
+                "Git",
+                "Fuji runs the git on your PATH for everything.",
+                div()
+                    .text_sm()
+                    .child(match &self.git_version {
+                        Some(v) => format!("git {v}"),
+                        None => "Not found".into(),
+                    })
+                    .into_any_element(),
+                cx,
+            ),
+        ]
+    }
+}
+
+impl Render for SettingsView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (fg, muted) = (theme.foreground, theme.muted_foreground);
+        let hairline = theme::hairline(cx);
+        let raised = theme::surface_raised(cx);
+        let accent = theme::accent(cx);
+        let current = self.section;
+
+        let nav = v_flex()
+            .w(px(176.))
+            .h_full()
+            .flex_none()
+            .pr_3()
+            .gap_0p5()
+            .border_r_1()
+            .border_color(hairline)
+            .children(Section::ALL.iter().map(|s| {
+                let s = *s;
+                let selected = s == current;
+                h_flex()
+                    .id(SharedString::from(format!("settings-{}", s.label())))
+                    .h(px(30.))
+                    .px_2()
+                    .gap_2()
+                    .items_center()
+                    .rounded(px(6.))
+                    .text_sm()
+                    .when(selected, |d| {
+                        d.bg(raised)
+                            .text_color(fg)
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                    })
+                    .when(!selected, |d| {
+                        d.text_color(muted).hover(move |st| st.text_color(fg))
+                    })
+                    .child(Icon::new(s.icon()).size(px(15.)).text_color(if selected {
+                        accent
+                    } else {
+                        muted
+                    }))
+                    .child(s.label())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.section = s;
+                        cx.notify();
+                    }))
+            }));
+
+        let rows = match current {
+            Section::General => self.general(cx),
+            Section::Graph => self.graph(cx),
+            Section::Diff => self.diff(cx),
+            Section::Terminal => self.terminal(cx),
+            Section::Integrations => self.integrations(cx),
+            Section::Git => self.git(cx),
+        };
+        let body = div()
+            .id(SharedString::from(format!(
+                "settings-body-{}",
+                current.label()
+            )))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .pl_5()
+            .pr_2()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .child(current.label()),
+            )
+            .child(v_flex().pb_4().children(rows));
+
+        h_flex().h(px(540.)).items_start().child(nav).child(body)
+    }
+}
+
+// ------------------------------------------------------------ building blocks
+
+type Pick = Rc<dyn Fn(&mut App)>;
+
+/// A small caps heading between groups of rows.
+fn group(title: &'static str, cx: &App) -> AnyElement {
+    div()
+        .pt_5()
+        .pb_1()
+        .text_xs()
+        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        .text_color(cx.theme().muted_foreground)
+        .child(title.to_uppercase())
+        .into_any_element()
+}
+
+/// One settings row: name + hint on the left, the control on the right.
+fn row(
+    title: &'static str,
+    hint: impl Into<SharedString>,
+    control: AnyElement,
+    cx: &App,
+) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    h_flex()
+        .py_2p5()
+        .gap_4()
+        .items_start()
+        .border_b_1()
+        .border_color(theme::hairline(cx))
+        .child(
+            v_flex()
+                .w(px(220.))
+                .flex_none()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .child(title),
+                )
+                .child(div().text_xs().text_color(muted).child(hint.into())),
+        )
+        .child(div().flex_1().min_w_0().child(control))
+        .into_any_element()
+}
+
+/// A row whose control is an on/off switch.
+fn switch_row(
+    id: &'static str,
+    title: &'static str,
+    hint: &'static str,
+    on: bool,
+    set: impl Fn(bool, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    row(
+        title,
+        hint,
+        h_flex()
+            .justify_end()
+            .child(
+                Switch::new(id)
+                    .checked(on)
+                    .on_click(move |checked, _, cx| set(*checked, cx)),
+            )
+            .into_any_element(),
+        cx,
+    )
+}
+
+/// A segmented control of text choices.
+fn segments<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    items: Vec<(T, String)>,
+    current: T,
+    pick: impl Fn(T, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let (fg, muted, raised) = (theme.foreground, theme.muted_foreground, theme.background);
+    let pick = Rc::new(pick);
+    h_flex()
+        .child(
+            crate::ui::shell_segment_track(id, cx).children(items.into_iter().enumerate().map(
+                |(ix, (value, label))| {
+                    let selected = value == current;
+                    let pick = pick.clone();
+                    h_flex()
+                        .id(ElementId::NamedInteger(id.into(), ix as u64))
+                        .h_full()
+                        .px_2p5()
+                        .items_center()
+                        .rounded(px(5.))
+                        .text_sm()
+                        .when(selected, |d| {
+                            d.bg(raised)
+                                .shadow_xs()
+                                .text_color(fg)
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        })
+                        .when(!selected, |d| {
+                            d.text_color(muted).hover(move |s| s.text_color(fg))
+                        })
+                        .child(label)
+                        .on_click(move |_, _, cx| pick(value, cx))
+                },
+            )),
+        )
+        .into_any_element()
+}
+
+/// A button that opens a menu of choices (the current one checked).
+fn menu_button(id: &'static str, current: &str, items: Vec<(String, bool, Pick)>) -> AnyElement {
+    let items = Rc::new(items);
+    h_flex()
+        .child(
+            Button::new(id)
+                .small()
+                .outline()
+                .label(current.to_string())
+                .dropdown_caret(true)
+                .dropdown_menu(move |menu, _, _| {
+                    let mut menu = menu;
+                    for (label, checked, pick) in items.iter() {
+                        let pick = pick.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(label.clone())
+                                .checked(*checked)
+                                .on_click(move |_, _, cx| pick(cx)),
+                        );
+                    }
+                    menu
+                }),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]
@@ -277,5 +1315,14 @@ mod tests {
         assert_eq!(interval_text(0), "Off");
         assert_eq!(interval_text(1), "Every minute");
         assert_eq!(interval_text(10), "Every 10 minutes");
+    }
+
+    #[test]
+    fn menu_numbers() {
+        assert_eq!(thousands(500), "500");
+        assert_eq!(thousands(2000), "2,000");
+        assert_eq!(thousands(100_000), "100,000");
+        assert_eq!(font_size_label(0.0), "Theme size");
+        assert_eq!(font_size_label(13.0), "13 pt");
     }
 }

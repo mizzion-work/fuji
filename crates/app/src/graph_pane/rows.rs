@@ -265,8 +265,14 @@ pub fn commit_stash_index(refs: &[RefLabel]) -> Option<usize> {
 
 /// Relative date for the date column; same format as everywhere else
 /// (see [`crate::commit_details::relative_time`]).
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn relative_time(now: i64, t: i64) -> String {
     crate::commit_details::relative_time(t, now)
+}
+
+/// The date column: relative or absolute, as chosen in Settings.
+pub fn date_label(now: i64, t: i64) -> String {
+    crate::commit_details::when(t, now)
 }
 
 /// Absolute local date and time for tooltips: `2026-01-01 14:03:59 +0700`.

@@ -30,7 +30,7 @@ use gpui_kit::{
     relative, uniform_list,
 };
 
-use crate::commit_details::{FileTarget, file_menu, now_secs, relative_time};
+use crate::commit_details::{FileTarget, file_menu, now_secs};
 use crate::dialogs;
 use crate::diff_view::{DiffSource, DiffView};
 use crate::icons::IconName;
@@ -67,7 +67,7 @@ pub fn history_row(e: &FileHistoryEntry, requested: &str, now: i64) -> HistoryRo
         subject: e.commit.subject.clone(),
         sha: e.commit.oid.short().to_string(),
         author: e.commit.author.name.clone(),
-        when: relative_time(e.commit.author.time, now),
+        when: crate::commit_details::when(e.commit.author.time, now),
         status: e.status.letter(),
         path_note,
     }

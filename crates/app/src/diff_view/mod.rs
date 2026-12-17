@@ -271,16 +271,23 @@ impl Focusable for DiffView {
 
 impl DiffView {
     pub fn new(repo: Entity<RepoView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let subs = vec![cx.subscribe(&repo, |this, _, ev: &RepoEvent, cx| {
-            if matches!(ev, RepoEvent::ModelChanged)
-                && matches!(
-                    this.source,
-                    Some(DiffSource::WorkingCopy { .. } | DiffSource::Stash { .. })
-                )
-            {
-                this.reload(false, cx);
-            }
-        })];
+        let subs = vec![
+            // Settings ▸ Diff writes the same preferences as the toolbar.
+            cx.observe_global::<crate::state::UiPrefsStore>(|this, cx| {
+                let prefs = prefs_from_state(&crate::state::ui_prefs(cx).diff);
+                this.update_prefs(cx, |p| *p = prefs);
+            }),
+            cx.subscribe(&repo, |this, _, ev: &RepoEvent, cx| {
+                if matches!(ev, RepoEvent::ModelChanged)
+                    && matches!(
+                        this.source,
+                        Some(DiffSource::WorkingCopy { .. } | DiffSource::Stash { .. })
+                    )
+                {
+                    this.reload(false, cx);
+                }
+            }),
+        ];
         Self {
             repo,
             window: window.window_handle(),

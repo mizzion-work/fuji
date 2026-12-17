@@ -24,8 +24,11 @@ mod file_history;
 mod graph_pane;
 mod icons;
 mod instance;
+mod integrations;
 mod menubar;
 mod model;
+mod notify;
+mod outside_activity;
 mod palette;
 mod pickers;
 mod pr;
@@ -145,6 +148,7 @@ fn main() {
             gpui_kit::init(cx);
             app_icon::install();
             theme::install(cx);
+            terminal::init_terminal_config(cx);
             actions::bind_keys(cx);
             // Quit asks about unsaved editor files first (every window).
             // macOS's own terminate (Dock ▸ Quit, log out) can't be

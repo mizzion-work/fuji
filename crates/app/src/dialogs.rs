@@ -164,6 +164,24 @@ pub fn prompt(
     });
 }
 
+/// [`confirm`] for force push, hard reset and discarding changes: runs
+/// `on_ok` straight away (after the current update) when Settings ▸ General
+/// ▸ "Confirm dangerous actions" is off.
+pub fn confirm_dangerous(
+    window: &mut Window,
+    cx: &mut App,
+    title: impl Into<SharedString>,
+    message: impl Into<SharedString>,
+    ok_label: impl Into<SharedString>,
+    on_ok: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    if crate::state::ui_prefs(cx).general.confirm_dangerous {
+        confirm(window, cx, title, message, ok_label, true, on_ok);
+    } else {
+        window.defer(cx, move |window, cx| on_ok(window, cx));
+    }
+}
+
 /// Asks "are you sure?". `danger` styles the confirm button as destructive.
 pub fn confirm(
     window: &mut Window,

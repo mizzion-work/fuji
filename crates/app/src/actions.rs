@@ -57,6 +57,8 @@ gpui_kit::actions!(
         FileHistory,
         InteractiveRebase,
         ResolveConflicts,
+        OpenInEditor,
+        OpenInTerminal,
         // Edit
         Undo,
         Redo,
@@ -173,6 +175,9 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Skip Commit", SkipOperation),
             MenuItem::action("Abort Operation", AbortOperation),
             MenuItem::action("Resolve Conflicts…", ResolveConflicts),
+            MenuItem::separator(),
+            MenuItem::action("Open in Editor", OpenInEditor),
+            MenuItem::action("Open in Terminal", OpenInTerminal),
         ]),
     ]
 }
@@ -232,6 +237,10 @@ pub fn all_commands() -> Vec<CommandEntry> {
         }),
         e("Repository", "Resolve Conflicts…", || {
             Box::new(ResolveConflicts)
+        }),
+        e("Repository", "Open in Editor", || Box::new(OpenInEditor)),
+        e("Repository", "Open in Terminal", || {
+            Box::new(OpenInTerminal)
         }),
         e("Edit", "Undo", || Box::new(Undo)),
         e("Edit", "Redo", || Box::new(Redo)),

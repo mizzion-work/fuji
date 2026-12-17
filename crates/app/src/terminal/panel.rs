@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle};
 use git_core::Worktree;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
@@ -12,15 +13,16 @@ use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _}
 use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, font, px,
 };
 
-use super::profiles::TerminalConfig;
+use super::agent_events::{self, AgentSignal};
+use super::profiles::{CursorStylePref, TerminalConfig, TerminalConfigStore, terminal_config};
 use super::session::{SessionSpec, TerminalSession};
 use super::status::{TabStatus, ago};
-use super::view::{TerminalView, TerminalViewEvent, wake_channel};
+use super::view::{TerminalView, TerminalViewEvent, ViewOptions, wake_channel};
 use super::{
     ClearTerminal, CloseTerminalTab, NewAgent, NewTerminal, NextTerminalTab, PreviousTerminalTab,
     ShowAgents,
@@ -55,7 +57,8 @@ fn status_color(status: &TabStatus, cx: &App) -> Hsla {
     match status {
         TabStatus::Running => crate::theme::added(cx),
         TabStatus::Idle => cx.theme().muted_foreground,
-        TabStatus::Bell => crate::theme::modified(cx),
+        TabStatus::Bell | TabStatus::NeedsYou => crate::theme::modified(cx),
+        TabStatus::Done => crate::theme::accent(cx),
         TabStatus::Exited(e) if e.success() => cx.theme().muted_foreground,
         TabStatus::Exited(_) => crate::theme::removed(cx),
     }
@@ -70,9 +73,46 @@ struct Tab {
     _sub: Subscription,
 }
 
+/// The cursor a new or open tab starts with.
+fn cursor_style(cfg: &TerminalConfig) -> CursorStyle {
+    CursorStyle {
+        shape: match cfg.cursor {
+            CursorStylePref::Block => CursorShape::Block,
+            CursorStylePref::Bar => CursorShape::Beam,
+            CursorStylePref::Underline => CursorShape::Underline,
+        },
+        blinking: cfg.cursor_blink,
+    }
+}
+
+/// Font, keys and selection behaviour for a tab view.
+fn view_options(cfg: &TerminalConfig, cx: &App) -> ViewOptions {
+    let theme = cx.theme();
+    let family: SharedString = if cfg.font_family.trim().is_empty() {
+        theme.mono_font_family.clone()
+    } else {
+        cfg.font_family.trim().to_string().into()
+    };
+    let size = if cfg.font_size > 0.0 {
+        // View ▸ Zoom scales the theme size; a fixed size follows it too.
+        px(cfg.font_size * crate::zoom::current(cx) as f32 / 100.)
+    } else {
+        theme.mono_font_size
+    };
+    ViewOptions {
+        font: font(family),
+        font_size: size,
+        option_as_meta: cfg.option_as_meta,
+        copy_on_select: cfg.copy_on_select,
+        cursor_blink: cfg.cursor_blink,
+    }
+}
+
 pub struct TerminalPanel {
     focus_handle: FocusHandle,
-    config: TerminalConfig,
+    window: AnyWindowHandle,
+    /// Settings the open tabs were last given.
+    applied: Option<(ViewOptions, usize, CursorStyle)>,
     tabs: Vec<Tab>,
     active: usize,
     show_agents: bool,
@@ -88,8 +128,10 @@ pub struct TerminalPanel {
 }
 
 impl TerminalPanel {
-    pub fn new(repo_view: Entity<RepoView>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(repo_view: Entity<RepoView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let subs = vec![
+            cx.observe_global::<TerminalConfigStore>(|this, cx| this.apply_config(cx)),
+            cx.observe_global::<crate::state::UiPrefsStore>(|this, cx| this.apply_config(cx)),
             cx.subscribe(&repo_view, |this, rv, ev: &RepoEvent, cx| {
                 if matches!(ev, RepoEvent::ModelChanged) {
                     let (worktrees, root) = {
@@ -128,7 +170,8 @@ impl TerminalPanel {
         });
         Self {
             focus_handle: cx.focus_handle(),
-            config: TerminalConfig::load(),
+            window: window.window_handle(),
+            applied: None,
             tabs: Vec::new(),
             active: 0,
             show_agents: false,
@@ -144,8 +187,23 @@ impl TerminalPanel {
         }
     }
 
-    pub fn config(&self) -> &TerminalConfig {
-        &self.config
+    /// Gives open tabs the current settings (scrollback and the default
+    /// cursor apply to the running terminal too).
+    fn apply_config(&mut self, cx: &mut Context<Self>) {
+        let cfg = terminal_config(cx);
+        let next = (view_options(&cfg, cx), cfg.scrollback, cursor_style(&cfg));
+        if self.applied.as_ref() == Some(&next) {
+            return;
+        }
+        for tab in &self.tabs {
+            let (options, scrollback, cursor) = next.clone();
+            tab.view.update(cx, |v, cx| {
+                v.session().set_options(scrollback, cursor);
+                v.set_options(options, cx);
+            });
+        }
+        self.applied = Some(next);
+        cx.notify();
     }
 
     /// Number of open terminal tabs.
@@ -162,11 +220,61 @@ impl TerminalPanel {
         if self.tabs.is_empty() {
             return;
         }
+        self.poll_agents(cx);
         let statuses = self.statuses(cx);
         if statuses != self.last_statuses || self.show_agents {
             self.last_statuses = statuses;
             cx.notify();
         }
+    }
+
+    /// Reads what each tab's agent said and tells the user about questions
+    /// and finished turns in tabs they are not looking at.
+    fn poll_agents(&mut self, cx: &mut Context<Self>) {
+        let mut notes = Vec::new();
+        for tab in &self.tabs {
+            let signals = tab.view.update(cx, |v, cx| v.poll_agent(cx));
+            for signal in signals {
+                notes.push((tab.id, signal));
+            }
+        }
+        if notes.is_empty() {
+            return;
+        }
+        let general = crate::state::ui_prefs(cx).general;
+        let labels: Vec<(u64, String, FocusHandle)> = self
+            .tabs
+            .iter()
+            .map(|t| (t.id, self.label(t, cx), t.view.focus_handle(cx)))
+            .collect();
+        let _ = cx.update_window(self.window, |_, window, cx| {
+            for (id, signal) in notes {
+                let Some((_, label, focus)) = labels.iter().find(|(i, _, _)| *i == id) else {
+                    continue;
+                };
+                // Looking at it already: nothing to say.
+                if window.is_window_active() && focus.is_focused(window) {
+                    continue;
+                }
+                let (wanted, title, fallback) = match &signal {
+                    AgentSignal::NeedsYou(text) => {
+                        (general.notify_agent_needs_you, "An agent needs you", text)
+                    }
+                    AgentSignal::Finished(text) => {
+                        (general.notify_agent_finished, "An agent finished", text)
+                    }
+                    AgentSignal::Working => continue,
+                };
+                if !wanted {
+                    continue;
+                }
+                let body = match fallback {
+                    Some(t) => format!("{label}: {t}"),
+                    None => label.clone(),
+                };
+                crate::notify::notify(title, &body, window, cx);
+            }
+        });
     }
 
     /// Opens a terminal tab in `cwd` running the login shell, or `command`
@@ -179,8 +287,29 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<TerminalView>> {
-        let mut spec = SessionSpec::shell(cwd, command.clone());
-        spec.scrollback = self.config.scrollback;
+        let cfg = terminal_config(cx);
+        let id = self.next_id;
+        // Known agents report to fuji (hooks / notifications) when allowed.
+        let mut run = command.clone();
+        let mut events = None;
+        if cfg.agent_hooks
+            && let Some(cmd) = command.as_deref()
+        {
+            let settings = agent_events::hooks_dir()
+                .and_then(|dir| agent_events::ensure_hook_files(&dir).ok());
+            if let Some(settings) = settings {
+                let (with_hooks, agent) = agent_events::with_agent_hooks(cmd, &settings);
+                if agent.is_some() {
+                    run = Some(with_hooks);
+                    events = agent_events::new_events_file(id).ok();
+                }
+            }
+        }
+        let mut spec = SessionSpec::shell(cwd, run);
+        spec.command = command.clone();
+        spec.scrollback = cfg.scrollback;
+        spec.cursor = cursor_style(&cfg);
+        spec.agent_events = events;
         let (wake, rx) = wake_channel();
         let session = match TerminalSession::spawn(spec, super::cells::Palette::dark(), wake) {
             Ok(s) => s,
@@ -192,26 +321,13 @@ impl TerminalPanel {
                 return None;
             }
         };
-        let theme = cx.theme();
-        let family: SharedString = if self.config.font_family.trim().is_empty() {
-            theme.mono_font_family.clone()
-        } else {
-            self.config.font_family.clone().into()
-        };
-        let size = if self.config.font_size > 0.0 {
-            px(self.config.font_size)
-        } else {
-            theme.mono_font_size
-        };
-        let option_as_meta = self.config.option_as_meta;
-        let view =
-            cx.new(|cx| TerminalView::new(session, rx, font(family), size, option_as_meta, cx));
+        let options = view_options(&cfg, cx);
+        let view = cx.new(|cx| TerminalView::new(session, rx, options, cx));
         let sub = cx.subscribe(&view, |this, _, _: &TerminalViewEvent, cx| {
             this.last_statuses = this.statuses(cx);
             cx.notify();
         });
-        let name = name.unwrap_or_else(|| self.config.name_for(command.as_deref()));
-        let id = self.next_id;
+        let name = name.unwrap_or_else(|| cfg.name_for(command.as_deref()));
         self.next_id += 1;
         self.tabs.push(Tab {
             id,
@@ -245,7 +361,37 @@ impl TerminalPanel {
     }
 
     /// Closes a tab; its processes get hung up when the session drops.
-    pub fn close(&mut self, index: usize, cx: &mut Context<Self>) {
+    /// With Settings ▸ Terminal ▸ "Ask before closing…", a tab that still
+    /// runs a program asks first.
+    pub fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else {
+            return;
+        };
+        if terminal_config(cx).confirm_close_running && tab.view.read(cx).has_running_program() {
+            let id = tab.id;
+            let name = tab.name.clone();
+            let panel = cx.entity().downgrade();
+            crate::dialogs::confirm(
+                window,
+                cx,
+                "Close this terminal?",
+                format!("{name} is still running. Closing the tab stops it."),
+                "Close",
+                true,
+                move |_, cx| {
+                    let _ = panel.update(cx, |p, cx| {
+                        if let Some(i) = p.index_of(id) {
+                            p.close_now(i, cx);
+                        }
+                    });
+                },
+            );
+            return;
+        }
+        self.close_now(index, cx);
+    }
+
+    fn close_now(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.tabs.len() {
             return;
         }
@@ -260,9 +406,9 @@ impl TerminalPanel {
         cx.notify();
     }
 
-    pub fn close_active(&mut self, cx: &mut Context<Self>) {
+    pub fn close_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tabs.is_empty() {
-            self.close(self.active, cx);
+            self.close(self.active, window, cx);
         }
     }
 
@@ -376,10 +522,10 @@ impl TerminalPanel {
                     .justify_center()
                     .rounded_sm()
                     .hover(move |s| s.bg(close_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         if let Some(i) = this.index_of(id) {
-                            this.close(i, cx);
+                            this.close(i, window, cx);
                         }
                     }))
                     .child(Icon::new(IconName::Close).size(px(12.)).text_color(muted)),
@@ -599,7 +745,9 @@ impl Render for TerminalPanel {
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(cx.theme().background)
-            .on_action(cx.listener(|this, _: &CloseTerminalTab, _, cx| this.close_active(cx)))
+            .on_action(
+                cx.listener(|this, _: &CloseTerminalTab, window, cx| this.close_active(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &ClearTerminal, _, cx| this.clear_active(cx)))
             .on_action(cx.listener(|this, _: &NextTerminalTab, _, cx| this.cycle(1, cx)))
             .on_action(cx.listener(|this, _: &PreviousTerminalTab, _, cx| this.cycle(-1, cx)))

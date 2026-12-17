@@ -83,6 +83,12 @@ gpui_kit::assets::icon_assets!(
         Pause,
         Merge,
         Trash,
+        // Settings
+        SlidersHorizontal,
+        Blocks,
+        Bell,
+        Plus,
+        X,
     ]
 );
 

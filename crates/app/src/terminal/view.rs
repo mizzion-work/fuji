@@ -35,11 +35,12 @@ use gpui_kit::{
     TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, outline, point, px, relative, size,
 };
 
+use super::agent_events::AgentSignal;
 use super::cells::{Frame, Palette, mix};
 use super::ime::{self, Edit, ImeState, KeyRoute};
 use super::keys::KeyMode;
 use super::session::{TerminalSession, rgb_from_hsla};
-use super::status::TabStatus;
+use super::status::{AgentState, TabStatus};
 use super::{ClearTerminal, TerminalCopy, TerminalPaste};
 
 /// Space around the grid.
@@ -50,6 +51,19 @@ const PADDING: f32 = 4.0;
 pub enum TerminalViewEvent {
     StatusChanged,
 }
+
+/// Look and behaviour taken from the terminal settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewOptions {
+    pub font: Font,
+    pub font_size: Pixels,
+    pub option_as_meta: bool,
+    pub copy_on_select: bool,
+    pub cursor_blink: bool,
+}
+
+/// How long the cursor stays on (and off) while blinking.
+const BLINK: Duration = Duration::from_millis(530);
 
 /// Cell geometry of the last painted frame (for mouse hit-testing).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -85,6 +99,12 @@ pub struct TerminalView {
     font: Font,
     font_size: Pixels,
     option_as_meta: bool,
+    copy_on_select: bool,
+    cursor_blink: bool,
+    /// Blink phase: the cursor is drawn while true.
+    blink_on: bool,
+    last_blink_reset: Instant,
+    agent: AgentState,
     palette: Palette,
     layout: Option<GridLayout>,
     /// Viewport (line, column) of the terminal cursor in the last frame.
@@ -95,6 +115,7 @@ pub struct TerminalView {
     scroll_remainder: f32,
     last_status: Option<TabStatus>,
     _wake_task: Task<()>,
+    _blink_task: Task<()>,
 }
 
 impl EventEmitter<TerminalViewEvent> for TerminalView {}
@@ -120,9 +141,7 @@ impl TerminalView {
     pub fn new(
         session: Arc<TerminalSession>,
         mut wake: mpsc::UnboundedReceiver<()>,
-        font: Font,
-        font_size: Pixels,
-        option_as_meta: bool,
+        options: ViewOptions,
         cx: &mut Context<Self>,
     ) -> Self {
         let wake_task = cx.spawn(async move |this, cx| {
@@ -137,12 +156,25 @@ impl TerminalView {
                 }
             }
         });
+        let blink_task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(BLINK).await;
+                if this.update(cx, |v, cx| v.blink(cx)).is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             session,
             focus_handle: cx.focus_handle(),
-            font,
-            font_size,
-            option_as_meta,
+            font: options.font,
+            font_size: options.font_size,
+            option_as_meta: options.option_as_meta,
+            copy_on_select: options.copy_on_select,
+            cursor_blink: options.cursor_blink,
+            blink_on: true,
+            last_blink_reset: Instant::now(),
+            agent: AgentState::Quiet,
             palette: Palette::dark(),
             layout: None,
             caret: None,
@@ -151,7 +183,58 @@ impl TerminalView {
             scroll_remainder: 0.0,
             last_status: None,
             _wake_task: wake_task,
+            _blink_task: blink_task,
         }
+    }
+
+    /// New settings for an open tab (font, keys, cursor, selection).
+    pub fn set_options(&mut self, options: ViewOptions, cx: &mut Context<Self>) {
+        self.font = options.font;
+        self.font_size = options.font_size;
+        self.option_as_meta = options.option_as_meta;
+        self.copy_on_select = options.copy_on_select;
+        self.cursor_blink = options.cursor_blink;
+        self.blink_on = true;
+        cx.notify();
+    }
+
+    fn blink(&mut self, cx: &mut Context<Self>) {
+        // Only the focused, idle cursor blinks; typing shows it steadily.
+        let blinking = self.cursor_blink
+            && self.session.with_term(|t| t.cursor_style().blinking)
+            && self.last_blink_reset.elapsed() >= BLINK;
+        let next = !blinking || !self.blink_on;
+        if next != self.blink_on {
+            self.blink_on = next;
+            cx.notify();
+        }
+    }
+
+    fn reset_blink(&mut self) {
+        self.blink_on = true;
+        self.last_blink_reset = Instant::now();
+    }
+
+    /// Takes what the agent said since the last call and updates the
+    /// tab's state; returns the signals for notifications.
+    pub fn poll_agent(&mut self, cx: &mut Context<Self>) -> Vec<AgentSignal> {
+        let signals = self.session.take_agent_signals();
+        for signal in &signals {
+            self.agent = match signal {
+                AgentSignal::Working => AgentState::Quiet,
+                AgentSignal::NeedsYou(_) => AgentState::NeedsYou,
+                AgentSignal::Finished(_) => AgentState::Done,
+            };
+        }
+        if !signals.is_empty() {
+            self.emit_if_changed(cx);
+        }
+        signals
+    }
+
+    /// True while a program other than an idle shell runs in the tab.
+    pub fn has_running_program(&self) -> bool {
+        self.session.has_running_program()
     }
 
     pub fn session(&self) -> &Arc<TerminalSession> {
@@ -161,13 +244,28 @@ impl TerminalView {
     /// Status for the tab label.
     pub fn status(&self) -> TabStatus {
         let s = &self.session;
-        TabStatus::compute(Instant::now(), s.last_output(), s.bell(), s.exit().as_ref())
+        TabStatus::compute(
+            Instant::now(),
+            s.last_output(),
+            s.bell(),
+            s.exit().as_ref(),
+            self.agent,
+        )
     }
 
-    /// Forgets the bell (the user looked at the tab).
+    /// Forgets the bell and a finished agent's "done" (the user looked at
+    /// the tab). "Needs you" stays until they type.
     pub fn acknowledge(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
         if self.session.bell() {
             self.session.clear_bell();
+            changed = true;
+        }
+        if self.agent == AgentState::Done {
+            self.agent = AgentState::Quiet;
+            changed = true;
+        }
+        if changed {
             self.emit_if_changed(cx);
         }
     }
@@ -244,7 +342,12 @@ impl TerminalView {
         }
         self.session.with_term(|t| t.selection = None);
         self.session.input(bytes);
+        if self.agent == AgentState::NeedsYou {
+            self.agent = AgentState::Quiet;
+        }
         self.acknowledge(cx);
+        self.emit_if_changed(cx);
+        self.reset_blink();
         cx.notify();
     }
 
@@ -350,11 +453,17 @@ impl TerminalView {
             return;
         }
         self.selecting = false;
-        self.session.with_term(|t| {
+        let copied = self.session.with_term(|t| {
             if t.selection.as_ref().is_some_and(|s| s.is_empty()) {
                 t.selection = None;
             }
+            t.selection.as_ref().and_then(|_| t.selection_to_string())
         });
+        if self.copy_on_select
+            && let Some(text) = copied.filter(|t| !t.is_empty())
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
         cx.notify();
     }
 
@@ -517,6 +626,8 @@ impl Element for TerminalElement {
         let font = view.font.clone();
         let font_size = view.font_size;
         let palette = view.palette;
+        // The blink's "off" phase draws no cursor at all.
+        let cursor_hidden = focused && !view.blink_on;
         let focus_handle = view.focus_handle.clone();
         let marked = view
             .ime
@@ -540,7 +651,7 @@ impl Element for TerminalElement {
         let rows = ((avail_h / line_h).floor() as u16).max(1);
         session.resize(cols, rows, cell_w.round() as u16, line_h as u16);
 
-        let frame = session.with_term(|t| Frame::build(t, &palette, focused));
+        let frame = session.with_term(|t| Frame::build(t, &palette, focused && !cursor_hidden));
 
         let mut rects = Vec::new();
         let mut texts = Vec::new();
@@ -637,26 +748,29 @@ impl Element for TerminalElement {
                 }
             });
 
-        let cursor = frame.cursor.filter(|c| !c.in_runs).map(|c| {
-            let x = origin.x + px(c.col as f32 * cell_w);
-            let y = origin.y + px(c.line as f32 * line_h);
-            let w = px(c.cells as f32 * cell_w);
-            let color = to_hsla(c.color);
-            match c.shape {
-                CursorShape::Beam => {
-                    fill(Bounds::new(point(x, y), size(px(2.0), line_height)), color)
+        let cursor = frame
+            .cursor
+            .filter(|c| !c.in_runs && !cursor_hidden)
+            .map(|c| {
+                let x = origin.x + px(c.col as f32 * cell_w);
+                let y = origin.y + px(c.line as f32 * line_h);
+                let w = px(c.cells as f32 * cell_w);
+                let color = to_hsla(c.color);
+                match c.shape {
+                    CursorShape::Beam => {
+                        fill(Bounds::new(point(x, y), size(px(2.0), line_height)), color)
+                    }
+                    CursorShape::Underline => fill(
+                        Bounds::new(point(x, y + line_height - px(2.0)), size(w, px(2.0))),
+                        color,
+                    ),
+                    _ => outline(
+                        Bounds::new(point(x, y), size(w, line_height)),
+                        color,
+                        gpui_kit::BorderStyle::Solid,
+                    ),
                 }
-                CursorShape::Underline => fill(
-                    Bounds::new(point(x, y + line_height - px(2.0)), size(w, px(2.0))),
-                    color,
-                ),
-                _ => outline(
-                    Bounds::new(point(x, y), size(w, line_height)),
-                    color,
-                    gpui_kit::BorderStyle::Solid,
-                ),
-            }
-        });
+            });
 
         let layout = GridLayout {
             origin,

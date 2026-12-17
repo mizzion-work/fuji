@@ -8,6 +8,7 @@
 
 pub mod cli;
 pub mod error;
+pub mod identity;
 pub mod repo;
 pub mod types;
 

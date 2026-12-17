@@ -142,7 +142,7 @@ pub fn discard(_rv: Rv, tracked: Vec<String>, untracked: Vec<String>, window: &m
         op_label("Discard", &all)
     };
     let this = cx.entity().downgrade();
-    dialogs::confirm(window, cx, title, message, ok, true, move |window, cx| {
+    dialogs::confirm_dangerous(window, cx, title, message, ok, move |window, cx| {
         let (tracked, untracked, label) = (tracked.clone(), untracked.clone(), label.clone());
         this.update(cx, |rv, cx| {
             rv.run_git_op(
@@ -248,6 +248,8 @@ pub fn line_action(
 /// Open with the default app, or show in the file manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenKind {
+    /// Only tests use it now (files open in the editor from Settings).
+    #[cfg_attr(not(test), allow(dead_code))]
     Open,
     Reveal,
 }

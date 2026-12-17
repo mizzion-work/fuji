@@ -242,6 +242,15 @@ impl ChangesPane {
             cx.subscribe_in(&diff, window, |this, _, ev: &DiffViewEvent, window, cx| {
                 this.on_diff_event(ev, window, cx)
             }),
+            // Settings ▸ Diff sets list/tree and the order too.
+            cx.observe_global::<crate::state::UiPrefsStore>(|this, cx| {
+                let (view, sort) = layout_from_prefs(&crate::state::ui_prefs(cx).changes);
+                if (view, sort) != (this.view, this.sort) {
+                    this.view = view;
+                    this.sort = sort;
+                    this.relayout(cx);
+                }
+            }),
             cx.subscribe_in(
                 &summary,
                 window,
@@ -668,7 +677,7 @@ impl ChangesPane {
             MenuCmd::Ignore(pattern, target) => self
                 .repo
                 .update(cx, |rv, cx| ops::ignore(rv, pattern, target, window, cx)),
-            MenuCmd::Open(p) => ops::open_path(ops::OpenKind::Open, workdir.join(p), window, cx),
+            MenuCmd::Open(p) => crate::integrations::open_in_editor(workdir.join(p), window, cx),
             MenuCmd::OpenInEditor(p) => {
                 crate::editor::open_file(&self.repo, p.into(), None, window, cx)
             }

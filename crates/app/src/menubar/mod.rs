@@ -37,11 +37,14 @@ struct MenuBar {
     closed_at: Option<Instant>,
     /// The repository last picked in the popover's switcher.
     selected: Option<PathBuf>,
+    /// Whether the icon should be in the menu bar (the Settings switch).
+    shown: bool,
 }
 
 impl Global for MenuBar {}
 
-/// Installs the menu bar icon (macOS only). Call once at startup.
+/// Sets up the menu bar icon (macOS only). Call once at startup; the icon
+/// shows while Settings ▸ General ▸ "Menu bar icon" is on.
 pub fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new(
         "escape",
@@ -49,6 +52,28 @@ pub fn init(cx: &mut App) {
         Some("MenuBarPopover"),
     )]);
     cx.set_global(MenuBar::default());
+    set_visible(crate::state::menu_bar_icon(cx), cx);
+}
+
+/// Puts the icon in the menu bar or takes it out (closing the popover).
+pub fn set_visible(on: bool, cx: &mut App) {
+    let Some(mb) = cx.try_global::<MenuBar>() else {
+        return;
+    };
+    if mb.shown == on {
+        return;
+    }
+    cx.global_mut::<MenuBar>().shown = on;
+    if !on {
+        if let Some(window) = cx.global_mut::<MenuBar>().popover.take() {
+            let _ = window.update(cx, |_, window, cx| close(window, cx));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            cx.global_mut::<MenuBar>()._item = None;
+        }
+        return;
+    }
     #[cfg(target_os = "macos")]
     {
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<layout::Anchor>();

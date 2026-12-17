@@ -383,7 +383,10 @@ impl Workspace {
                     apply_theme(ThemePref::System, window, cx);
                 }
             }),
-            cx.observe_global::<crate::state::UiPrefsStore>(|this, cx| this.schedule_save(cx)),
+            cx.observe_global::<crate::state::UiPrefsStore>(|this, cx| {
+                apply_general_prefs(cx);
+                this.schedule_save(cx);
+            }),
             cx.on_app_quit(|this, cx| {
                 this.save_now(cx);
                 async {}
@@ -573,6 +576,20 @@ impl Workspace {
                     this.schedule_save(cx);
                 }
                 RepoEvent::ModelChanged => cx.notify(), // tab title
+                RepoEvent::OutsideActivity(lines) => {
+                    let in_front = window.is_window_active()
+                        && this.tabs.get(this.active).is_some_and(|t| t.view == *view);
+                    if !in_front && crate::state::ui_prefs(cx).general.notify_agent_commits {
+                        let name = view
+                            .read(cx)
+                            .repo()
+                            .workdir
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        crate::notify::notify(&name, &lines.join("\n"), window, cx);
+                    }
+                }
                 _ => {}
             },
         );
@@ -1086,10 +1103,9 @@ impl Workspace {
                     }
                 }
                 Ok(Ok(None)) | Err(_) => {}
-                Ok(Err(e)) => window.push_notification(
-                    Notification::error(e.to_string()).title(title),
-                    cx,
-                ),
+                Ok(Err(e)) => {
+                    window.push_notification(Notification::error(e.to_string()).title(title), cx)
+                }
             })
             .ok();
         })
@@ -1099,7 +1115,12 @@ impl Workspace {
     /// Opens `dir` as a repository, or, when it isn't one but holds some
     /// (up to two levels down), opens them as one tab group named after the
     /// folder. Repositories already open join that group if they have none.
-    pub fn open_folder_or_repo(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_folder_or_repo(
+        &mut self,
+        dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn_in(window, async move |this, cx| {
             let scan = dir.clone();
             let found = cx
@@ -1918,7 +1939,18 @@ pub fn apply_theme(pref: ThemePref, window: &mut Window, cx: &mut App) {
         ThemePref::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
     }
     // A theme change may reset the font sizes: keep the zoom level.
+    apply_general_prefs(cx);
+}
+
+/// Settings that live outside a view: zoom, the date style and the menu
+/// bar icon.
+pub fn apply_general_prefs(cx: &mut App) {
+    let general = crate::state::ui_prefs(cx).general;
+    crate::commit_details::set_absolute_dates(
+        general.dates == crate::state::DateStylePref::Absolute,
+    );
     crate::zoom::apply(cx);
+    crate::menubar::set_visible(general.menu_bar_icon, cx);
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {

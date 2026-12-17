@@ -545,14 +545,13 @@ fn reset(rv: Rv, to: Oid, mode: ResetMode, window: &mut Window, cx: Cx) {
         return;
     }
     let this = weak(cx);
-    dialogs::confirm(
+    dialogs::confirm_dangerous(
         window,
         cx,
         title,
         "A hard reset discards every uncommitted change to tracked files. \
          The branch move can be undone with ⌘Z; discarded changes cannot.",
         "Reset Hard",
-        true,
         move |window, cx| {
             let go = go.clone();
             run(&this, window, cx, move |rv, window, cx| go(rv, window, cx));

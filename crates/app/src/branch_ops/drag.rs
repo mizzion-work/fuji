@@ -417,7 +417,7 @@ pub fn run_action(rv: Rv, action: DragAction, mode: MergeMode, window: &mut Wind
                 return;
             }
             let this = cx.entity().downgrade();
-            dialogs::confirm(
+            dialogs::confirm_dangerous(
                 window,
                 cx,
                 format!("Force push {source} to {remote}/{remote_branch}?"),
@@ -427,7 +427,6 @@ pub fn run_action(rv: Rv, action: DragAction, mode: MergeMode, window: &mut Wind
                      This cannot be undone from here."
                 ),
                 "Force Push",
-                true,
                 move |window, cx| {
                     let (s, r, b) = (source.clone(), remote.clone(), remote_branch.clone());
                     run(&this, window, cx, move |rv, window, cx| {

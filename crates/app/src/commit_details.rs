@@ -87,6 +87,43 @@ pub fn now_secs() -> i64 {
 /// history and rebase views all call this, so one commit never reads
 /// "6 days ago" in one place and "7 days ago" in another. Units are
 /// whole and rounded down, as `git log --date=relative` does.
+/// Settings ▸ General ▸ Dates: absolute dates in lists instead of "3 hours
+/// ago". Process-wide because the list labels are built without an `App`.
+static ABSOLUTE_DATES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Sets the date style used by [`when`].
+pub fn set_absolute_dates(on: bool) {
+    ABSOLUTE_DATES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A date for a list column, in the style chosen in Settings.
+pub fn when(then: i64, now: i64) -> String {
+    if ABSOLUTE_DATES.load(std::sync::atomic::Ordering::Relaxed) {
+        short_date_in(then, now, &chrono::Local)
+    } else {
+        relative_time(then, now)
+    }
+}
+
+/// "Oct 19, 11:24" this year, "Oct 19, 2025" for older dates.
+pub fn short_date_in<Tz: chrono::TimeZone>(ts: i64, now: i64, tz: &Tz) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    use chrono::Datelike as _;
+    let (Some(t), Some(n)) = (
+        tz.timestamp_opt(ts, 0).single(),
+        tz.timestamp_opt(now, 0).single(),
+    ) else {
+        return ts.to_string();
+    };
+    if t.year() == n.year() {
+        t.format("%b %-d, %H:%M").to_string()
+    } else {
+        t.format("%b %-d, %Y").to_string()
+    }
+}
+
 pub fn relative_time(then: i64, now: i64) -> String {
     let d = now - then;
     if d < -60 {
@@ -1910,11 +1947,7 @@ impl CommitDetails {
                     .gap_2()
                     .text_xs()
                     .child(crate::ui::graph_kv_label("Dates", cx))
-                    .child(format!(
-                        "{} – {}",
-                        relative_time(from, now),
-                        relative_time(to, now)
-                    )),
+                    .child(format!("{} – {}", when(from, now), when(to, now))),
             );
         }
         col = col.child(
@@ -2493,6 +2526,12 @@ mod tests {
     #[test]
     fn relative_times() {
         let now = 1_000_000_000;
+        let utc = chrono::Utc;
+        // 2026-10-19 11:24 UTC, shown from later that year and from 2027.
+        let t = 1_792_409_040;
+        assert_eq!(short_date_in(t, t + 86_400, &utc), "Oct 19, 11:24");
+        assert_eq!(short_date_in(t, t + 200 * 86_400, &utc), "Oct 19, 2026");
+        assert_eq!(when(now - 60, now), "1 min ago");
         assert_eq!(relative_time(now, now), "just now");
         assert_eq!(relative_time(now + 30, now), "just now");
         assert_eq!(relative_time(now + 3600, now), "in the future");

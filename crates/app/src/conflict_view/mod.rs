@@ -980,29 +980,7 @@ impl FileData {
 
 /// Opens `path` in the default text editor.
 fn launch_editor(path: PathBuf, window: &mut Window, cx: &mut App) {
-    let (program, args): (&str, Vec<std::ffi::OsString>) = match std::env::consts::OS {
-        "macos" => ("open", vec!["-t".into(), path.clone().into()]),
-        "windows" => ("notepad", vec![path.clone().into()]),
-        _ => ("xdg-open", vec![path.clone().into()]),
-    };
-    match std::process::Command::new(program)
-        .args(&args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    {
-        Ok(mut child) => cx
-            .background_spawn(async move {
-                let _ = child.wait();
-            })
-            .detach(),
-        Err(e) => window.push_notification(
-            Notification::error(format!("Could not run {program}: {e}"))
-                .title(format!("Open {}", path.display())),
-            cx,
-        ),
-    }
+    crate::integrations::open_in_editor(path, window, cx);
 }
 
 // ---------------------------------------------------------------- rendering

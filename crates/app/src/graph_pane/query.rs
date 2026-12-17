@@ -258,8 +258,19 @@ pub fn wants_more(visible_end: usize, total: usize, complete: bool, in_flight: b
 }
 
 /// The next page size after `limit`, or `None` when `cap` is reached.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn next_limit(limit: usize, cap: usize) -> Option<usize> {
-    (limit < cap).then(|| (limit + PAGE).min(cap))
+    next_limit_by(limit, PAGE, cap)
+}
+
+/// [`next_limit`] with pages of `page` commits.
+pub fn next_limit_by(limit: usize, page: usize, cap: usize) -> Option<usize> {
+    (limit < cap).then(|| (limit + page.max(1)).min(cap))
+}
+
+/// Commits per page (Settings ▸ Graph).
+pub fn page(cx: &gpui_kit::App) -> usize {
+    crate::state::ui_prefs(cx).graph.commits_per_page
 }
 
 /// Paging state of a pending `Reveal`: what to do once the data changed.

@@ -128,7 +128,7 @@ pub fn hunk_label(h: &BlameHunk, now: i64) -> HunkLabel {
     }
     HunkLabel {
         author: h.author.name.clone(),
-        when: relative_time(h.author.time, now),
+        when: crate::commit_details::when(h.author.time, now),
         sha: h.oid.short().to_string(),
         summary: h.summary.clone(),
     }

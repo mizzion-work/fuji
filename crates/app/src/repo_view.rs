@@ -54,6 +54,9 @@ pub enum RepoEvent {
     LayoutChanged,
     /// A git operation started or finished (status bar, disabled buttons).
     OperationsChanged,
+    /// Commits or pushes made outside Fuji (e.g. by an agent in a terminal):
+    /// one line each.
+    OutsideActivity(Vec<String>),
 }
 
 /// What the centre pane shows.
@@ -186,6 +189,9 @@ pub struct RepoView {
     terminal_visible: bool,
     running: Vec<RunningOp>,
     next_op_id: u64,
+    /// When Fuji's own last git operation finished (its ref moves aren't
+    /// outside activity).
+    last_op_end: Option<std::time::Instant>,
     loading: bool,
     load_error: Option<SharedString>,
     queued_scope: RefreshScope,
@@ -241,8 +247,10 @@ impl RepoView {
             }
         });
 
+        let mut model = RepoModel::empty(repo);
+        model.commit_limit = crate::state::ui_prefs(cx).graph.commits_per_page;
         let mut view = Self {
-            model: RepoModel::empty(repo),
+            model,
             net,
             focus_handle: cx.focus_handle(),
             layout: cx.new(|_| ResizableState::default()),
@@ -260,6 +268,7 @@ impl RepoView {
             terminal_visible: false,
             running: Vec::new(),
             next_op_id: 1,
+            last_op_end: None,
             loading: false,
             load_error: None,
             queued_scope: RefreshScope::NONE,
@@ -419,6 +428,52 @@ impl RepoView {
 
     // ----------------------------------------------------------- loading
 
+    /// Emits [`RepoEvent::OutsideActivity`] for commits / pushes that moved
+    /// branches since `before`, unless Fuji itself is (or just was) running
+    /// a git operation.
+    fn report_outside_activity(
+        &mut self,
+        before: &crate::outside_activity::Tips,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::outside_activity::{Activity, Tips, diff};
+        use std::time::Duration;
+        let Some(refs) = self.model.refs.as_ref() else {
+            return;
+        };
+        let recent = |t: Option<std::time::Instant>, secs| {
+            t.is_some_and(|t| t.elapsed() < Duration::from_secs(secs))
+        };
+        if !self.running.is_empty() || recent(self.last_op_end, 5) {
+            return;
+        }
+        let fetched =
+            self.background_fetch.running || recent(self.background_fetch.last_success, 10);
+        let lines: Vec<String> = diff(before, &Tips::of(refs))
+            .into_iter()
+            .filter_map(|a| match a {
+                Activity::Committed { branch, oid } => {
+                    let subject = self
+                        .model
+                        .commits
+                        .iter()
+                        .find(|c| c.oid == oid)
+                        .map(|c| c.subject.clone());
+                    Some(match subject {
+                        Some(s) => format!("New commit on {branch}: {s}"),
+                        None => format!("New commit on {branch}"),
+                    })
+                }
+                Activity::Pushed { branch, remote } => {
+                    (!fetched).then(|| format!("Pushed {branch} to {remote}"))
+                }
+            })
+            .collect();
+        if !lines.is_empty() {
+            cx.emit(RepoEvent::OutsideActivity(lines));
+        }
+    }
+
     /// Reloads `scope` in the background. Calls while a load runs are merged
     /// into one follow-up load.
     pub fn refresh(&mut self, scope: RefreshScope, cx: &mut Context<Self>) {
@@ -442,7 +497,15 @@ impl RepoView {
                 match result {
                     Ok(loaded) => {
                         let before = this.model.selection.clone();
+                        let tips_before = this
+                            .model
+                            .refs
+                            .as_ref()
+                            .map(crate::outside_activity::Tips::of);
                         this.model.apply(loaded);
+                        if let Some(tips) = tips_before {
+                            this.report_outside_activity(&tips, cx);
+                        }
                         if first_load {
                             this.model.selection = Selection::initial(&this.model);
                         }
@@ -471,7 +534,7 @@ impl RepoView {
         if self.loading || self.model.history_complete() {
             return;
         }
-        self.model.commit_limit += model::DEFAULT_COMMIT_LIMIT;
+        self.model.commit_limit += crate::state::ui_prefs(cx).graph.commits_per_page;
         self.refresh(
             RefreshScope {
                 commits: true,
@@ -588,6 +651,7 @@ impl RepoView {
             drop(progress_task);
             this.update_in(cx, |this, window, cx| {
                 this.running.retain(|r| r.id != id);
+                this.last_op_end = Some(std::time::Instant::now());
                 cx.emit(RepoEvent::OperationsChanged);
                 let out = match result {
                     Ok(value) => Some(then(this, value, window, cx)),
@@ -687,10 +751,13 @@ impl RepoView {
             Some(b) => format!("Pull {b}"),
             None => "Pull".into(),
         };
+        let pref = crate::state::ui_prefs(cx).general.pull;
         self.run_git_op(
             GitOp::undoable(label),
             move |ctx| {
-                let mode = mode.unwrap_or_else(|| pull_mode(&ctx.repo));
+                // The toolbar's Pull menu picks a mode; the button follows
+                // Settings ▸ General ▸ Pull button.
+                let mode = mode.unwrap_or_else(|| pull_mode_for(pref, &ctx.repo));
                 git_core::remote::pull(&ctx.repo, mode, &ctx.net, &mut ctx.progress_sink())?;
                 Ok(())
             },
@@ -917,6 +984,17 @@ pub fn push_branch(
     .detach();
 }
 
+/// Settings ▸ General ▸ Default pull, or git's config when it says so.
+fn pull_mode_for(pref: crate::state::PullPref, repo: &Repo) -> PullMode {
+    use crate::state::PullPref;
+    match pref {
+        PullPref::GitConfig => pull_mode(repo),
+        PullPref::FfOnly => PullMode::FfOnly,
+        PullPref::Merge => PullMode::Merge,
+        PullPref::Rebase => PullMode::Rebase,
+    }
+}
+
 /// `pull.rebase` / `pull.ff` decide how to integrate, like `git pull`.
 fn pull_mode(repo: &Repo) -> PullMode {
     let rebase = repo.config_get("pull.rebase").ok().flatten();
@@ -1040,6 +1118,12 @@ impl Render for RepoView {
             }))
             .on_action(cx.listener(|_, _: &InteractiveRebase, w, cx| {
                 crate::rebase_view::open_default(cx.entity(), w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenInEditor, w, cx| {
+                crate::integrations::open_in_editor(this.model.repo.workdir.clone(), w, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenInTerminal, w, cx| {
+                crate::integrations::open_in_terminal(this.model.repo.workdir.clone(), w, cx);
             }))
             .on_action(cx.listener(|_, _: &ResolveConflicts, w, cx| {
                 crate::conflict_view::open(cx.entity(), None, w, cx);

@@ -268,7 +268,7 @@ pub fn open(
     window: &mut Window,
     cx: &mut Context<RepoView>,
 ) {
-    let profiles = rv.terminal_panel().read(cx).config().profiles.clone();
+    let profiles = super::profiles::terminal_config(cx).profiles;
     let worktrees: Vec<Worktree> = rv
         .model()
         .worktrees

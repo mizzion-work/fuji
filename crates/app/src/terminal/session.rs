@@ -22,10 +22,11 @@ use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config, TermMode};
-use alacritty_terminal::vte::ansi::{NamedColor, Processor, Rgb};
+use alacritty_terminal::vte::ansi::{CursorStyle, NamedColor, Processor, Rgb};
 use parking_lot::Mutex;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
+use super::agent_events::{AgentSignal, EventsFile, OscScanner, classify_note};
 use super::cells::Palette;
 use super::keys;
 use super::status::ExitInfo;
@@ -41,6 +42,12 @@ pub struct SessionSpec {
     pub cols: u16,
     pub rows: u16,
     pub scrollback: usize,
+    /// Cursor until the program sets its own.
+    pub cursor: CursorStyle,
+    /// Extra environment for the child.
+    pub env: Vec<(String, String)>,
+    /// File the agent's hooks append to (`FUJI_AGENT_EVENTS`).
+    pub agent_events: Option<PathBuf>,
 }
 
 impl SessionSpec {
@@ -54,6 +61,9 @@ impl SessionSpec {
             cols: 80,
             rows: 24,
             scrollback: 10_000,
+            cursor: CursorStyle::default(),
+            env: Vec::new(),
+            agent_events: None,
         }
     }
 }
@@ -109,6 +119,8 @@ struct Shared {
     clipboard: Mutex<Option<String>>,
     size: Mutex<WindowSize>,
     palette: Mutex<Palette>,
+    /// Terminal notifications (OSC 9 / 777) not yet taken by the UI.
+    notes: Mutex<Vec<String>>,
 }
 
 impl Shared {
@@ -167,7 +179,16 @@ pub struct TerminalSession {
     master: Mutex<Box<dyn MasterPty + Send>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     pid: Option<u32>,
+    events: Mutex<Option<EventsFile>>,
     spec: SessionSpec,
+}
+
+fn term_config(scrollback: usize, cursor: CursorStyle) -> Config {
+    Config {
+        scrolling_history: scrollback,
+        default_cursor_style: cursor,
+        ..Config::default()
+    }
 }
 
 impl TerminalSession {
@@ -196,6 +217,12 @@ impl TerminalSession {
         if std::env::var_os("LANG").is_none() && std::env::var_os("LC_ALL").is_none() {
             cmd.env("LANG", "en_US.UTF-8");
         }
+        for (k, v) in &spec.env {
+            cmd.env(k, v);
+        }
+        if let Some(events) = &spec.agent_events {
+            cmd.env("FUJI_AGENT_EVENTS", events);
+        }
         let mut child = pty.slave.spawn_command(cmd)?;
         drop(pty.slave);
         let pid = child.process_id();
@@ -220,11 +247,9 @@ impl TerminalSession {
                 cell_height: 16,
             }),
             palette: Mutex::new(palette),
+            notes: Mutex::new(Vec::new()),
         });
-        let config = Config {
-            scrolling_history: spec.scrollback,
-            ..Config::default()
-        };
+        let config = term_config(spec.scrollback, spec.cursor);
         let term = Arc::new(Mutex::new(Term::new(
             config,
             &TermSize::new(cols as usize, rows as usize),
@@ -256,11 +281,16 @@ impl TerminalSession {
                 .name("fuji-pty-reader".into())
                 .spawn(move || {
                     let mut parser: Processor = Processor::new();
+                    let mut scanner = OscScanner::default();
                     let mut buf = vec![0u8; 64 * 1024];
                     loop {
                         match reader.read(&mut buf) {
                             Ok(0) => break,
                             Ok(n) => {
+                                let notes = scanner.feed(&buf[..n]);
+                                if !notes.is_empty() {
+                                    shared.notes.lock().extend(notes);
+                                }
                                 parser.advance(&mut *term.lock(), &buf[..n]);
                                 *shared.last_output.lock() = Some(Instant::now());
                                 shared.mark_dirty();
@@ -294,14 +324,55 @@ impl TerminalSession {
                 })?;
         }
 
+        let events = spec.agent_events.clone().map(EventsFile::new);
         Ok(Arc::new(Self {
             term,
             shared,
             master: Mutex::new(pty.master),
             killer: Mutex::new(killer),
             pid,
+            events: Mutex::new(events),
             spec,
         }))
+    }
+
+    /// Applies scrollback and cursor settings to the running terminal.
+    pub fn set_options(&self, scrollback: usize, cursor: CursorStyle) {
+        self.with_term(|t| t.set_options(term_config(scrollback, cursor)));
+        self.shared.mark_dirty();
+    }
+
+    /// What the agent said since the last call: hook events and terminal
+    /// notifications, oldest first.
+    pub fn take_agent_signals(&self) -> Vec<AgentSignal> {
+        let mut out = self
+            .events
+            .lock()
+            .as_mut()
+            .map(|e| e.poll())
+            .unwrap_or_default();
+        out.extend(
+            std::mem::take(&mut *self.shared.notes.lock())
+                .iter()
+                .map(|n| classify_note(n)),
+        );
+        out
+    }
+
+    /// True while the tab runs something besides an idle shell: an agent or
+    /// command that has not exited, or a foreground job in a shell.
+    pub fn has_running_program(&self) -> bool {
+        if self.exit().is_some() {
+            return false;
+        }
+        if self.spec.command.is_some() {
+            return true;
+        }
+        let pgid = self.master.lock().process_group_leader();
+        match (pgid, self.pid) {
+            (Some(pg), Some(pid)) => pg > 0 && pg as u32 != pid,
+            _ => false,
+        }
     }
 
     pub fn cwd(&self) -> &Path {
@@ -527,6 +598,9 @@ mod tests {
             cols: 80,
             rows: 24,
             scrollback: 1000,
+            cursor: CursorStyle::default(),
+            env: Vec::new(),
+            agent_events: None,
         }
     }
 
@@ -596,6 +670,65 @@ mod tests {
         // The colour reached the grid.
         let frame = s.with_term(|t| super::super::cells::Frame::build(t, &Palette::dark(), false));
         assert_eq!(frame.lines[1][1].style.fg, Palette::dark().ansi[1]);
+    }
+
+    #[test]
+    fn agent_signals_from_events_file_and_osc() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = dir.path().join("tab.events");
+        std::fs::write(&events, "").unwrap();
+        let mut sp = spec(
+            &[
+                "/bin/sh",
+                "-c",
+                "printf 'needs\\n' >> \"$FUJI_AGENT_EVENTS\"; \
+                 printf '\\033]9;Agent turn complete\\007'; echo $FUJI_X; sleep 30",
+            ],
+            dir.path(),
+        );
+        sp.agent_events = Some(events.clone());
+        sp.env.push(("FUJI_X".into(), "extra-env".into()));
+        sp.command = Some("agent".into());
+        let s = TerminalSession::spawn(sp, Palette::dark(), noop()).unwrap();
+        wait_for(&s, "env", |s| s.screen_text().contains("extra-env"));
+        let signals = s.take_agent_signals();
+        assert_eq!(
+            signals,
+            [
+                AgentSignal::NeedsYou(None),
+                AgentSignal::Finished(Some("Agent turn complete".into()))
+            ]
+        );
+        assert!(s.take_agent_signals().is_empty());
+        assert!(s.has_running_program());
+        s.set_options(
+            500,
+            CursorStyle {
+                shape: alacritty_terminal::vte::ansi::CursorShape::Beam,
+                blinking: false,
+            },
+        );
+        assert_eq!(
+            s.with_term(|t| t.cursor_style().shape),
+            alacritty_terminal::vte::ansi::CursorShape::Beam
+        );
+        drop(s);
+        assert!(!events.exists());
+    }
+
+    #[test]
+    fn idle_shell_runs_nothing_but_a_job_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = TerminalSession::spawn(
+            spec(&["/bin/sh", "-i"], dir.path()),
+            Palette::dark(),
+            noop(),
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!s.has_running_program());
+        s.input(b"sleep 30\r".to_vec());
+        wait_for(&s, "job", |s| s.has_running_program());
     }
 
     #[test]

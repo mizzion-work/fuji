@@ -15,13 +15,16 @@
 //! * [`panel`]: tabs with status ([`status`]), "+", "Agent…", Agents overview.
 //! * [`agent_dialog`]: profile + worktree (or a new one through
 //!   `RepoView::run_git_op`), profiles from [`profiles`]
-//!   (`<config>/fuji/terminal.json`).
+//!   (`<config>/fuji/terminal.json`, live in a global that Settings edits).
+//! * [`agent_events`]: what an agent says about itself (Claude Code hooks,
+//!   OSC 9 notifications) for the "needs you" / "done" status and alerts.
 //!
 //! Other panes open terminals with [`open_terminal`] (an `Entity<RepoView>`)
 //! or [`open_terminal_in`] (inside a `RepoView` update). `RepoView` forwards
 //! palette actions through [`repo_view_actions`].
 
 mod agent_dialog;
+mod agent_events;
 mod cells;
 mod ime;
 mod keys;
@@ -39,6 +42,10 @@ use crate::actions::CommandEntry;
 use crate::repo_view::RepoView;
 
 pub use panel::TerminalPanel;
+pub use profiles::{
+    CursorStylePref, FONT_SIZES, SCROLLBACK_CHOICES, TerminalConfigStore, init_terminal_config,
+    terminal_config, update_terminal_config,
+};
 
 gpui_kit::actions!(
     terminal,
@@ -163,9 +170,9 @@ pub fn repo_view_actions(el: Div, cx: &mut Context<RepoView>) -> Div {
     .on_action(cx.listener(|rv, _: &NewAgent, window, cx| {
         start_agent_dialog(rv, None, window, cx);
     }))
-    .on_action(cx.listener(|rv, _: &CloseTerminalTab, _, cx| {
+    .on_action(cx.listener(|rv, _: &CloseTerminalTab, window, cx| {
         let panel = rv.terminal_panel().clone();
-        panel.update(cx, |p, cx| p.close_active(cx));
+        panel.update(cx, |p, cx| p.close_active(window, cx));
     }))
     .on_action(cx.listener(|rv, _: &ClearTerminal, _, cx| {
         let panel = rv.terminal_panel().clone();

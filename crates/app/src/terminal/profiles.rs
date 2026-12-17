@@ -7,7 +7,23 @@
 
 use std::path::{Path, PathBuf};
 
+use gpui_kit::{App, Global};
 use serde::{Deserialize, Serialize};
+
+/// Shape of the terminal cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CursorStylePref {
+    #[default]
+    Block,
+    Bar,
+    Underline,
+}
+
+/// Font sizes offered in Settings ▸ Terminal (0 = the theme's size).
+pub const FONT_SIZES: [f32; 8] = [0.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 18.0];
+/// Scrollback choices in Settings ▸ Terminal.
+pub const SCROLLBACK_CHOICES: [usize; 4] = [1_000, 10_000, 50_000, 100_000];
 
 /// One way to start an agent (or a plain shell).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +62,15 @@ pub struct TerminalConfig {
     pub font_size: f32,
     /// Lines kept above the screen.
     pub scrollback: usize,
+    pub cursor: CursorStylePref,
+    pub cursor_blink: bool,
+    /// Copy the selection to the clipboard when the mouse is released.
+    pub copy_on_select: bool,
+    /// Ask before closing a tab whose program is still running.
+    pub confirm_close_running: bool,
+    /// Start Claude Code with fuji's hooks and Codex with its notify
+    /// program, so a tab knows when its agent works, asks or finishes.
+    pub agent_hooks: bool,
 }
 
 impl Default for TerminalConfig {
@@ -56,6 +81,11 @@ impl Default for TerminalConfig {
             font_family: String::new(),
             font_size: 0.0,
             scrollback: 10_000,
+            cursor: CursorStylePref::Block,
+            cursor_blink: true,
+            copy_on_select: false,
+            confirm_close_running: true,
+            agent_hooks: true,
         }
     }
 }
@@ -92,6 +122,43 @@ impl TerminalConfig {
         cfg
     }
 
+    /// Launch profiles other than the plain shell (the ones Settings edits).
+    pub fn launchers(&self) -> impl Iterator<Item = (usize, &AgentProfile)> {
+        self.profiles
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.command().is_some())
+    }
+
+    /// Adds a launcher; empty names or commands are refused.
+    pub fn add_launcher(&mut self, name: &str, command: &str) -> bool {
+        let (name, command) = (name.trim(), command.trim());
+        if name.is_empty() || command.is_empty() {
+            return false;
+        }
+        let at = self
+            .profiles
+            .iter()
+            .position(|p| p.command().is_none())
+            .unwrap_or(self.profiles.len());
+        self.profiles.insert(at, AgentProfile::new(name, command));
+        true
+    }
+
+    /// Removes profile `index` unless it is the plain shell.
+    pub fn remove_launcher(&mut self, index: usize) {
+        if self
+            .profiles
+            .get(index)
+            .is_some_and(|p| p.command().is_some())
+        {
+            self.profiles.remove(index);
+        }
+        if !self.profiles.iter().any(|p| p.command().is_none()) {
+            self.profiles.push(AgentProfile::new("Shell", ""));
+        }
+    }
+
     /// Writes `path` (creating its folder).
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
         if let Some(dir) = path.parent() {
@@ -123,6 +190,53 @@ impl TerminalConfig {
             return p.name.clone();
         }
         cmd.split_whitespace().next().unwrap_or(cmd).to_string()
+    }
+}
+
+/// Runtime home of the terminal settings: every panel reads it, Settings
+/// changes it and it is saved to `terminal.json` on each change.
+#[derive(Debug, Default)]
+pub struct TerminalConfigStore {
+    config: TerminalConfig,
+    /// `None` in tests: changes are not written.
+    path: Option<PathBuf>,
+}
+
+impl Global for TerminalConfigStore {}
+
+/// Loads `terminal.json` into the global once.
+pub fn init_terminal_config(cx: &mut App) {
+    if cx.has_global::<TerminalConfigStore>() {
+        return;
+    }
+    cx.set_global(TerminalConfigStore {
+        config: TerminalConfig::load(),
+        path: config_path(),
+    });
+}
+
+/// The current terminal settings.
+pub fn terminal_config(cx: &App) -> TerminalConfig {
+    cx.try_global::<TerminalConfigStore>()
+        .map(|s| s.config.clone())
+        .unwrap_or_default()
+}
+
+/// Changes the terminal settings and saves them when something changed.
+pub fn update_terminal_config(cx: &mut App, f: impl FnOnce(&mut TerminalConfig)) {
+    if !cx.has_global::<TerminalConfigStore>() {
+        cx.set_global(TerminalConfigStore::default());
+    }
+    let store = cx.global_mut::<TerminalConfigStore>();
+    let before = store.config.clone();
+    f(&mut store.config);
+    if store.config.scrollback == 0 {
+        store.config.scrollback = TerminalConfig::default().scrollback;
+    }
+    if store.config != before
+        && let Some(path) = store.path.clone()
+    {
+        let _ = store.config.save_to(&path);
     }
 }
 
@@ -165,5 +279,31 @@ mod tests {
         assert_eq!(cfg.name_for(Some("htop -d 5")), "htop");
         assert_eq!(cfg.name_for(None), "Shell");
         assert_eq!(cfg.name_for(Some("  ")), "Shell");
+    }
+
+    #[test]
+    fn launchers_add_and_remove() {
+        let mut cfg = TerminalConfig::default();
+        let names = |c: &TerminalConfig| {
+            c.launchers()
+                .map(|(_, p)| p.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&cfg), ["Claude Code", "Codex"]);
+        assert!(!cfg.add_launcher(" ", "x"));
+        assert!(!cfg.add_launcher("Aider", " "));
+        assert!(cfg.add_launcher("Aider", " aider "));
+        assert_eq!(names(&cfg), ["Claude Code", "Codex", "Aider"]);
+        assert_eq!(cfg.profiles.last().unwrap().name, "Shell");
+        cfg.remove_launcher(0);
+        assert_eq!(names(&cfg), ["Codex", "Aider"]);
+        let shell = cfg.profiles.len() - 1;
+        cfg.remove_launcher(shell);
+        assert_eq!(cfg.profiles.len(), 3);
+        // Old files without the new fields keep their defaults.
+        let old: TerminalConfig = serde_json::from_str(r#"{"scrollback": 500}"#).unwrap();
+        assert!(old.confirm_close_running && old.agent_hooks && old.cursor_blink);
+        assert!(!old.copy_on_select);
+        assert_eq!(old.cursor, CursorStylePref::Block);
     }
 }

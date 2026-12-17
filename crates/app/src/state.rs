@@ -259,6 +259,9 @@ pub struct UiPrefs {
     pub sidebar: SidebarPrefs,
     #[serde(deserialize_with = "lenient")]
     pub changes: ChangesPrefs,
+    /// Settings ▸ General, Integrations and notifications.
+    #[serde(deserialize_with = "lenient")]
+    pub general: GeneralPrefs,
     /// Last selected tab of each repository: workdir path → tab id (the id
     /// is up to the pane that has tabs). See [`repo_tab`] / [`set_repo_tab`].
     #[serde(deserialize_with = "lenient")]
@@ -283,7 +286,12 @@ pub struct GraphPrefs {
     pub author_width: f32,
     pub date_width: f32,
     pub sha_width: f32,
+    /// Commits loaded at once; scrolling near the end loads this many more.
+    pub commits_per_page: usize,
 }
+
+/// Choices offered for [`GraphPrefs::commits_per_page`].
+pub const COMMITS_PER_PAGE_CHOICES: [usize; 5] = [500, 1000, 2000, 5000, 10_000];
 
 impl Default for GraphPrefs {
     fn default() -> Self {
@@ -297,6 +305,7 @@ impl Default for GraphPrefs {
             author_width: 156.,
             date_width: 110.,
             sha_width: 72.,
+            commits_per_page: crate::model::DEFAULT_COMMIT_LIMIT,
         }
     }
 }
@@ -358,6 +367,100 @@ pub struct ChangesPrefs {
     pub sort: ChangesSortPref,
 }
 
+/// How commit dates read in the graph, details, blame and history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DateStylePref {
+    /// "3 hours ago".
+    #[default]
+    Relative,
+    /// "Oct 19, 11:24" (with the year when it isn't this year).
+    Absolute,
+}
+
+/// What the toolbar's Pull button does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PullPref {
+    /// Follow `pull.rebase` / `pull.ff` like `git pull`.
+    #[default]
+    GitConfig,
+    FfOnly,
+    Merge,
+    Rebase,
+}
+
+impl PullPref {
+    pub const ALL: [PullPref; 4] = [Self::GitConfig, Self::FfOnly, Self::Merge, Self::Rebase];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::GitConfig => "As git config says",
+            Self::FfOnly => "Fast-forward only",
+            Self::Merge => "Merge",
+            Self::Rebase => "Rebase",
+        }
+    }
+}
+
+/// Editor presets offered next to the "Open in editor" command field.
+pub const EDITOR_PRESETS: [(&str, &str); 3] =
+    [("VS Code", "code"), ("Cursor", "cursor"), ("Zed", "zed")];
+
+/// Terminal apps offered for "Open in Terminal" (macOS application names).
+pub const TERMINAL_APPS: [&str; 5] = ["Terminal", "iTerm", "Ghostty", "WezTerm", "Warp"];
+
+/// Settings ▸ General, Integrations and agent notifications.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralPrefs {
+    pub dates: DateStylePref,
+    pub pull: PullPref,
+    /// Ask before force push, hard reset and discarding changes.
+    pub confirm_dangerous: bool,
+    /// Show fuji's icon in the macOS menu bar.
+    pub menu_bar_icon: bool,
+    /// Notify when an agent asks a question or for permission.
+    pub notify_agent_needs_you: bool,
+    /// Notify when an agent's turn ends.
+    pub notify_agent_finished: bool,
+    /// Notify about commits and pushes fuji did not make, in a background tab.
+    pub notify_agent_commits: bool,
+    /// Command for "Open in Editor" (`code`, `cursor --wait`…); empty: the
+    /// system text editor.
+    pub editor_command: String,
+    /// Application for "Open in Terminal" (one of [`TERMINAL_APPS`] or any
+    /// app name).
+    pub terminal_app: String,
+}
+
+impl Default for GeneralPrefs {
+    fn default() -> Self {
+        Self {
+            dates: DateStylePref::Relative,
+            pull: PullPref::GitConfig,
+            confirm_dangerous: true,
+            menu_bar_icon: true,
+            notify_agent_needs_you: true,
+            notify_agent_finished: true,
+            notify_agent_commits: true,
+            editor_command: String::new(),
+            terminal_app: TERMINAL_APPS[0].to_string(),
+        }
+    }
+}
+
+impl GeneralPrefs {
+    fn sanitized(mut self) -> Self {
+        self.editor_command = self.editor_command.trim().to_string();
+        self.terminal_app = self.terminal_app.trim().to_string();
+        if self.terminal_app.is_empty() {
+            self.terminal_app = TERMINAL_APPS[0].to_string();
+        }
+        self
+    }
+}
+
 fn width_ok(w: f32, range: std::ops::RangeInclusive<f32>) -> bool {
     w.is_finite() && range.contains(&w)
 }
@@ -382,6 +485,10 @@ impl UiPrefs {
         if !width_ok(g.sha_width, 50.0..=200.0) {
             g.sha_width = d.sha_width;
         }
+        if !(100..=100_000).contains(&g.commits_per_page) {
+            g.commits_per_page = d.commits_per_page;
+        }
+        self.general = self.general.sanitized();
         let s = &mut self.sidebar.collapsed_sections;
         s.sort();
         s.dedup();
@@ -430,6 +537,13 @@ pub fn ui_prefs(cx: &App) -> UiPrefs {
     cx.try_global::<UiPrefsStore>()
         .map(|s| s.prefs.clone())
         .unwrap_or_default()
+}
+
+/// Settings ▸ General ▸ "Show Fuji in the menu bar" (read by the menu bar
+/// item).
+#[allow(dead_code)]
+pub fn menu_bar_icon(cx: &App) -> bool {
+    ui_prefs(cx).general.menu_bar_icon
 }
 
 /// Changes the preferences. Observers of [`UiPrefsStore`] (the workspace's
@@ -534,6 +648,7 @@ mod tests {
                 author_width: 200.,
                 date_width: 90.,
                 sha_width: 60.,
+                commits_per_page: 5000,
             },
             diff: DiffViewPrefs {
                 layout: DiffLayoutPref::Split,
@@ -545,6 +660,17 @@ mod tests {
             changes: ChangesPrefs {
                 tree: true,
                 sort: ChangesSortPref::Status,
+            },
+            general: GeneralPrefs {
+                dates: DateStylePref::Absolute,
+                pull: PullPref::Rebase,
+                confirm_dangerous: false,
+                menu_bar_icon: false,
+                notify_agent_needs_you: false,
+                notify_agent_finished: true,
+                notify_agent_commits: false,
+                editor_command: "zed".into(),
+                terminal_app: "Ghostty".into(),
             },
             ..Default::default()
         };
@@ -703,5 +829,29 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn general_prefs_defaults_and_sanitizing() {
+        let g = GeneralPrefs::default();
+        assert!(g.confirm_dangerous && g.menu_bar_icon);
+        assert_eq!(g.pull, PullPref::GitConfig);
+        let ui: UiPrefs = serde_json::from_str(
+            r#"{"general": {"terminal_app": "  ", "editor_command": " code "},
+                "graph": {"commits_per_page": 3}}"#,
+        )
+        .unwrap();
+        let ui = ui.sanitized();
+        assert_eq!(ui.general.terminal_app, "Terminal");
+        assert_eq!(ui.general.editor_command, "code");
+        assert_eq!(
+            ui.graph.commits_per_page,
+            crate::model::DEFAULT_COMMIT_LIMIT
+        );
+        let ui: UiPrefs =
+            serde_json::from_str(r#"{"general": {"pull": "ff-only", "dates": "absolute"}}"#)
+                .unwrap();
+        assert_eq!(ui.general.pull, PullPref::FfOnly);
+        assert_eq!(ui.general.dates, DateStylePref::Absolute);
     }
 }
