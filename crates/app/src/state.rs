@@ -441,6 +441,11 @@ pub struct GeneralPrefs {
     pub update_channel: updater::Channel,
     /// Check for updates on launch and every few hours.
     pub check_for_updates: bool,
+    /// Interface font family; empty: the system UI font (SF Pro on macOS).
+    pub ui_font: String,
+    /// Code font family (diffs, hashes, blame, terminal); empty: the
+    /// platform monospace font (Menlo on macOS).
+    pub code_font: String,
 }
 
 impl Default for GeneralPrefs {
@@ -457,6 +462,8 @@ impl Default for GeneralPrefs {
             terminal_app: TERMINAL_APPS[0].to_string(),
             update_channel: updater::Channel::Stable,
             check_for_updates: true,
+            ui_font: String::new(),
+            code_font: String::new(),
         }
     }
 }
@@ -465,6 +472,8 @@ impl GeneralPrefs {
     fn sanitized(mut self) -> Self {
         self.editor_command = self.editor_command.trim().to_string();
         self.terminal_app = self.terminal_app.trim().to_string();
+        self.ui_font = self.ui_font.trim().to_string();
+        self.code_font = self.code_font.trim().to_string();
         if self.terminal_app.is_empty() {
             self.terminal_app = TERMINAL_APPS[0].to_string();
         }
@@ -685,6 +694,8 @@ mod tests {
                 terminal_app: "Ghostty".into(),
                 update_channel: updater::Channel::Beta,
                 check_for_updates: false,
+                ui_font: "Inter".into(),
+                code_font: "JetBrains Mono".into(),
             },
             ..Default::default()
         };

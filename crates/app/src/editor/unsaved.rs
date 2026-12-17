@@ -249,7 +249,7 @@ pub fn ask(
                             .gap_0p5()
                             .pl_2()
                             .text_xs()
-                            .font_family("monospace")
+                            .font_family(cx.theme().mono_font_family.clone())
                             .children(lines.iter().enumerate().map(|(i, l)| {
                                 let row = div().child(l.clone());
                                 if more && i == last {

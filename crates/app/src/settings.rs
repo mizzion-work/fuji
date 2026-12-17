@@ -14,10 +14,12 @@ use git_core::identity::{self, ConfigFile, Identity};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::searchable_list::{SearchableListItem, SearchableVec};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
-    h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, IndexPath, Selectable as _, Sizable as _,
+    WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -75,6 +77,72 @@ fn font_size_label(size: f32) -> String {
     } else {
         format!("{size} pt")
     }
+}
+
+/// One entry of the Interface font / Code font menus. `family` is what the
+/// preference stores; empty is the default.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FontItem {
+    label: SharedString,
+    family: SharedString,
+}
+
+impl SearchableListItem for FontItem {
+    type Value = SharedString;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn value(&self) -> &SharedString {
+        &self.family
+    }
+}
+
+/// "Default (Menlo)" first, then every installed family.
+fn font_items(default_name: &str, families: &[String]) -> Vec<FontItem> {
+    std::iter::once(FontItem {
+        label: format!("Default ({default_name})").into(),
+        family: SharedString::default(),
+    })
+    .chain(families.iter().map(|f| FontItem {
+        label: f.clone().into(),
+        family: f.clone().into(),
+    }))
+    .collect()
+}
+
+/// Row of `choice` in [`font_items`]: the default when it is empty or not
+/// installed.
+fn font_row(items: &[FontItem], choice: &str) -> usize {
+    let choice = choice.trim();
+    if choice.is_empty() {
+        return 0;
+    }
+    items
+        .iter()
+        .position(|i| i.family.as_ref() == choice)
+        .unwrap_or(0)
+}
+
+type FontSelect = Entity<SelectState<SearchableVec<FontItem>>>;
+
+fn font_select(
+    items: Vec<FontItem>,
+    choice: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> FontSelect {
+    let row = font_row(&items, choice);
+    cx.new(|cx| {
+        SelectState::new(
+            SearchableVec::new(items),
+            Some(IndexPath::default().row(row)),
+            window,
+            cx,
+        )
+        .searchable(true)
+    })
 }
 
 /// One page of the Settings window.
@@ -167,6 +235,8 @@ pub struct SettingsView {
     clone_input: Entity<InputState>,
     editor_input: Entity<InputState>,
     font_input: Entity<InputState>,
+    ui_font: FontSelect,
+    code_font: FontSelect,
     launcher_name: Entity<InputState>,
     launcher_command: Entity<InputState>,
     git_name: Entity<InputState>,
@@ -208,7 +278,12 @@ impl SettingsView {
         let fetch_input = input(window, cx, "minutes, 0 = off", &fetch.to_string());
         let clone_input = input(window, cx, &default_clone, &clone_dir);
         let editor_input = input(window, cx, "Default text editor", &general.editor_command);
-        let font_input = input(window, cx, "Theme monospace font", &term.font_family);
+        let font_input = input(window, cx, "Code font", &term.font_family);
+        let families = crate::fonts::installed_families(cx);
+        let ui_items = font_items(&crate::fonts::default_ui_label(cx), &families);
+        let code_items = font_items(&crate::fonts::default_mono_label(cx), &families);
+        let ui_font = font_select(ui_items, &general.ui_font, window, cx);
+        let code_font = font_select(code_items, &general.code_font, window, cx);
         let launcher_name = input(window, cx, "Name", "");
         let launcher_command = input(window, cx, "Command, e.g. aider", "");
         let git_name = input(window, cx, "Your Name", "");
@@ -259,6 +334,16 @@ impl SettingsView {
                     update_terminal_config(cx, |c| c.font_family = font);
                 }
             }),
+            cx.subscribe_in(&ui_font, window, |_, _, ev: &SelectEvent<_>, _, cx| {
+                let SelectEvent::Confirm(family) = ev;
+                let family = family.as_ref().map(|f| f.to_string()).unwrap_or_default();
+                update_ui_prefs(cx, |p| p.general.ui_font = family);
+            }),
+            cx.subscribe_in(&code_font, window, |_, _, ev: &SelectEvent<_>, _, cx| {
+                let SelectEvent::Confirm(family) = ev;
+                let family = family.as_ref().map(|f| f.to_string()).unwrap_or_default();
+                update_ui_prefs(cx, |p| p.general.code_font = family);
+            }),
             cx.subscribe_in(
                 &launcher_command,
                 window,
@@ -291,6 +376,8 @@ impl SettingsView {
             clone_input,
             editor_input,
             font_input,
+            ui_font,
+            code_font,
             launcher_name,
             launcher_command,
             git_name,
@@ -581,6 +668,52 @@ impl SettingsView {
                 "Interface size",
                 "Scales text across the app. Also View ▸ Zoom In / Zoom Out.",
                 zoom,
+                cx,
+            ),
+            row(
+                "Interface font",
+                font_hint(
+                    "Menus, lists, labels and commit messages.",
+                    &g.ui_font,
+                    cx,
+                ),
+                div()
+                    .w(px(260.))
+                    .child(
+                        Select::new(&self.ui_font)
+                            .small()
+                            .search_placeholder("Search fonts")
+                            .menu_max_h(px(320.)),
+                    )
+                    .into_any_element(),
+                cx,
+            ),
+            row(
+                "Code font",
+                font_hint(
+                    "Diffs, hashes, blame, the editor and the terminal \
+                     (unless Terminal sets its own).",
+                    &g.code_font,
+                    cx,
+                ),
+                v_flex()
+                    .gap_1p5()
+                    .child(
+                        div().w(px(260.)).child(
+                            Select::new(&self.code_font)
+                                .small()
+                                .search_placeholder("Search fonts")
+                                .menu_max_h(px(320.)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_sm()
+                            .text_color(muted)
+                            .child("a1b2c3d  fn main() { let x = 0O; }  -> != =>"),
+                    )
+                    .into_any_element(),
                 cx,
             ),
             row(
@@ -1006,7 +1139,7 @@ impl SettingsView {
             group("Look", cx),
             row(
                 "Font",
-                "Empty uses the theme's monospace font.",
+                "Empty uses the Code font from General.",
                 h_flex()
                     .gap_2()
                     .items_center()
@@ -1354,6 +1487,17 @@ impl Render for SettingsView {
 
 type Pick = Rc<dyn Fn(&mut App)>;
 
+/// A font row's hint, plus a note when the chosen family isn't installed
+/// (the default is used then).
+fn font_hint(hint: &str, choice: &str, cx: &App) -> String {
+    let choice = choice.trim();
+    if choice.is_empty() || crate::fonts::is_installed(choice, cx) {
+        hint.to_string()
+    } else {
+        format!("{hint} “{choice}” isn't installed, so the default is used.")
+    }
+}
+
 /// A small caps heading between groups of rows.
 fn group(title: &'static str, cx: &App) -> AnyElement {
     div()
@@ -1513,5 +1657,19 @@ mod tests {
         assert_eq!(thousands(100_000), "100,000");
         assert_eq!(font_size_label(0.0), "Theme size");
         assert_eq!(font_size_label(13.0), "13 pt");
+    }
+
+    #[test]
+    fn font_menu_rows() {
+        let families = vec!["Fira Code".to_string(), "Menlo".to_string()];
+        let items = font_items("Menlo", &families);
+        assert_eq!(items.len(), 3);
+        assert_eq!(items[0].title().as_ref(), "Default (Menlo)");
+        assert_eq!(items[0].value().as_ref(), "", "default stores empty");
+        assert_eq!(items[1].value().as_ref(), "Fira Code");
+        assert_eq!(font_row(&items, ""), 0);
+        assert_eq!(font_row(&items, "Menlo"), 2);
+        assert_eq!(font_row(&items, " Fira Code "), 1);
+        assert_eq!(font_row(&items, "Not Installed"), 0, "missing = default");
     }
 }

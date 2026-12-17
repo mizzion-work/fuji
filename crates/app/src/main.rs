@@ -21,6 +21,7 @@ mod dialogs;
 mod diff_view;
 mod editor;
 mod file_history;
+mod fonts;
 mod graph_pane;
 mod icons;
 mod instance;

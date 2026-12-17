@@ -1971,13 +1971,14 @@ pub fn apply_theme(pref: ThemePref, window: &mut Window, cx: &mut App) {
     apply_general_prefs(cx);
 }
 
-/// Settings that live outside a view: zoom, the date style and the menu
-/// bar icon.
+/// Settings that live outside a view: fonts, zoom, the date style and the
+/// menu bar icon.
 pub fn apply_general_prefs(cx: &mut App) {
     let general = crate::state::ui_prefs(cx).general;
     crate::commit_details::set_absolute_dates(
         general.dates == crate::state::DateStylePref::Absolute,
     );
+    crate::fonts::apply(cx);
     crate::zoom::apply(cx);
     crate::menubar::set_visible(general.menu_bar_icon, cx);
 }

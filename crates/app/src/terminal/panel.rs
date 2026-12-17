@@ -88,10 +88,12 @@ fn cursor_style(cfg: &TerminalConfig) -> CursorStyle {
 /// Font, keys and selection behaviour for a tab view.
 fn view_options(cfg: &TerminalConfig, cx: &App) -> ViewOptions {
     let theme = cx.theme();
-    let family: SharedString = if cfg.font_family.trim().is_empty() {
-        theme.mono_font_family.clone()
+    // The terminal's own font, when set and installed; else the Code font.
+    let own = cfg.font_family.trim();
+    let family: SharedString = if !own.is_empty() && crate::fonts::is_installed(own, cx) {
+        own.to_string().into()
     } else {
-        cfg.font_family.trim().to_string().into()
+        theme.mono_font_family.clone()
     };
     let size = if cfg.font_size > 0.0 {
         // View ▸ Zoom scales the theme size; a fixed size follows it too.
