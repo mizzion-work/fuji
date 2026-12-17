@@ -182,8 +182,10 @@ fn remember_selected(path: PathBuf, cx: &mut App) {
 /// Rounded corners and no window buttons on the popover's native window.
 #[cfg(target_os = "macos")]
 fn style_native(window: &Window) {
-    use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
-    let Ok(handle) = window.window_handle() else {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    // `Window` has its own `window_handle()` (GPUI's handle), so call the
+    // raw-window-handle trait explicitly.
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
         return;
     };
     if let RawWindowHandle::AppKit(h) = handle.as_raw() {
