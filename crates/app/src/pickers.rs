@@ -1,12 +1,16 @@
 //! The repository and branch pickers at the left end of the toolbar, and
 //! the Pull options menu next to the Pull button.
 //!
-//! * Repository picker: the current repository (folder name) with a menu of
+//! * Repository picker: the current repository (folder name) with a list of
 //!   its worktrees, the recently opened repositories and Open / Open Folder /
 //!   Clone. Picking a repository emits `RepoEvent::OpenRepository`, which the
 //!   workspace turns into a new tab (or focuses the tab that has it open).
-//! * Branch picker: the checked-out branch with a menu of local branches;
-//!   picking one checks it out (`branch_ops::checkout_branch`, undoable).
+//! * Branch picker: the checked-out branch with a list of local branches,
+//!   then each remote's; picking a local one checks it out
+//!   (`branch_ops::checkout_branch`, undoable), a remote one checks out a
+//!   local branch tracking it (`branch_ops::checkout_remote`).
+//!
+//! Both lists have a filter field on top ([`crate::picker_list`]).
 //! * Pull menu: Fetch, Pull (as configured), Pull with Rebase / Merge, and
 //!   Fast-forward Only.
 //!
@@ -19,14 +23,16 @@ use std::path::{Path, PathBuf};
 use git_core::remote::PullMode;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex};
 use gpui_kit::{
-    Action, App, Context, FocusHandle, Global, IntoElement, ParentElement as _, Styled as _,
-    WeakEntity, div, px,
+    Action, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, Global,
+    IntoElement, ParentElement as _, Styled as _, Window, div, px,
 };
 
 use crate::actions::*;
 use crate::icons::IconName;
+use crate::picker_list::{OnPick, PickerItem, PickerList};
 use crate::repo_view::RepoView;
 
 /// Recently opened repositories, newest first (set by the workspace).
@@ -127,8 +133,8 @@ pub const PULL_MODES: [(&str, Option<PullMode>); 4] = [
     ("Pull Fast-forward Only", Some(PullMode::FfOnly)),
 ];
 
-/// Most recent repositories listed in the picker.
-const MAX_RECENT: usize = 12;
+/// Most recent repositories listed in the picker (it scrolls and filters).
+const MAX_RECENT: usize = 40;
 
 fn chevron(cx: &App) -> Icon {
     Icon::new(IconName::ChevronDown)
@@ -137,13 +143,7 @@ fn chevron(cx: &App) -> Icon {
 }
 
 /// A picker button: icon, text that shortens when space runs out, chevron.
-fn picker_button(
-    id: &'static str,
-    icon: IconName,
-    text: String,
-    max_w: f32,
-    cx: &App,
-) -> Button {
+fn picker_button(id: &'static str, icon: IconName, text: String, max_w: f32, cx: &App) -> Button {
     let muted = cx.theme().muted_foreground;
     Button::new(id).ghost().small().child(
         h_flex()
@@ -163,105 +163,244 @@ fn picker_button(
     )
 }
 
-fn open_item(view: &WeakEntity<RepoView>, e: RepoEntry) -> PopupMenuItem {
-    let view = view.clone();
-    let path = e.path.clone();
-    PopupMenuItem::new(format!("{}  ·  {}", e.label, e.detail))
-        .checked(e.current)
-        .on_click(move |_, _, cx| {
-            if !e.current {
-                view.update(cx, |v, cx| v.open_repository(path.clone(), cx))
-                    .ok();
-            }
-        })
+/// Which toolbar picker is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickerKind {
+    Repository,
+    Branch,
 }
 
-/// The repository picker.
-pub fn repo_picker(view: &RepoView, focus: &FocusHandle, cx: &mut Context<RepoView>) -> impl IntoElement {
+/// Wraps a picker button in a popover showing the filterable list while
+/// `view` has that picker open.
+fn picker_popover(
+    kind: PickerKind,
+    trigger: Button,
+    view: &RepoView,
+    cx: &mut Context<RepoView>,
+) -> impl IntoElement {
+    let list = view.open_picker(kind);
+    let weak = cx.entity().downgrade();
+    let id = match kind {
+        PickerKind::Repository => "tb-repo-popover",
+        PickerKind::Branch => "tb-branch-popover",
+    };
+    Popover::new(id)
+        .trigger(trigger)
+        .open(list.is_some())
+        .on_open_change(move |open, window, cx| {
+            let open = *open;
+            weak.update(cx, |v, cx| {
+                if open {
+                    v.show_picker(kind, window, cx);
+                } else {
+                    v.hide_picker(kind, window, cx);
+                }
+            })
+            .ok();
+        })
+        .p_0()
+        .content(move |_, _, _| div().children(list.clone()))
+}
+
+/// The filterable list for `kind`, built from `view`'s current state.
+pub fn build_list(
+    kind: PickerKind,
+    view: &RepoView,
+    close: OnPick,
+    window: &mut Window,
+    cx: &mut Context<RepoView>,
+) -> Entity<PickerList> {
+    let (placeholder, items, width) = match kind {
+        PickerKind::Repository => ("Filter repositories", repo_items(view, cx), 360.),
+        PickerKind::Branch => ("Filter branches", branch_items(view, cx), 340.),
+    };
+    cx.new(|cx| PickerList::new(placeholder, items, width, close, window, cx))
+}
+
+/// Dispatches `action` to the repository tab (after the picker closed).
+fn command(
+    focus: &FocusHandle,
+    label: &'static str,
+    icon: IconName,
+    action: Box<dyn Action>,
+) -> PickerItem {
+    let focus = focus.clone();
+    PickerItem::new("", icon, label, move |window, cx| {
+        window.focus(&focus, cx);
+        window.dispatch_action(action.boxed_clone(), cx);
+    })
+    .command()
+}
+
+fn repo_items(view: &RepoView, cx: &mut Context<RepoView>) -> Vec<PickerItem> {
     let model = view.model();
     let current = model.repo.workdir.clone();
     let worktrees: Vec<PathBuf> = model.worktrees.iter().map(|w| w.path.clone()).collect();
     let recent = recent_repos(cx);
-    let (wts, recent) = repo_entries(&current, &worktrees, &recent, home_dir().as_deref(), MAX_RECENT);
-    let icon = if model.repo.is_linked_worktree() {
+    let (wts, recent) = repo_entries(
+        &current,
+        &worktrees,
+        &recent,
+        home_dir().as_deref(),
+        MAX_RECENT,
+    );
+    let weak = cx.entity().downgrade();
+    let focus = view.focus_handle(cx);
+    let item = |section: &'static str, icon: IconName, e: RepoEntry| {
+        let weak = weak.clone();
+        let path = e.path.clone();
+        let current = e.current;
+        PickerItem::new(section, icon, e.label, move |_, cx| {
+            if !current {
+                weak.update(cx, |v, cx| v.open_repository(path.clone(), cx))
+                    .ok();
+            }
+        })
+        .detail(e.detail)
+        .current(e.current)
+    };
+    let mut items: Vec<PickerItem> = Vec::new();
+    items.extend(
+        wts.into_iter()
+            .map(|e| item("Worktrees", IconName::GitFork, e)),
+    );
+    if items.is_empty() {
+        // Without worktrees the open repository still heads the list.
+        items.push(item(
+            "This Repository",
+            IconName::FolderGit2,
+            entry(&current, &current, home_dir().as_deref()),
+        ));
+    }
+    items.extend(
+        recent
+            .into_iter()
+            .map(|e| item("Recent", IconName::FolderGit2, e)),
+    );
+    items.push(command(
+        &focus,
+        "Open Repository…",
+        IconName::FolderOpen,
+        OpenRepository.boxed_clone(),
+    ));
+    items.push(command(
+        &focus,
+        "Open Folder of Repositories…",
+        IconName::FolderOpen,
+        OpenFolder.boxed_clone(),
+    ));
+    items.push(command(
+        &focus,
+        "Clone Repository…",
+        IconName::CloudDownload,
+        CloneRepository.boxed_clone(),
+    ));
+    items
+}
+
+fn branch_items(view: &RepoView, cx: &mut Context<RepoView>) -> Vec<PickerItem> {
+    let refs = view.model().refs.as_ref();
+    let busy = !view.running_ops().is_empty();
+    let weak = cx.entity().downgrade();
+    let focus = view.focus_handle(cx);
+    let mut items: Vec<PickerItem> = Vec::new();
+    if let Some(refs) = refs {
+        for b in &refs.branches {
+            let weak = weak.clone();
+            let target = b.name.clone();
+            let current = b.is_head;
+            items.push(
+                PickerItem::new(
+                    "Local",
+                    IconName::GitBranch,
+                    b.name.clone(),
+                    move |window, cx| {
+                        if current {
+                            return;
+                        }
+                        let target = target.clone();
+                        weak.update(cx, |v, cx| {
+                            crate::branch_ops::checkout_branch(v, target, window, cx)
+                        })
+                        .ok();
+                    },
+                )
+                .current(current)
+                .disabled(busy && !current),
+            );
+        }
+        for remote in &refs.remotes {
+            for rb in &remote.branches {
+                let weak = weak.clone();
+                let short = format!("{}/{}", rb.remote, rb.name);
+                let target = short.clone();
+                items.push(
+                    PickerItem::new("Remote", IconName::Cloud, short, move |window, cx| {
+                        let target = target.clone();
+                        weak.update(cx, |v, cx| {
+                            crate::branch_ops::checkout_remote(v, target, window, cx)
+                        })
+                        .ok();
+                    })
+                    .disabled(busy),
+                );
+            }
+        }
+    }
+    items.push(command(
+        &focus,
+        "New Branch…",
+        IconName::GitBranchPlus,
+        NewBranch.boxed_clone(),
+    ));
+    items
+}
+
+/// The repository picker.
+pub fn repo_picker(
+    view: &RepoView,
+    _focus: &FocusHandle,
+    wide: bool,
+    cx: &mut Context<RepoView>,
+) -> impl IntoElement {
+    let current = view.model().repo.workdir.clone();
+    let icon = if view.model().repo.is_linked_worktree() {
         IconName::GitFork
     } else {
         IconName::FolderGit2
     };
-    let weak = cx.entity().downgrade();
-    let focus = focus.clone();
-    picker_button("tb-repo", icon, folder_name(&current), 160., cx)
-        .tooltip(tilde(&current, home_dir().as_deref()))
-        .dropdown_menu(move |menu: PopupMenu, _, _| {
-            let mut menu = menu.max_h(px(460.)).scrollable(true).action_context(focus.clone());
-            if !wts.is_empty() {
-                menu = menu.label("Worktrees");
-                for e in wts.clone() {
-                    menu = menu.item(open_item(&weak, e));
-                }
-                menu = menu.separator();
-            }
-            if !recent.is_empty() {
-                menu = menu.label("Recent");
-                for e in recent.clone() {
-                    menu = menu.item(open_item(&weak, e));
-                }
-                menu = menu.separator();
-            }
-            menu.menu("Open Repository…", OpenRepository.boxed_clone())
-                .menu("Open Folder of Repositories…", OpenFolder.boxed_clone())
-                .menu("Clone Repository…", CloneRepository.boxed_clone())
-        })
+    let max_w = if wide { 160. } else { 96. };
+    let button = picker_button("tb-repo", icon, folder_name(&current), max_w, cx)
+        .tooltip(tilde(&current, home_dir().as_deref()));
+    picker_popover(PickerKind::Repository, button, view, cx)
 }
 
-/// The branch picker: check out a local branch.
-pub fn branch_picker(view: &RepoView, focus: &FocusHandle, busy: bool, cx: &mut Context<RepoView>) -> impl IntoElement {
+/// The branch picker: check out a local branch, or a remote one (which
+/// makes a local branch tracking it).
+pub fn branch_picker(
+    view: &RepoView,
+    _focus: &FocusHandle,
+    _busy: bool,
+    wide: bool,
+    cx: &mut Context<RepoView>,
+) -> impl IntoElement {
     let refs = view.model().refs.as_ref();
     let label = branch_label(refs.map(|r| &r.head));
-    let current = refs.and_then(|r| r.head.branch()).map(str::to_string);
-    let branches: Vec<String> = refs
-        .map(|r| r.branches.iter().map(|b| b.name.clone()).collect())
-        .unwrap_or_default();
     let loaded = refs.is_some();
-    let weak = cx.entity().downgrade();
-    let focus = focus.clone();
-    picker_button("tb-branch-pick", IconName::GitBranch, label, 180., cx)
+    let max_w = if wide { 180. } else { 110. };
+    let button = picker_button("tb-branch-pick", IconName::GitBranch, label, max_w, cx)
         .disabled(!loaded)
-        .tooltip("Switch branch")
-        .dropdown_menu(move |menu: PopupMenu, _, _| {
-            let mut menu = menu
-                .max_h(px(460.))
-                .scrollable(true)
-                .action_context(focus.clone())
-                .menu("New Branch…", NewBranch.boxed_clone())
-                .separator()
-                .label("Local branches");
-            for name in branches.clone() {
-                let is_current = current.as_deref() == Some(name.as_str());
-                let weak = weak.clone();
-                let target = name.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(name)
-                        .checked(is_current)
-                        .disabled(busy && !is_current)
-                        .on_click(move |_, window, cx| {
-                            if is_current {
-                                return;
-                            }
-                            let target = target.clone();
-                            weak.update(cx, |v, cx| {
-                                crate::branch_ops::checkout_branch(v, target, window, cx)
-                            })
-                            .ok();
-                        }),
-                );
-            }
-            menu
-        })
+        .tooltip("Switch branch");
+    picker_popover(PickerKind::Branch, button, view, cx)
 }
 
 /// The chevron next to Pull: fetch and the pull modes.
-pub fn pull_menu(focus: &FocusHandle, can_fetch: bool, can_pull: bool, cx: &mut Context<RepoView>) -> impl IntoElement {
+pub fn pull_menu(
+    focus: &FocusHandle,
+    can_fetch: bool,
+    can_pull: bool,
+    cx: &mut Context<RepoView>,
+) -> impl IntoElement {
     let weak = cx.entity().downgrade();
     let focus = focus.clone();
     Button::new("tb-pull-menu")

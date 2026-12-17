@@ -29,12 +29,12 @@ use gpui_kit::{
 };
 
 use crate::actions::*;
-use crate::motion::Tween;
 use crate::changes_pane::ChangesPane;
 use crate::commit_details::CommitDetails;
 use crate::dialogs::{self, Field};
 use crate::graph_pane::GraphPane;
 use crate::model::{self, DetailKind, RepoModel};
+use crate::motion::Tween;
 use crate::sidebar::Sidebar;
 use crate::watcher::{self, RepoWatcher, WatchRoots};
 use crate::{editor::FilesPane, pr::PullRequestsPane, terminal::TerminalPanel};
@@ -203,6 +203,13 @@ pub struct RepoView {
     queued_scope: RefreshScope,
     /// Last quiet background fetch (see `background_fetch.rs`).
     pub(crate) background_fetch: crate::background_fetch::FetchStatus,
+    /// How far the toolbar's left group is compacted (measured each frame).
+    pub(crate) toolbar_fit: std::rc::Rc<std::cell::RefCell<crate::toolbar::ToolbarFit>>,
+    /// The toolbar picker that is open, with its list.
+    picker: Option<(
+        crate::pickers::PickerKind,
+        Entity<crate::picker_list::PickerList>,
+    )>,
     _refresh_task: Option<Task<()>>,
     _watcher: Option<RepoWatcher>,
     _watch_task: Task<()>,
@@ -217,6 +224,52 @@ impl Focusable for RepoView {
 }
 
 impl RepoView {
+    /// The list of the toolbar picker `kind`, when it is open.
+    pub fn open_picker(
+        &self,
+        kind: crate::pickers::PickerKind,
+    ) -> Option<Entity<crate::picker_list::PickerList>> {
+        self.picker
+            .as_ref()
+            .filter(|(k, _)| *k == kind)
+            .map(|(_, list)| list.clone())
+    }
+
+    /// Opens the toolbar picker `kind` with a fresh list, focusing its
+    /// filter field.
+    pub fn show_picker(
+        &mut self,
+        kind: crate::pickers::PickerKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let weak = cx.entity().downgrade();
+        let close: crate::picker_list::OnPick = std::rc::Rc::new(move |window, cx| {
+            weak.update(cx, |v, cx| v.hide_picker(kind, window, cx))
+                .ok();
+        });
+        let list = crate::pickers::build_list(kind, self, close, window, cx);
+        let input = list.read(cx).input.clone();
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.picker = Some((kind, list));
+        cx.notify();
+    }
+
+    /// Closes the toolbar picker `kind` (if open) and gives the focus back
+    /// to the tab.
+    pub fn hide_picker(
+        &mut self,
+        kind: crate::pickers::PickerKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.picker.as_ref().is_some_and(|(k, _)| *k == kind) {
+            self.picker = None;
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+        }
+    }
+
     /// Creates the tab for an opened repository and starts loading it.
     pub fn new(
         repo: Repo,
@@ -281,6 +334,8 @@ impl RepoView {
             load_error: None,
             queued_scope: RefreshScope::NONE,
             background_fetch: Default::default(),
+            toolbar_fit: Default::default(),
+            picker: None,
             _refresh_task: None,
             _watcher: watcher,
             _watch_task: watch_task,
@@ -958,17 +1013,11 @@ impl RepoView {
         div()
             .size_full()
             .bg(cx.theme().background)
-            .child(
-                div()
-                    .relative()
-                    .size_full()
-                    .child(content)
-                    .with_animation(
-                        ("center-in", mode),
-                        crate::motion::animation(crate::motion::TOGGLE, crate::motion::SWAP_CURVE),
-                        |el, t| el.opacity(t).top(px(6. * (1. - t))),
-                    ),
-            )
+            .child(div().relative().size_full().child(content).with_animation(
+                ("center-in", mode),
+                crate::motion::animation(crate::motion::TOGGLE, crate::motion::SWAP_CURVE),
+                |el, t| el.opacity(t).top(px(6. * (1. - t))),
+            ))
             .into_any_element()
     }
 }
@@ -1250,7 +1299,12 @@ impl PaneSlide {
         self.terminal.target() > 0. || self.terminal.is_running_at(Instant::now(), false)
     }
 
-    fn frame(&mut self, panes: &[gpui_kit::Pixels], split: &[gpui_kit::Pixels], reduce: bool) -> SlideFrame {
+    fn frame(
+        &mut self,
+        panes: &[gpui_kit::Pixels],
+        split: &[gpui_kit::Pixels],
+        reduce: bool,
+    ) -> SlideFrame {
         self.frame_at(
             panes.iter().map(|p| f32::from(*p)).collect::<Vec<_>>().as_slice(),
             split.iter().map(|p| f32::from(*p)).collect::<Vec<_>>().as_slice(),
@@ -1288,7 +1342,11 @@ impl PaneSlide {
             .any(|tw| tw.is_running_at(now, reduce));
         // On screen while heading in or still on its way out.
         let on = |v: f32, tw: &Tween| v > 0. || tw.target() > 0.;
-        let (son, don, ton) = (on(s, &self.sidebar), on(d, &self.detail), on(t, &self.terminal));
+        let (son, don, ton) = (
+            on(s, &self.sidebar),
+            on(d, &self.detail),
+            on(t, &self.terminal),
+        );
         SlideFrame {
             sidebar_shown: son,
             detail_shown: don,

@@ -29,6 +29,7 @@ gpui_kit::actions!(
         ToggleSidebar,
         ToggleDetails,
         ToggleAppearance,
+        SwitchAppearance,
         ShowGraph,
         ShowFiles,
         ShowPullRequests,

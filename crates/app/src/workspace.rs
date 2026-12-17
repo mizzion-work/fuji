@@ -389,7 +389,9 @@ impl Workspace {
             }),
             cx.observe_window_appearance(window, |this, window, cx| {
                 if this.state.theme == ThemePref::System {
+                    let before = crate::theme_switch::background(cx);
                     apply_theme(ThemePref::System, window, cx);
+                    crate::theme_switch::begin(before, window, cx);
                 }
             }),
             cx.observe_global::<crate::state::UiPrefsStore>(|this, cx| {
@@ -904,7 +906,9 @@ impl Workspace {
 
     pub fn set_theme(&mut self, pref: ThemePref, window: &mut Window, cx: &mut Context<Self>) {
         self.state.theme = pref;
+        let before = crate::theme_switch::background(cx);
         apply_theme(pref, window, cx);
+        crate::theme_switch::begin(before, window, cx);
         self.schedule_save(cx);
         window.refresh();
     }
@@ -1284,6 +1288,23 @@ impl Workspace {
             ThemePref::Dark => "Appearance: dark",
         };
         window.push_notification(Notification::info(name), cx);
+    }
+
+    /// The toolbar's Light/Dark button: the opposite of what shows now, as
+    /// an explicit choice (Settings ▸ General goes back to following the
+    /// system).
+    fn switch_appearance(
+        &mut self,
+        _: &SwitchAppearance,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pref = if theme::is_dark(cx) {
+            ThemePref::Light
+        } else {
+            ThemePref::Dark
+        };
+        self.set_theme(pref, window, cx);
     }
 
     fn step_tab(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1768,6 +1789,7 @@ impl Render for Workspace {
         div()
             .key_context("Workspace")
             .track_focus(&self.focus_handle)
+            .relative()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -1785,6 +1807,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_details))
             .on_action(cx.listener(Self::toggle_appearance))
+            .on_action(cx.listener(Self::switch_appearance))
             .on_action(cx.listener(|this, _: &NextTab, w, cx| this.step_tab(1, w, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, w, cx| this.step_tab(-1, w, cx)))
             .on_action(cx.listener(|this, _: &ActivateTab1, w, cx| this.activate_nth(0, w, cx)))
@@ -1800,6 +1823,8 @@ impl Render for Workspace {
                 cx.listener(|_, _: &CommandPalette, w, cx| crate::palette::open_global(w, cx)),
             )
             .child(body)
+            .children(theme::sun_glow(cx))
+            .children(crate::theme_switch::overlay(cx))
     }
 }
 

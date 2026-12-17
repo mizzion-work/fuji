@@ -16,11 +16,17 @@
 use git_core::log::ChangeStatus;
 use git_core::status::FileState;
 use gpui_kit::component::{ActiveTheme as _, Theme, ThemeRegistry};
-use gpui_kit::{App, Hsla, Pixels, px, rgb};
+use gpui_kit::{
+    AnyElement, App, Hsla, Image, ImageFormat, IntoElement as _, ObjectFit, Pixels, Styled as _,
+    StyledImage as _, img, px, rgb,
+};
 
-/// fuji's own light and dark palettes ("Fuji Light" / "Fuji Dark"): a cool
-/// slate surface stack with one indigo-blue accent. Colours for git state
-/// stay in the helpers below; these only set the chrome.
+/// fuji's own light and dark palettes ("Fuji Light" / "Fuji Dark"), taken
+/// from the app icon (`assets/icon/fuji.svg`): navy `#2D4B6E` for the accent
+/// and text, snow `#E4E7EB` greys for light surfaces, deep navy surfaces in
+/// dark, and the red sun `#D8432F` as a glow in the window's top-right corner
+/// ([`sun_glow`]). Colours for git state stay in the helpers below; these
+/// only set the chrome.
 pub(crate) const FUJI_THEMES: &str = include_str!("../assets/fuji-theme.json");
 
 /// Registers the Fuji palettes and makes them the light/dark themes that
@@ -43,6 +49,54 @@ pub fn install(cx: &mut App) {
     });
     let mode = cx.theme().mode;
     Theme::change(mode, None, cx);
+}
+
+// ---- Sun glow ------------------------------------------------------------
+
+/// The icon's red sun as a soft glow, centred on the image's top-right
+/// corner. Made by `tools/make-sun-glow.py`.
+const SUN_GLOW_PNG: &[u8] = include_bytes!("../assets/sun-glow.png");
+
+/// Size of the glow on screen. The image stretches to it.
+pub const SUN_GLOW_W: Pixels = px(760.);
+pub const SUN_GLOW_H: Pixels = px(440.);
+
+/// Peak opacity of the glow at the corner. Dark needs more to show on navy;
+/// both stay low so text under the corner keeps its contrast.
+pub fn sun_glow_opacity(dark: bool) -> f32 {
+    if dark { 0.20 } else { 0.13 }
+}
+
+/// Whether the active theme is one of Fuji's own (the glow is part of their
+/// look; a user theme is left as its author made it).
+pub fn is_fuji_theme(cx: &App) -> bool {
+    let name = cx.theme().theme_name();
+    name == crate::theme_files::FUJI_LIGHT || name == crate::theme_files::FUJI_DARK
+}
+
+/// The red tint in the window's top-right corner, for a window's root to
+/// add as its last child: drawn over the content at low opacity, takes no
+/// clicks. `None` with a user theme.
+pub fn sun_glow(cx: &App) -> Option<AnyElement> {
+    thread_local! {
+        static GLOW: std::sync::Arc<Image> =
+            std::sync::Arc::new(Image::from_bytes(ImageFormat::Png, SUN_GLOW_PNG.to_vec()));
+    }
+    if !is_fuji_theme(cx) {
+        return None;
+    }
+    let image = GLOW.with(|g| g.clone());
+    Some(
+        img(image)
+            .absolute()
+            .top_0()
+            .right_0()
+            .w(SUN_GLOW_W)
+            .h(SUN_GLOW_H)
+            .object_fit(ObjectFit::Fill)
+            .opacity(sun_glow_opacity(is_dark(cx)))
+            .into_any_element(),
+    )
 }
 
 // ---- Layout rhythm -------------------------------------------------------
@@ -83,7 +137,7 @@ pub fn hairline(cx: &App) -> Hsla {
     cx.theme().border
 }
 
-/// fuji's accent (indigo blue). Same family as "added", so never use it
+/// fuji's accent (the icon's navy). Same family as "added", so never use it
 /// alone to mean a git state.
 pub fn accent(cx: &App) -> Hsla {
     cx.theme().primary
@@ -229,6 +283,72 @@ mod tests {
     fn hue(rgb: u32) -> f32 {
         let c: Hsla = gpui_kit::rgb(rgb).into();
         c.h * 360.0
+    }
+
+    fn theme_colors(name: &str) -> serde_json::Value {
+        let v: serde_json::Value = serde_json::from_str(FUJI_THEMES).unwrap();
+        v["themes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == name)
+            .unwrap()["colors"]
+            .clone()
+    }
+
+    fn hex(v: &serde_json::Value, key: &str) -> u32 {
+        let s = v[key].as_str().unwrap_or_else(|| panic!("{key} missing"));
+        u32::from_str_radix(&s.trim_start_matches('#')[..6], 16).unwrap()
+    }
+
+    fn luminance(rgb: u32) -> f64 {
+        let ch = |c: u32| {
+            let c = c as f64 / 255.0;
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * ch(rgb >> 16 & 0xff) + 0.7152 * ch(rgb >> 8 & 0xff) + 0.0722 * ch(rgb & 0xff)
+    }
+
+    fn contrast(a: u32, b: u32) -> f64 {
+        let (x, y) = (luminance(a), luminance(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    #[test]
+    fn fuji_themes_use_the_icon_navy() {
+        let light = theme_colors("Fuji Light");
+        assert_eq!(hex(&light, "primary.background"), 0x2d4b6e);
+    }
+
+    #[test]
+    fn fuji_theme_text_is_readable() {
+        // WCAG AA: 4.5 for body text, 3 for muted labels on their surfaces.
+        for name in ["Fuji Light", "Fuji Dark"] {
+            let c = theme_colors(name);
+            for (fg, bg, min) in [
+                ("foreground", "background", 7.0),
+                ("foreground", "sidebar.background", 7.0),
+                ("foreground", "title_bar.background", 7.0),
+                ("muted.foreground", "background", 4.5),
+                ("muted.foreground", "sidebar.background", 4.5),
+                ("tab.foreground", "tab_bar.background", 4.5),
+                ("primary.foreground", "primary.background", 4.5),
+                ("link", "background", 4.5),
+            ] {
+                let r = contrast(hex(&c, fg), hex(&c, bg));
+                assert!(r >= min, "{name}: {fg} on {bg} is {r:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn sun_glow_image_decodes() {
+        assert_eq!(&SUN_GLOW_PNG[1..4], b"PNG");
+        assert!(sun_glow_opacity(true) <= 0.25 && sun_glow_opacity(false) <= 0.25);
     }
 
     #[test]
