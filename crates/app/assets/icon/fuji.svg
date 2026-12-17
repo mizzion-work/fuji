@@ -55,7 +55,9 @@
       <line x1="100" y1="872.5" x2="924" y2="872.5"/>
     </g>
     <!-- inset border -->
-    <rect x="136" y="136" width="752" height="752" rx="150" fill="none" stroke="#2D4B6E" stroke-opacity="0.42" stroke-width="7"/>
+    <rect x="176" y="176" width="672" height="672" rx="110" fill="none" stroke="#2D4B6E" stroke-opacity="0.42" stroke-width="7"/>
+    <!-- art scaled about its centre to leave room inside the border -->
+    <g transform="translate(512 488) scale(0.82) translate(-512 -470)">
     <circle cx="676" cy="330" r="132" fill="#D8432F"/>
     <!-- light gap between the sun and the mountain -->
     <path d="M170,742 C322,716 392,540 428,360 L480,350 L512,374 L544,350 L596,360 C632,540 702,716 854,742 Z" fill="url(#tile)" stroke="url(#tile)" stroke-width="36" stroke-linejoin="round" clip-path="url(#sunclip)"/>
@@ -63,6 +65,7 @@
     <path d="M395.8,486.0 C408.9,445.5 419.4,402.9 428.0,360.0 L480,350 L512,374 L544,350 L596,360 C604.6,402.9 615.1,445.5 628.2,486.0 L570.1,556.0 L512.0,494.0 L453.9,556.0 Z" fill="#E4E7EB"/>
     <!-- navy rim keeps the snow inside the mountain's outline -->
     <path d="M170,742 C322,716 392,540 428,360 L480,350 L512,374 L544,350 L596,360 C632,540 702,716 854,742 Z" fill="none" stroke="#2D4B6E" stroke-width="44" stroke-linejoin="round" clip-path="url(#mtn)"/>
+    </g>
   </g>
   <rect x="100.5" y="100.5" width="823" height="823" rx="185" fill="none" stroke="#000" stroke-opacity="0.06"/>
 </svg>
