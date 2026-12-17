@@ -13,8 +13,8 @@
 //! colour rather than the old UI. It is one path per frame, so the cost
 //! doesn't depend on the repository's size.
 //!
-//! Timing uses the motion tokens: [`motion::REVEAL`] the first time,
-//! [`motion::PANEL`] when switching again within three minutes. Nothing
+//! Timing uses the motion tokens: [`motion::PANEL`] the first time,
+//! [`motion::TOGGLE`] when switching again within three minutes. Nothing
 //! moves under Reduce motion (the theme just changes).
 
 use std::time::{Duration, Instant};
@@ -49,8 +49,8 @@ const QUICK_WINDOW: Duration = Duration::from_secs(3 * 60);
 
 /// Phase boundaries as fractions of the duration: the hole pops up until
 /// `.0`, holds until `.1`, then grows over the window.
-const PHASES: (f32, f32) = (0.12, 0.80);
-const QUICK_PHASES: (f32, f32) = (0.10, 0.78);
+const PHASES: (f32, f32) = (0.18, 0.55);
+const QUICK_PHASES: (f32, f32) = (0.25, 0.40);
 
 /// Width of the shape while it holds, as a share of the window's longer
 /// side.
@@ -76,7 +76,7 @@ pub fn begin(before: (Hsla, bool), window: &mut Window, cx: &mut App) {
     state.last_start = Some(now);
     state.running = Some(Running {
         start: now,
-        duration: if quick { motion::PANEL } else { motion::REVEAL },
+        duration: if quick { motion::TOGGLE } else { motion::PANEL },
         from,
     });
     window.refresh();
@@ -100,7 +100,7 @@ pub fn overlay(cx: &App) -> Option<AnyElement> {
                     window.refresh();
                     return;
                 }
-                let quick = run.duration < motion::REVEAL;
+                let quick = run.duration < motion::PANEL;
                 let width = shape_width(
                     p,
                     quick,
@@ -227,8 +227,8 @@ mod tests {
         let (w, h) = (1600.0, 1000.0);
         assert_eq!(shape_width(0.0, false, w, h), 0.0);
         let hold = HOLD_SHARE * w;
-        assert!((shape_width(0.3, false, w, h) - hold).abs() < 0.01);
-        assert!((shape_width(0.7, false, w, h) - hold).abs() < 0.01);
+        assert!((shape_width(0.25, false, w, h) - hold).abs() < 0.01);
+        assert!((shape_width(0.5, false, w, h) - hold).abs() < 0.01);
         // Grows monotonically through the last phase.
         let mut last = hold;
         for i in 1..=20 {
