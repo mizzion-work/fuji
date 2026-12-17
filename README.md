@@ -22,6 +22,17 @@ cargo run -p fuji -- ~/path/to/repo
 
 ถ้าไม่อยากลง Xcode เต็ม: `cargo run -p fuji --features runtime_shaders -- ~/path/to/repo` (compile shader ตอนเปิดแอปแทน)
 
+### App icon และ Fuji.app
+
+`cargo run` ตั้ง Dock icon ให้เองตอนเปิด ถ้าอยากได้แอปจริง (ลากเข้า /Applications ได้):
+
+```sh
+sh tools/bundle.sh            # หรือ sh tools/bundle.sh --features runtime_shaders
+open target/release/Fuji.app
+```
+
+icon ต้นฉบับอยู่ที่ `crates/app/assets/icon/fuji.svg` แก้แล้วรัน `sh tools/make-icon.sh` (ต้องมี `cargo install resvg`) เพื่อสร้าง `Fuji.icns` กับ `fuji-1024.png` ใหม่
+
 Shortcuts: ⌘O เปิด repo, ⌘R refresh, ⌘Q ออก
 
 โหมด **Syntax** ใน diff (diff ตาม syntax ของภาษา) ใช้ [difftastic](https://difftastic.wilfred.me.uk) ต้องลงเพิ่ม: `brew install difftastic` (หรือชี้ path เองด้วย env `FUJI_DIFFT`)

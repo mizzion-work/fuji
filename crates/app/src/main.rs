@@ -6,6 +6,7 @@
 //! and this process exits. See `docs/app-architecture.md`.
 
 mod actions;
+mod app_icon;
 mod askpass;
 mod background_fetch;
 mod blame_view;
@@ -141,6 +142,7 @@ fn main() {
         .with_assets(icons::AppAssets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            app_icon::install();
             theme::install(cx);
             actions::bind_keys(cx);
             // Quit asks about unsaved editor files first (every window).
