@@ -1,3 +1,5 @@
+**English** | [ไทย](README.th.md)
+
 # fuji
 
 A Git client for macOS, Linux and Windows, written in Rust + [GPUI](https://github.com/zed-industries/gpui), focused on reviewing and merging worktrees that agents have worked on.
@@ -10,7 +12,7 @@ Get the latest build from [Releases](https://github.com/mizzion-work/fuji/releas
 
 | Platform | File | Needs |
 |---|---|---|
-| macOS | `Fuji-<version>.dmg` (signed and notarized) or `-macos-arm64.zip` | Apple Silicon, macOS 11+ |
+| macOS | `Fuji-<version>.dmg` (signed and notarized) or `-macos-arm64.zip` | Apple Silicon, macOS 12+ |
 | Windows | `Fuji-<version>-windows-x86_64-setup.exe` or `.zip` | x64, Windows 10 or 11 |
 | Linux | `Fuji-<version>-linux-x86_64.AppImage`, `.deb` or `.tar.gz` | x86_64, glibc 2.35+ (Ubuntu 22.04 or newer) |
 
@@ -47,10 +49,10 @@ If you don't want to install full Xcode: `cargo run -p fuji --features runtime_s
 
 ```sh
 # Debian / Ubuntu (Fedora: pkgconf openssl-devel fontconfig-devel libxkbcommon-x11-devel
-#   libxcb-devel wayland-devel vulkan-loader-devel dbus-devel)
+#   libxcb-devel wayland-devel vulkan-loader-devel dbus-devel libzstd-devel)
 sudo apt install pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev \
   libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libxcb-xkb-dev \
-  libwayland-dev libvulkan-dev libdbus-1-dev
+  libwayland-dev libvulkan-dev libdbus-1-dev libzstd-dev
 rustup update stable
 cargo run -p fuji -- ~/path/to/repo
 ```
@@ -121,7 +123,7 @@ cargo run -p fuji-tui -- ~/path/to/repo
 cargo install --path crates/tui   # install the fuji-tui binary
 ```
 
-Or download `fuji-tui-<version>-<os>-<arch>` from the Releases page (the Mac build is signed and notarized).
+Releases after 1.0.0 also include `fuji-tui-<version>-<os>-<arch>` archives (the Mac build is signed and notarized). v1.0.0 doesn't have them yet.
 
 Tabs: `1` Log (graph, commit details, checkout/branch/tag/merge/rebase/revert/cherry-pick), `2` Status (stage/unstage whole files, by hunk or by line, commit/amend, conflict ours/theirs), `3` Branches, `4` Stash, `5` Worktrees. `f`/`p`/`P` fetch/pull/push, `z`/`Z` undo/redo, `?` shows all keys. Status uses letters and symbols (`M A D ?`, `+ -`, `↑↓`), not just red/green. `NO_COLOR=1` turns colour off.
 

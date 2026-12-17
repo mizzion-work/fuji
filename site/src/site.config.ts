@@ -65,7 +65,7 @@ export const site = {
       downloadUrl: latest(`Fuji-${v}.dmg`),
       downloadSize: "",
       file: ".dmg",
-      requirement: "Apple Silicon · macOS 11 Big Sur or later",
+      requirement: "Apple Silicon · macOS 12 Monterey or later",
     },
     linux: {
       id: "linux",

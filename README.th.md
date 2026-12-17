@@ -1,0 +1,141 @@
+[English](README.md) | **ไทย**
+
+# fuji
+
+Git client สำหรับ macOS, Linux และ Windows เขียนด้วย Rust + [GPUI](https://github.com/zed-industries/gpui) เน้นการ review และ merge worktree ที่ agent ทำงานไว้
+
+ขอบเขตและ architecture ดูได้ที่ [docs/v0-scope.md](docs/v0-scope.md)
+
+## ดาวน์โหลด
+
+ดาวน์โหลด build ล่าสุดได้จาก [Releases](https://github.com/mizzion-work/fuji/releases/latest):
+
+| Platform | ไฟล์ | ต้องการ |
+|---|---|---|
+| macOS | `Fuji-<version>.dmg` (signed และ notarized) หรือ `-macos-arm64.zip` | Apple Silicon, macOS 12 ขึ้นไป |
+| Windows | `Fuji-<version>-windows-x86_64-setup.exe` หรือ `.zip` | x64, Windows 10 หรือ 11 |
+| Linux | `Fuji-<version>-linux-x86_64.AppImage`, `.deb` หรือ `.tar.gz` | x86_64, glibc 2.35 ขึ้นไป (Ubuntu 22.04 หรือใหม่กว่า) |
+
+ทุกไฟล์ยกเว้น `.dmg` มีไฟล์ `.sha256` อยู่คู่กัน build ของ Windows ยังไม่ได้ code-sign ครั้งแรกที่เปิด SmartScreen อาจเตือน
+ให้กด More info ▸ Run anyway fuji ต้องมี `git` อยู่ใน PATH วิธีติดตั้งของแต่ละ platform อยู่ในหน้า download ของเว็บไซต์ (`site/`)
+
+ถ้าจะ build เอง ให้ clone repo ก่อน:
+
+```sh
+git clone https://github.com/mizzion-work/fuji
+cd fuji
+```
+
+## Build บน Mac (Apple Silicon)
+
+```sh
+# 1. Rust stable ล่าสุด (GPUI ไม่มี MSRV)
+rustup update stable
+
+# 2. Xcode ตัวเต็ม (Command Line Tools อย่างเดียวไม่พอ) เพราะการ build ต้องใช้ `xcrun metal`
+xcode-select -p          # ควรชี้ไปที่ /Applications/Xcode.app/...
+sudo xcode-select -s /Applications/Xcode.app
+xcrun -sdk macosx metal --version   # ถ้า error ให้ติดตั้ง Metal toolchain:
+xcodebuild -downloadComponent MetalToolchain
+
+# 3. รันกับ repo ไหนก็ได้
+cargo run -p fuji -- ~/path/to/repo
+```
+
+ถ้าไม่อยากติดตั้ง Xcode ตัวเต็ม: `cargo run -p fuji --features runtime_shaders -- ~/path/to/repo` (compile shader ตอนเปิดแอปแทน)
+
+## Build บน Linux
+
+```sh
+# Debian / Ubuntu (Fedora: pkgconf openssl-devel fontconfig-devel libxkbcommon-x11-devel
+#   libxcb-devel wayland-devel vulkan-loader-devel dbus-devel libzstd-devel)
+sudo apt install pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev \
+  libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libxcb-xkb-dev \
+  libwayland-dev libvulkan-dev libdbus-1-dev libzstd-dev
+rustup update stable
+cargo run -p fuji -- ~/path/to/repo
+```
+
+ต้องมี Vulkan driver (Mesa ก็ได้) รันได้ทั้ง X11 และ Wayland GitHub token เก็บใน Secret Service
+(GNOME Keyring / KWallet) เมนูอยู่ในแถบด้านบนของหน้าต่างแทน system menu bar และ shortcut ใช้ Ctrl แทน ⌘
+
+## Build บน Windows
+
+ติดตั้ง Rust (MSVC toolchain + Visual Studio Build Tools) และ Git for Windows แล้วรัน:
+
+```powershell
+rustup update stable
+cargo run -p fuji -- C:\path\to\repo
+```
+
+Terminal ในแอปใช้ PowerShell 7 (`pwsh`) ถ้าติดตั้งไว้ ไม่งั้นใช้ Windows PowerShell ถ้าอยากใช้ shell อื่น ให้ตั้ง `SHELL` เป็น path ของ shell นั้น
+Shortcut ใช้ Ctrl แทน ⌘ ส่วน shortcut ใน terminal ของแอปใช้ Ctrl+Shift (Ctrl+Shift+C/V copy/paste, Ctrl+Shift+T เปิด tab ใหม่)
+เพราะ Ctrl+ตัวอักษร เป็นของ shell
+
+วิธีออก release สำหรับทั้ง 3 OS: ดู [docs/releasing.md](docs/releasing.md)
+
+### App icon และ Fuji.app
+
+`cargo run` ตั้ง Dock icon ให้เองตอนเปิด ถ้าอยากได้แอปจริง (ลากเข้า /Applications ได้):
+
+```sh
+sh tools/bundle.sh            # หรือ sh tools/bundle.sh --features runtime_shaders
+open target/release/Fuji.app
+```
+
+Fuji อัปเดตตัวเองจาก GitHub Releases (channel Stable/Beta ใน Settings ▸ General) วิธีออก release และ secret ที่ต้องตั้ง: ดู [docs/releasing.md](docs/releasing.md)
+
+ไฟล์ icon ต้นฉบับคือ `crates/app/assets/icon/fuji.svg` แก้แล้วให้รัน `sh tools/make-icon.sh` (ต้องมี `cargo install resvg`) เพื่อสร้าง `Fuji.icns` และ `fuji-1024.png` ใหม่
+
+Shortcut: ⌘O เปิด repo, ⌘R refresh, ⌘Q ออก (Linux/Windows: Ctrl+O, Ctrl+R, Ctrl+Q)
+
+Diff mode **Syntax** (diff ตาม syntax ของภาษา) ใช้ [difftastic](https://difftastic.wilfred.me.uk) ซึ่งต้องติดตั้งแยก: `brew install difftastic` (Linux/Windows: `cargo install difftastic` หรือ package manager ของคุณ) (หรือชี้ไปที่ตัวที่มีอยู่เองด้วย env var `FUJI_DIFFT`)
+
+### ใช้เป็น git difftool / mergetool
+
+```sh
+fuji setup              # ตั้งค่าใน ~/.gitconfig (--local = เฉพาะ repo นี้, --dry-run = แสดงคำสั่งก่อน)
+git difftool            # เปิด diff ของแต่ละไฟล์ในหน้าต่าง Fuji (git difftool -d = ทั้ง folder)
+git mergetool           # ตอนมี merge conflict: เปิดหน้า conflict, Mark Resolved = save แล้วไปไฟล์ถัดไป
+fuji uninstall          # คืนค่า diff.tool / merge.tool เดิม
+```
+
+`fuji setup` เขียน path ของ binary ที่รันอยู่ลงใน git config ถ้าย้ายแอป (เช่นจาก `target/debug` ไป `/Applications/Fuji.app`) ให้รัน `fuji setup` อีกครั้งจากที่ใหม่
+ปิดหน้าต่างโดยไม่กด Mark Resolved = exit 1 (git ถือว่ายังไม่ resolve) ถ้าไม่มี display (SSH) difftool จะพิมพ์ diff ใน terminal แทน
+เรียกตรงๆ ก็ได้: `fuji difftool A B`, `fuji mergetool --base B --local L --remote R --merged M` (รับ argument แบบ KDiff3 และ Meld ด้วย ดู `fuji mergetool --help`)
+
+### Theme ของตัวเอง
+
+วางไฟล์ JSON ไว้ใน `~/Library/Application Support/fuji/themes/` (Linux `~/.config/fuji/themes/`, Windows `%APPDATA%\fuji\themes\`) (Settings ▸ General ▸ Reveal Themes Folder) format เหมือน `crates/app/assets/fuji-theme.json`: เป็น gpui-component theme set ที่มี `"themes": [{ "name", "mode": "light"|"dark", "colors": {...} }]` แล้วเลือกใน Settings ▸ General ▸ Light theme / Dark theme แก้ไฟล์แล้ว save จะ reload ทันที ไฟล์ที่ parse ไม่ผ่านจะแสดงชื่อไฟล์และ error ใน Settings และใน notification สีของสถานะ Git (added/removed/conflict, เส้น graph) ไม่เปลี่ยนตาม theme เพื่อให้คนที่ตาบอดสีแดง-เขียวยังอ่านได้
+
+ตัวอย่าง: `examples/themes/gruvbox.json` (Gruvbox Dark + Gruvbox Light, palette จาก [morhetz/gruvbox](https://github.com/morhetz/gruvbox)) copy ไปไว้ใน themes folder แล้วเลือกใช้
+
+### Crash report
+
+ถ้าแอป panic จะเขียน `crash-<time>.log` (message, ตำแหน่ง, thread, backtrace, version, OS) ไว้ที่ `~/Library/Application Support/fuji/logs/` (Linux `~/.config/fuji/logs/`, Windows `%APPDATA%\fuji\logs\`) error ที่ไม่ทำให้แอปปิด (git operation ที่ fail, `log::error!`) ไปอยู่ใน `errors.log` ใน folder เดียวกัน (token ใน URL ถูกซ่อน) เปิดแอปครั้งถัดไปหลังปิดผิดปกติ จะมีหน้าต่างแสดง report พร้อมปุ่ม Open Logs Folder และ Copy Report ไม่มีอะไรถูกส่งออกไปเองอัตโนมัติ
+
+## fuji-tui (terminal)
+
+fuji เวอร์ชัน terminal ใช้ engine `git-core` ตัวเดียวกัน และไม่ต้องใช้ GPUI
+
+```sh
+cargo run -p fuji-tui -- ~/path/to/repo
+cargo install --path crates/tui   # ติดตั้ง binary fuji-tui
+```
+
+Release หลัง 1.0.0 จะมีไฟล์ `fuji-tui-<version>-<os>-<arch>` ด้วย (build ของ Mac signed และ notarized) v1.0.0 ยังไม่มี
+
+Tab: `1` Log (graph, รายละเอียด commit, checkout/branch/tag/merge/rebase/revert/cherry-pick), `2` Status (stage/unstage ทั้งไฟล์, ทีละ hunk หรือทีละบรรทัด, commit/amend, conflict ours/theirs), `3` Branches, `4` Stash, `5` Worktrees กด `f`/`p`/`P` fetch/pull/push, `z`/`Z` undo/redo, `?` ดู key ทั้งหมด Status ใช้ตัวอักษรและสัญลักษณ์ (`M A D ?`, `+ -`, `↑↓`) ไม่ได้ใช้แค่สีแดง/เขียว `NO_COLOR=1` ปิดสี
+
+## Test
+
+```sh
+cargo test -p git-core
+cargo test -p fuji-tui
+```
+
+## โครงสร้าง
+
+- `crates/git-core` engine ที่เรียก `git` CLI: refs, log, graph, status, diff, staging ทีละบรรทัด, commit/amend/reword, branch, merge/rebase, interactive rebase, conflict, stash, remote, worktree, undo/redo, askpass, ตรวจ signed commit, Git LFS
+- `crates/app` แอป GPUI (binary `fuji`)
+- `crates/tui` แอป terminal ด้วย ratatui (binary `fuji-tui`)
