@@ -1,0 +1,12 @@
+// Cloudflare Workers config for the fuji website (static assets only, no Worker code).
+// Keeping this file in the repo stops Workers Builds' automatic setup from rewriting the
+// Vite config. Build: `npm ci && npm run build`, deploy: `npx wrangler deploy` (root dir: site).
+{
+  "name": "fuji",
+  "compatibility_date": "2026-12-10",
+  "observability": { "enabled": true },
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page"
+  }
+}

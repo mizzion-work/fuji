@@ -1,16 +1,12 @@
-import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-
-// The app version comes from the workspace Cargo.toml so the site never drifts from it.
-const cargo = readFileSync(resolve(import.meta.dirname, "../Cargo.toml"), "utf8");
-const version = /\[workspace\.package\][^[]*?version\s*=\s*"([^"]+)"/s.exec(cargo)?.[1] ?? "0.0.0";
+import { define } from "./vite.shared";
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  define: { __FUJI_VERSION__: JSON.stringify(version) },
+  define,
   build: {
     rollupOptions: {
       input: {
