@@ -100,6 +100,8 @@ cargo run -p fuji-tui -- ~/path/to/repo
 cargo install --path crates/tui   # ติดตั้ง binary fuji-tui
 ```
 
+หรือโหลด `fuji-tui-<version>-<os>-<arch>` จากหน้า Release (Mac sign + notarize แล้ว)
+
 แท็บ `1` Log (graph, commit details, checkout/branch/tag/merge/rebase/revert/cherry-pick) `2` Status (stage/unstage ทั้งไฟล์, ทีละ hunk, ทีละบรรทัด, commit/amend, conflict ours/theirs) `3` Branches `4` Stash `5` Worktrees, `f`/`p`/`P` fetch/pull/push, `z`/`Z` undo/redo, `?` ดู key ทั้งหมด สถานะใช้ตัวอักษรและสัญลักษณ์ (`M A D ?`, `+ -`, `↑↓`) ไม่ใช่แค่สีแดง/เขียว, `NO_COLOR=1` ปิดสี
 
 ## Test

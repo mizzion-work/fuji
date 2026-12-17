@@ -11,6 +11,7 @@
 #                                         the binary in place
 #   Fuji-<version>-linux-<arch>.deb       Debian/Ubuntu package (/usr/bin/fuji);
 #                                         updated by installing the next .deb
+#   fuji-tui-<version>-linux-<arch>.tar.gz  the terminal app (fuji-tui binary)
 #
 # Needs: cargo, the GPUI build dependencies (see .github/workflows/ci.yml),
 # dpkg-deb, and appimagetool on PATH or APPIMAGETOOL=/path/to/appimagetool
@@ -36,6 +37,9 @@ esac
 FUJI_RELEASE=1 cargo build --release -p fuji
 bin="$here/target/release/fuji"
 strip "$bin" 2>/dev/null || true
+cargo build --release -p fuji-tui
+tui="$here/target/release/fuji-tui"
+strip "$tui" 2>/dev/null || true
 
 dist="$here/dist/$version"
 mkdir -p "$dist"
@@ -116,9 +120,13 @@ else
   echo "appimagetool not found: skipping the AppImage" >&2
 fi
 
-# 4. Checksums (the updater refuses a download without one).
+# 4. fuji-tui, the terminal app
+tui_tar="fuji-tui-$version-linux-$arch.tar.gz"
+tar -C "$(dirname "$tui")" -czf "$dist/$tui_tar" fuji-tui
+
+# 5. Checksums (the updater refuses a download without one).
 cd "$dist"
-for f in "$base".*; do
+for f in "$base".* "$tui_tar"; do
   case "$f" in *.sha256) continue ;; esac
   sha256sum "$f" > "$f.sha256"
 done

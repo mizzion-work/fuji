@@ -68,6 +68,9 @@ relaunch: Linux ใช้ `/bin/sh` รอ process เก่าออกแล�
 | `Fuji-<version>-linux-x86_64.deb` | Debian/Ubuntu ลงที่ `/usr/bin/fuji` |
 | `Fuji-<version>-windows-x86_64-setup.exe` | installer ต่อ user (ไม่ต้อง admin) ลงที่ `%LOCALAPPDATA%\Programs\Fuji`, Start menu shortcut, เลือกเพิ่ม `fuji` เข้า PATH ได้ |
 | `Fuji-<version>-windows-x86_64.zip` | `fuji.exe` อย่างเดียว, updater บน Windows ใช้ไฟล์นี้ |
+| `fuji-tui-<version>-macos-arm64.tar.gz` | `fuji-tui` (terminal) sign + notarize แล้ว แต่ staple ไม่ได้เพราะเป็น binary เปล่า Gatekeeper เช็ก ticket online |
+| `fuji-tui-<version>-linux-x86_64.tar.gz` | `fuji-tui` binary |
+| `fuji-tui-<version>-windows-x86_64.zip` | `fuji-tui.exe` (sign ถ้ามี secret ของ Windows) |
 
 ตอนนี้ build แค่ Mac arm64, Linux x86_64, Windows x86_64 ถ้าจะเพิ่ม Intel Mac / ARM Linux / ARM Windows
 ต้องเพิ่ม job บน runner นั้น (updater หาไฟล์ตามชื่อ `<os>-<arch>` เองอยู่แล้ว)

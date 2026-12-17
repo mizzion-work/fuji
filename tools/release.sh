@@ -12,6 +12,8 @@
 #   Fuji-<version>-macos-<arch>.zip         the app, for the in-app updater
 #   Fuji-<version>-macos-<arch>.zip.sha256  its checksum (the updater requires it)
 #   Fuji-<version>.dmg                      for installing by hand
+#   fuji-tui-<version>-macos-<arch>.tar.gz  the terminal app (fuji-tui binary,
+#                                           signed and notarized), + .sha256
 #
 # Environment (see docs/releasing.md):
 #   SIGN_IDENTITY   Developer ID Application certificate name,
@@ -68,12 +70,14 @@ notarize() {
   esac
 }
 
+# sign <path> [extra codesign arguments]
 sign() {
+  file=$1
+  shift
   if [ -n "${KEYCHAIN:-}" ]; then
-    codesign --force --options runtime --timestamp --keychain "$KEYCHAIN" --sign "$SIGN_IDENTITY" "$1"
-  else
-    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$1"
+    set -- --keychain "$KEYCHAIN" "$@"
   fi
+  codesign --force --options runtime --timestamp "$@" --sign "$SIGN_IDENTITY" "$file"
 }
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
@@ -124,12 +128,27 @@ sign "$dmg"
 notarize "$dmg"
 xcrun stapler staple "$dmg"
 
+# 6. fuji-tui, the terminal app: a bare binary, so it is notarized inside a
+#    zip and can't be stapled (Gatekeeper checks its ticket online).
+cargo build --release -p fuji-tui
+tui="$here/target/release/fuji-tui"
+sign "$tui" --identifier com.mizzion-work.fuji-tui
+codesign --verify --strict --verbose=2 "$tui"
+tui_team=$(codesign -dv --verbose=2 "$tui" 2>&1 | sed -n 's/^TeamIdentifier=//p')
+[ "$tui_team" = "$TEAM_ID" ] || { echo "fuji-tui signed by team '$tui_team', not $TEAM_ID" >&2; exit 1; }
+ditto -c -k "$tui" "$dist/notarize-tui.zip"
+notarize "$dist/notarize-tui.zip"
+rm "$dist/notarize-tui.zip"
+tui_tar="fuji-tui-$version-macos-$arch.tar.gz"
+COPYFILE_DISABLE=1 tar -C "$(dirname "$tui")" -czf "$dist/$tui_tar" fuji-tui
+(cd "$dist" && shasum -a 256 "$tui_tar" > "$tui_tar.sha256")
+
 echo "built $dist:"
 ls -l "$dist"
 
-# 6. GitHub Release.
+# 7. GitHub Release.
 if [ "$upload" = 1 ]; then
-  set -- "$tag" "$dist/$zip" "$dist/$zip.sha256" "$dmg" \
+  set -- "$tag" "$dist/$zip" "$dist/$zip.sha256" "$dmg" "$dist/$tui_tar" "$dist/$tui_tar.sha256" \
     --title "Fuji $version" --generate-notes --target "$(git rev-parse HEAD)"
   if [ "$prerelease" = 1 ]; then
     set -- "$@" --prerelease

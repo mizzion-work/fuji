@@ -7,6 +7,7 @@
 #                                            optional PATH entry)
 #   Fuji-<version>-windows-x86_64.zip        fuji.exe alone; also what the
 #                                            in-app updater downloads
+#   fuji-tui-<version>-windows-x86_64.zip    fuji-tui.exe, the terminal app
 #
 # Needs: Rust (MSVC toolchain), Inno Setup 6 (iscc.exe; the setup.exe is
 # skipped without it).
@@ -30,6 +31,10 @@ $env:FUJI_RELEASE = '1'
 cargo build --release -p fuji
 if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
 $exe = Join-Path $root 'target\release\fuji.exe'
+cargo build --release -p fuji-tui
+if ($LASTEXITCODE -ne 0) { throw 'cargo build -p fuji-tui failed' }
+$tuiExe = Join-Path $root 'target\release\fuji-tui.exe'
+$tuiBase = "fuji-tui-$version-windows-$arch"
 
 function Find-Tool($name, $globs) {
     $cmd = Get-Command $name -ErrorAction SilentlyContinue
@@ -53,13 +58,19 @@ function Sign-File($file) {
 
 if ($signing) { Write-Host 'Signing with WINDOWS_CERTIFICATE_PATH' } else { Write-Host 'No WINDOWS_CERTIFICATE_PATH: files stay unsigned' }
 Sign-File $exe
+Sign-File $tuiExe
 
 # 1. zip (fuji.exe at the top)
 $zip = Join-Path $dist "$base.zip"
 if (Test-Path $zip) { Remove-Item $zip }
 Compress-Archive -Path $exe -DestinationPath $zip
 
-# 2. installer
+# 2. fuji-tui zip (fuji-tui.exe at the top)
+$tuiZip = Join-Path $dist "$tuiBase.zip"
+if (Test-Path $tuiZip) { Remove-Item $tuiZip }
+Compress-Archive -Path $tuiExe -DestinationPath $tuiZip
+
+# 3. installer
 $iscc = Find-Tool 'iscc.exe' @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe")
 if ($iscc) {
     Push-Location (Join-Path $root 'tools\windows')
@@ -72,8 +83,8 @@ if ($iscc) {
     Write-Warning 'Inno Setup (iscc.exe) not found: skipping the installer'
 }
 
-# 3. checksums, "<hex>  <name>" like sha256sum (the updater refuses a download without one)
-Get-ChildItem -Path $dist -Filter "$base*" | Where-Object { $_.Extension -ne '.sha256' } | ForEach-Object {
+# 4. checksums, "<hex>  <name>" like sha256sum (the updater refuses a download without one)
+@(Get-ChildItem -Path $dist -Filter "$base*") + @(Get-ChildItem -Path $dist -Filter "$tuiBase*") | Where-Object { $_.Extension -ne '.sha256' } | ForEach-Object {
     $hash = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLower()
     [System.IO.File]::WriteAllText("$($_.FullName).sha256", "$hash  $($_.Name)`n")
 }
