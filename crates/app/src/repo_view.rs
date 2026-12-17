@@ -671,6 +671,7 @@ impl RepoView {
                 let out = match result {
                     Ok(value) => Some(then(this, value, window, cx)),
                     Err(e) => {
+                        crate::crash::log_error(&label, &error_text(&e));
                         window.push_notification(
                             Notification::error(error_text(&e)).title(label.clone()),
                             cx,

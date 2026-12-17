@@ -446,6 +446,11 @@ pub struct GeneralPrefs {
     /// Code font family (diffs, hashes, blame, terminal); empty: the
     /// platform monospace font (Menlo on macOS).
     pub code_font: String,
+    /// Theme used in light mode (a name from the themes folder); empty:
+    /// Fuji Light.
+    pub light_theme: String,
+    /// Theme used in dark mode; empty: Fuji Dark.
+    pub dark_theme: String,
 }
 
 impl Default for GeneralPrefs {
@@ -464,6 +469,8 @@ impl Default for GeneralPrefs {
             check_for_updates: true,
             ui_font: String::new(),
             code_font: String::new(),
+            light_theme: String::new(),
+            dark_theme: String::new(),
         }
     }
 }
@@ -474,6 +481,8 @@ impl GeneralPrefs {
         self.terminal_app = self.terminal_app.trim().to_string();
         self.ui_font = self.ui_font.trim().to_string();
         self.code_font = self.code_font.trim().to_string();
+        self.light_theme = self.light_theme.trim().to_string();
+        self.dark_theme = self.dark_theme.trim().to_string();
         if self.terminal_app.is_empty() {
             self.terminal_app = TERMINAL_APPS[0].to_string();
         }
@@ -696,6 +705,8 @@ mod tests {
                 check_for_updates: false,
                 ui_font: "Inter".into(),
                 code_font: "JetBrains Mono".into(),
+                light_theme: "Paper".into(),
+                dark_theme: "Ocean Dark".into(),
             },
             ..Default::default()
         };

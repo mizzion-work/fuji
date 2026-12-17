@@ -19,6 +19,7 @@ mod cli;
 mod clone;
 mod commit_details;
 mod conflict_view;
+mod crash;
 mod dialogs;
 mod diff_view;
 mod editor;
@@ -49,6 +50,7 @@ mod terminal;
 mod theme;
 mod tool_cli;
 mod tool_window;
+mod theme_files;
 mod toolbar;
 mod ui;
 mod updates;
@@ -194,6 +196,11 @@ fn main() {
         }
     }
 
+    // From here on this process is the app: crash reports, error log and
+    // the clean-exit marker.
+    crash::install();
+    let last_run = crash::start_session();
+
     let state_path = AppState::default_path();
     let state = state_path
         .as_deref()
@@ -217,6 +224,13 @@ fn main() {
             app_icon::install();
             theme::install(cx);
             motion::install(cx);
+            theme_files::init(cx);
+            crash::set_pending(last_run, cx);
+            cx.on_app_quit(|_| {
+                crash::end_session();
+                async {}
+            })
+            .detach();
             terminal::init_terminal_config(cx);
             actions::bind_keys(cx);
             // Quit asks about unsaved editor files first (every window).
@@ -287,7 +301,13 @@ pub fn open_workspace_window(
         ..Default::default()
     };
     gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| Workspace::new(state, state_path, paths, primary, window, cx))
+        let workspace = cx.new(|cx| Workspace::new(state, state_path, paths, primary, window, cx));
+        // Tell about a crash or force quit last time (once per launch).
+        window.defer(cx, |window, cx| {
+            crash::show_pending_notice(window, cx);
+            theme_files::announce_bad_files_in(window, cx);
+        });
+        workspace
     })
     .detach_and_log_err(cx);
 }

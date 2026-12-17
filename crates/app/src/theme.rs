@@ -21,7 +21,7 @@ use gpui_kit::{App, Hsla, Pixels, px, rgb};
 /// fuji's own light and dark palettes ("Fuji Light" / "Fuji Dark"): a cool
 /// slate surface stack with one indigo-blue accent. Colours for git state
 /// stay in the helpers below; these only set the chrome.
-const FUJI_THEMES: &str = include_str!("../assets/fuji-theme.json");
+pub(crate) const FUJI_THEMES: &str = include_str!("../assets/fuji-theme.json");
 
 /// Registers the Fuji palettes and makes them the light/dark themes that
 /// `Theme::change` loads. Call once, right after `gpui_kit::init`.

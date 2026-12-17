@@ -402,6 +402,7 @@ impl Workspace {
             }),
         ];
 
+        crate::theme_files::apply_selected(false, cx);
         apply_theme(state.theme, window, cx);
 
         // Groups come back empty; tabs join them as they open.

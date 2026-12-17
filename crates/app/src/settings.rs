@@ -40,6 +40,7 @@ use crate::terminal::{
     update_terminal_config,
 };
 use crate::theme;
+use gpui_kit::component::ThemeMode;
 use crate::workspace::Workspace;
 
 /// Parses the fetch interval field: whole minutes, 0 = off.
@@ -293,6 +294,8 @@ impl SettingsView {
             cx.observe_global::<UiPrefsStore>(|_, cx| cx.notify()),
             cx.observe_global::<TerminalConfigStore>(|_, cx| cx.notify()),
             cx.observe_global::<crate::updates::Updater>(|_, cx| cx.notify()),
+            // Theme files loaded, changed or broke.
+            cx.observe_global::<gpui_kit::component::ThemeRegistry>(|_, cx| cx.notify()),
             cx.subscribe_in(
                 &fetch_input,
                 window,
@@ -530,6 +533,10 @@ impl SettingsView {
             }),
         );
 
+        let light_theme = theme_menu(ThemeMode::Light, cx);
+        let dark_theme = theme_menu(ThemeMode::Dark, cx);
+        let theme_files = theme_files_control(cx);
+
         let level = crate::zoom::current(cx);
         let zoom = menu_button(
             "zoom",
@@ -662,6 +669,21 @@ impl SettingsView {
                 "Theme",
                 "Follow the system or pick one.",
                 h_flex().child(appearance).into_any_element(),
+                cx,
+            ),
+            row(
+                "Light theme",
+                "Used in light mode.",
+                light_theme,
+                cx,
+            ),
+            row("Dark theme", "Used in dark mode.", dark_theme, cx),
+            row(
+                "Theme files",
+                "Add your own: JSON files in the format of Fuji's built-in theme. \
+                 Saved changes load right away. Colours for added, removed and \
+                 conflicted changes stay the same in every theme.",
+                theme_files,
                 cx,
             ),
             row(
@@ -1481,6 +1503,78 @@ impl Render for SettingsView {
 
         h_flex().h(px(540.)).items_start().child(nav).child(body)
     }
+}
+
+// ------------------------------------------------------------ themes
+
+/// The light or dark theme picker, with a note when the picked theme isn't
+/// loaded (its file was removed or broke).
+fn theme_menu(mode: ThemeMode, cx: &App) -> AnyElement {
+    let current = crate::theme_files::chosen(mode, cx);
+    let missing = crate::theme_files::chosen_missing(mode, cx);
+    let id = if mode.is_dark() { "dark-theme" } else { "light-theme" };
+    let items = crate::theme_files::names_for(mode, cx)
+        .into_iter()
+        .map(|name| {
+            let checked = name.as_ref() == current;
+            let label = name.to_string();
+            let pick: Pick =
+                Rc::new(move |cx: &mut App| crate::theme_files::choose(mode, &name, cx));
+            (label, checked, pick)
+        })
+        .collect();
+    let fallback = if mode.is_dark() {
+        crate::theme_files::FUJI_DARK
+    } else {
+        crate::theme_files::FUJI_LIGHT
+    };
+    v_flex()
+        .gap_1()
+        .child(menu_button(id, &current, items))
+        .when(missing, |d| {
+            d.child(
+                div()
+                    .text_xs()
+                    .text_color(theme::modified(cx))
+                    .child(format!("! {current} isn't loaded, so {fallback} is used.")),
+            )
+        })
+        .into_any_element()
+}
+
+/// "Reveal Themes Folder", the folder's path and any file that didn't load.
+fn theme_files_control(cx: &App) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    let dir = crate::theme_files::themes_dir()
+        .map(|d| d.display().to_string())
+        .unwrap_or_default();
+    let bad = crate::theme_files::bad_files(cx);
+    let error = theme::conflict(cx);
+    v_flex()
+        .gap_1p5()
+        .child(
+            h_flex().child(
+                Button::new("reveal-themes")
+                    .small()
+                    .icon(IconName::FolderOpen)
+                    .label("Reveal Themes Folder")
+                    .on_click(|_, _, cx| crate::theme_files::reveal_dir(cx)),
+            ),
+        )
+        .child(div().text_xs().text_color(muted).child(dir))
+        .children(bad.into_iter().map(move |f| {
+            v_flex()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .text_color(error)
+                        .child(format!("! {} didn't load", f.file_name())),
+                )
+                .child(div().text_xs().text_color(muted).child(f.message))
+        }))
+        .into_any_element()
 }
 
 // ------------------------------------------------------------ building blocks

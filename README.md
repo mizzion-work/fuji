@@ -51,6 +51,13 @@ fuji uninstall          # คืนค่า diff.tool / merge.tool เดิม
 `fuji setup` เขียน path ของ binary ที่รันอยู่ลง git config ถ้าย้ายแอป (เช่นจาก `target/debug` ไป `/Applications/Fuji.app`) ให้รัน `fuji setup` ใหม่จากที่ใหม่
 ปิด window โดยไม่ Mark Resolved = exit 1 (git ถือว่ายังไม่ resolve) ถ้าไม่มีหน้าจอ (SSH) difftool จะพิมพ์ diff ใน terminal แทน
 เรียกตรงได้ด้วย: `fuji difftool A B`, `fuji mergetool --base B --local L --remote R --merged M` (รับรูปแบบ argument แบบ KDiff3 และ Meld ด้วย ดู `fuji mergetool --help`)
+### Theme ของตัวเอง
+
+วางไฟล์ JSON ไว้ที่ `~/Library/Application Support/fuji/themes/` (Settings ▸ General ▸ Reveal Themes Folder) รูปแบบเดียวกับ `crates/app/assets/fuji-theme.json` คือ theme set ของ gpui-component ที่มี `"themes": [{ "name", "mode": "light"|"dark", "colors": {...} }]` แล้วเลือกใน Settings ▸ General ▸ Light theme / Dark theme แก้ไฟล์แล้ว save โหลดใหม่ทันที ไฟล์ที่ parse ไม่ผ่านจะขึ้นชื่อไฟล์กับ error ใน Settings และ notification สีของ git state (เพิ่ม/ลบ/conflict, lane ใน graph) ไม่เปลี่ยนตาม theme เพื่อให้อ่านได้สำหรับคนตาบอดสีแดง-เขียว
+
+### Crash report
+
+ถ้าแอป panic จะเขียน `crash-<เวลา>.log` (message, ตำแหน่ง, thread, backtrace, version, OS) ไว้ที่ `~/Library/Application Support/fuji/logs/` ส่วน error ที่ไม่ทำให้แอปปิด (git operation ที่ fail, `log::error!`) ไปอยู่ใน `errors.log` ในโฟลเดอร์เดียวกัน (token ใน URL ถูกซ่อน) เปิดครั้งถัดไปหลังปิดผิดปกติจะขึ้นหน้าต่างแสดง report พร้อมปุ่ม Open Logs Folder และ Copy Report ไม่มีการส่งอะไรออกไปเอง
 
 ## Test
 
