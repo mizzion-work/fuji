@@ -96,6 +96,30 @@ pub struct RowGraph {
     /// A ref pill in the Branch / Tag column points at this node: draw a
     /// connector from the cell's left edge to the node.
     pub ref_link: bool,
+    /// A root commit (no parents): the trunk ends here, so the node sits on a
+    /// short base bar.
+    pub root: bool,
+}
+
+/// The static glow around HEAD's node: (radius, opacity) of each ring of the
+/// halo, outermost first. The outer radius stays inside a row.
+pub const HEAD_GLOW: [(f32, f32); 3] = [
+    (NODE_R + 8.0, 0.07),
+    (NODE_R + 6.0, 0.10),
+    (NODE_R + 4.0, 0.16),
+];
+
+/// The base bar under a root commit's node: (half width, gap below the node,
+/// thickness).
+pub const ROOT_BAR: (f32, f32, f32) = (NODE_R + 2.0, 3.0, 2.0);
+
+/// The base bar of a root commit in lane `lane`, as (x, y, w, h) in row
+/// coordinates.
+pub fn root_bar_rect(lane: usize, h: f32) -> (f32, f32, f32, f32) {
+    let (half, gap, thick) = ROOT_BAR;
+    let x = lane_x(lane);
+    let y = h / 2.0 + NODE_R + 1.0 + gap;
+    (x - half, y, half * 2.0, thick)
 }
 
 /// Width of the connector between a ref pill and its node.
@@ -126,6 +150,7 @@ impl RowGraph {
             node,
             wc_link: WcLink::None,
             ref_link: false,
+            root: false,
         }
     }
 }
@@ -219,6 +244,30 @@ pub fn paint_row(
             );
             (b, px(radius))
         };
+        if row.node == NodeStyle::Head {
+            // A soft halo in the lane's colour, drawn as stacked faint discs
+            // so it is strongest next to the node.
+            for (r, a) in HEAD_GLOW {
+                let (b, rad) = node(r, r);
+                let fill = color.opacity(a);
+                window.paint_quad(quad(b, rad, fill, px(0.), fill, BorderStyle::Solid));
+            }
+        }
+        if row.root {
+            let (bx, by, bw, bh) = root_bar_rect(row.node_lane, h);
+            let b = Bounds::new(
+                point(origin.x + px(bx), origin.y + px(by)),
+                size(px(bw), px(bh)),
+            );
+            window.paint_quad(quad(
+                b,
+                px(bh / 2.0),
+                color,
+                px(0.),
+                color,
+                BorderStyle::Solid,
+            ));
+        }
         match row.node {
             NodeStyle::Commit => {
                 let (b, rad) = node(NODE_R + 1.0, NODE_R + 1.0);
@@ -366,6 +415,7 @@ mod tests {
             width: 1,
         };
         assert!(!RowGraph::from_row(&row, NodeStyle::Commit).ref_link);
+        assert!(!RowGraph::from_row(&row, NodeStyle::Commit).root);
     }
 
     #[test]
@@ -377,5 +427,21 @@ mod tests {
     fn widths() {
         assert_eq!(graph_width(0), graph_width(1));
         assert!(graph_width(4) > lane_x(3) + LANE_W / 2.0);
+    }
+
+    #[test]
+    fn head_glow_and_root_bar_stay_inside_the_row() {
+        // The glow fades outwards and never leaves the 28px row.
+        for w in HEAD_GLOW.windows(2) {
+            assert!(w[0].0 > w[1].0 && w[0].1 < w[1].1);
+        }
+        assert!(HEAD_GLOW[0].0 <= ROW_H / 2.0);
+        assert!(HEAD_GLOW[HEAD_GLOW.len() - 1].0 > NODE_R + 2.0);
+        // The root bar sits under the node, centred on its lane, inside the row.
+        let (x, y, w, h) = root_bar_rect(2, ROW_H);
+        assert_eq!(x + w / 2.0, lane_x(2));
+        assert!(y > ROW_H / 2.0 + NODE_R);
+        assert!(y + h <= ROW_H);
+        assert!(w > NODE_R * 2.0);
     }
 }

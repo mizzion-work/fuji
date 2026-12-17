@@ -436,6 +436,7 @@ fn graph_rows(
                 WcLink::None
             },
             ref_link: false,
+            root: false,
         };
         let files = model.status.entries.len();
         let pending = theme::modified(cx);

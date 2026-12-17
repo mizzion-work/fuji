@@ -88,6 +88,17 @@ const SEARCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(25
 const SET_THRESHOLD: usize = 32;
 /// Graph column width when the user has not resized it: up to this many lanes.
 const AUTO_GRAPH_LANES: usize = 14;
+/// The Description column never gets narrower than this while another column
+/// can still give up width.
+const DESC_MIN: f32 = 280.;
+/// How far each column may be squeezed for the Description column, in the
+/// order they give way. Past that, SHA, Date and Author are hidden in turn.
+const REFS_MIN: f32 = 96.;
+const GRAPH_MIN_LANES: usize = 3;
+const AUTHOR_MIN: f32 = 96.;
+const DATE_MIN: f32 = 80.;
+/// Room in a row that no column owns (the scrollbar gutter).
+const ROW_SLACK: f32 = 12.;
 
 // ---------------------------------------------------------------------------
 // Columns
@@ -154,6 +165,60 @@ impl Columns {
 }
 
 impl Columns {
+    /// The widths to draw in a pane `pane_w` wide. When the Description column
+    /// would be narrower than [`DESC_MIN`], Branch / Tag gives up width first,
+    /// then the graph, then Author and Date. The graph width comes back
+    /// resolved. A `pane_w` of 0 (not measured yet) changes nothing.
+    fn fit(&self, pane_w: f32, max_lanes: usize, show_graph: bool) -> Columns {
+        let graph = self.width(Col::Graph, max_lanes);
+        let mut out = Columns {
+            graph: Some(graph),
+            ..*self
+        };
+        if pane_w <= 0. {
+            return out;
+        }
+        let used = |c: &Columns| {
+            c.refs
+                + if show_graph {
+                    c.graph.unwrap_or(0.)
+                } else {
+                    0.
+                }
+                + c.author
+                + c.date
+                + c.sha
+        };
+        let mut short = DESC_MIN - (pane_w - ROW_SLACK - used(&out));
+        let give = |w: &mut f32, min: f32, short: &mut f32| {
+            if *short > 0. && *w > min {
+                let d = (*w - min).min(*short);
+                *w -= d;
+                *short -= d;
+            }
+        };
+        give(&mut out.refs, REFS_MIN, &mut short);
+        if show_graph {
+            let mut g = graph;
+            give(
+                &mut g,
+                paint::graph_width(GRAPH_MIN_LANES).min(graph),
+                &mut short,
+            );
+            out.graph = Some(g);
+        }
+        give(&mut out.author, AUTHOR_MIN, &mut short);
+        give(&mut out.date, DATE_MIN, &mut short);
+        // Still short: hide SHA, then Date, then Author (a width of 0).
+        for w in [&mut out.sha, &mut out.date, &mut out.author] {
+            if short > 0. {
+                short -= *w;
+                *w = 0.;
+            }
+        }
+        out
+    }
+
     fn from_prefs(p: &crate::state::GraphPrefs) -> Self {
         Self {
             refs: p.refs_width,
@@ -349,6 +414,10 @@ pub struct GraphPane {
     /// A `Reveal` waiting for more history to load.
     pending_reveal: Option<Oid>,
     columns: Columns,
+    /// `columns` fitted to the pane's width; what gets drawn.
+    fitted: Columns,
+    /// The pane's width as of the last frame (0 before the first).
+    pane_w: std::rc::Rc<std::cell::Cell<f32>>,
     resizing: Option<Resize>,
     /// The menu of a branch dropped on this pane.
     drop_menu: Option<DropMenu>,
@@ -414,6 +483,8 @@ impl GraphPane {
             anchor: None,
             pending_reveal: None,
             columns: Columns::from_prefs(&prefs),
+            fitted: Columns::from_prefs(&prefs),
+            pane_w: Default::default(),
             resizing: None,
             drop_menu: None,
             _load_task: None,
@@ -782,8 +853,7 @@ impl GraphPane {
         let model = shown.model;
         let colors = Self::colors(cx);
         let now = rows::now();
-        let graph_w =
-            (!shown.search).then(|| self.columns.width(Col::Graph, shown.graph.max_lanes));
+        let graph_w = (!shown.search).then(|| self.fitted.width(Col::Graph, shown.graph.max_lanes));
         let selected = selection::selected_commits(&model.selection);
         let selected_set: Option<HashSet<&Oid>> =
             (selected.len() > SET_THRESHOLD).then(|| selected.iter().copied().collect());
@@ -813,6 +883,7 @@ impl GraphPane {
                                 WcLink::None
                             },
                             ref_link: false,
+                            root: false,
                         };
                         (w, rg)
                     });
@@ -844,6 +915,7 @@ impl GraphPane {
                             rg.wc_link = WcLink::Up;
                         }
                         rg.ref_link = !pills.is_empty();
+                        rg.root = c.parents.is_empty();
                         Some((w, rg))
                     });
                     let lane_color = shown.graph.rows.get(i).map_or(0, |r| r.color);
@@ -963,7 +1035,7 @@ impl GraphPane {
             .then(|| crate::repo_view::op_state_name(model.op_state.as_ref()));
         let pending = theme::modified(cx);
         self.row_base(row, selected, cx)
-            .child(div().w(px(self.columns.refs)).h_full().flex_none())
+            .child(div().w(px(self.fitted.refs)).h_full().flex_none())
             .when_some(graph, |d, (w, rg)| d.child(Self::graph_cell(w, rg, colors)))
             .child(
                 h_flex()
@@ -1070,59 +1142,67 @@ impl GraphPane {
                             .child(SharedString::from(c.subject.clone())),
                     ),
             )
-            .child(
-                h_flex()
-                    .id("author")
-                    .w(px(self.columns.author))
-                    .h_full()
-                    .flex_none()
-                    .px_2()
-                    .gap_1p5()
-                    .items_center()
-                    .overflow_hidden()
-                    .child(crate::ui::graph_avatar(initials, slot, px(20.), cx))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(theme.foreground.opacity(0.85))
-                            .child(SharedString::from(c.author.name.clone())),
-                    )
-                    .tooltip(move |window, cx| Tooltip::new(author_tip.clone()).build(window, cx)),
-            )
-            .child(
-                div()
-                    .id("date")
-                    .w(px(self.columns.date))
-                    .flex_none()
-                    .px_2()
-                    .truncate()
-                    .text_color(muted)
-                    .child(rows::date_label(now, time))
-                    .tooltip(move |window, cx| {
-                        let mut text = format!("Committed {}", rows::absolute_time(time));
-                        if author_time != time {
-                            text.push_str(&format!(
-                                "\nAuthored {}",
-                                rows::absolute_time(author_time)
-                            ));
-                        }
-                        Tooltip::new(text).build(window, cx)
-                    }),
-            )
-            .child(
-                div()
-                    .w(px(self.columns.sha))
-                    .flex_none()
-                    .pl_2()
-                    .pr(theme::PAD_X)
-                    .truncate()
-                    .text_xs()
-                    .font_family(theme.mono_font_family.clone())
-                    .text_color(muted)
-                    .child(SharedString::from(c.oid.short().to_string())),
-            )
+            .when(self.fitted.author > 0., |d| {
+                d.child(
+                    h_flex()
+                        .id("author")
+                        .w(px(self.fitted.author))
+                        .h_full()
+                        .flex_none()
+                        .px_2()
+                        .gap_1p5()
+                        .items_center()
+                        .overflow_hidden()
+                        .child(crate::ui::graph_avatar(initials, slot, px(20.), cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(theme.foreground.opacity(0.85))
+                                .child(SharedString::from(c.author.name.clone())),
+                        )
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(author_tip.clone()).build(window, cx)
+                        }),
+                )
+            })
+            .when(self.fitted.date > 0., |d| {
+                d.child(
+                    div()
+                        .id("date")
+                        .w(px(self.fitted.date))
+                        .flex_none()
+                        .px_2()
+                        .truncate()
+                        .text_color(muted)
+                        .child(rows::date_label(now, time))
+                        .tooltip(move |window, cx| {
+                            let mut text = format!("Committed {}", rows::absolute_time(time));
+                            if author_time != time {
+                                text.push_str(&format!(
+                                    "\nAuthored {}",
+                                    rows::absolute_time(author_time)
+                                ));
+                            }
+                            Tooltip::new(text).build(window, cx)
+                        }),
+                )
+            })
+            .when(self.fitted.sha > 0., |d| {
+                d.child(
+                    div()
+                        .w(px(self.fitted.sha))
+                        .flex_none()
+                        .pl_2()
+                        .pr(theme::PAD_X)
+                        .truncate()
+                        .text_xs()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(muted)
+                        .child(SharedString::from(c.oid.short().to_string())),
+                )
+            })
             .drag_over::<BranchDrag>(move |style, _, _, _| style.bg(drop_bg))
             .on_drop(cx.listener(move |this, drag: &BranchDrag, window, cx| {
                 this.drop_branch(drag, row_target.clone(), window, cx)
@@ -1144,7 +1224,7 @@ impl GraphPane {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let width = self.columns.refs;
+        let width = self.fitted.refs;
         let cell = h_flex()
             .w(px(width))
             .h_full()
@@ -1183,7 +1263,8 @@ impl GraphPane {
                             menu = menu.separator();
                         }
                         menu = menu.label(p.name.clone());
-                        menu = ops::pill_menu(&repo, p.clone(), menu_oid.clone(), state.clone(), menu);
+                        menu =
+                            ops::pill_menu(&repo, p.clone(), menu_oid.clone(), state.clone(), menu);
                     }
                     menu
                 })
@@ -1307,7 +1388,7 @@ impl GraphPane {
         let accent = theme::accent(cx);
         // A 7px grab area with a 1px hairline in its middle; accent on hover.
         let handle = |col: Col, cx: &Context<Self>| {
-            let start_w = self.columns.width(col, max_lanes);
+            let start_w = self.fitted.width(col, max_lanes);
             h_flex()
                 .id(match col {
                     Col::Refs => "resize-refs",
@@ -1353,29 +1434,31 @@ impl GraphPane {
             .child(
                 cell("Branch / Tag")
                     .pl(theme::PAD_X - px(4.))
-                    .w(px(self.columns.refs - 7.))
+                    .w(px(self.fitted.refs - 7.))
                     .flex_none(),
             )
             .child(handle(Col::Refs, cx))
             .when(show_graph, |d| {
                 d.child(
                     cell("Graph")
-                        .w(px(self.columns.width(Col::Graph, max_lanes) - 7.))
+                        .w(px(self.fitted.width(Col::Graph, max_lanes) - 7.))
                         .flex_none(),
                 )
                 .child(handle(Col::Graph, cx))
             })
-            .child(
-                cell("Description")
-                    .flex_1()
-                    .min_w_0(),
-            )
-            .child(handle(Col::Author, cx))
-            .child(cell("Author").w(px(self.columns.author - 7.)).flex_none())
-            .child(handle(Col::Date, cx))
-            .child(cell("Date").w(px(self.columns.date - 7.)).flex_none())
-            .child(handle(Col::Sha, cx))
-            .child(cell("SHA").w(px(self.columns.sha - 7.)).flex_none())
+            .child(cell("Description").flex_1().min_w_0())
+            .when(self.fitted.author > 0., |d| {
+                d.child(handle(Col::Author, cx))
+                    .child(cell("Author").w(px(self.fitted.author - 7.)).flex_none())
+            })
+            .when(self.fitted.date > 0., |d| {
+                d.child(handle(Col::Date, cx))
+                    .child(cell("Date").w(px(self.fitted.date - 7.)).flex_none())
+            })
+            .when(self.fitted.sha > 0., |d| {
+                d.child(handle(Col::Sha, cx))
+                    .child(cell("SHA").w(px(self.fitted.sha - 7.)).flex_none())
+            })
             .into_any_element()
     }
 
@@ -1494,6 +1577,9 @@ impl Render for GraphPane {
         let search = shown.search;
         let max_lanes = shown.graph.max_lanes;
         let matches = search.then_some(shown.commits.len());
+        self.fitted = self.columns.fit(self.pane_w.get(), max_lanes, !search);
+        let measured = self.pane_w.clone();
+        let this = cx.entity().downgrade();
         let theme = cx.theme();
         let empty: Option<(IconName, SharedString, Option<SharedString>)> =
             if let Some(e) = &self.own_error {
@@ -1539,6 +1625,26 @@ impl Render for GraphPane {
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, cx| this.end_resize(cx)),
+            )
+            .relative()
+            .child(
+                // Measures the pane so the columns can be fitted to it.
+                canvas(
+                    move |bounds, _, cx| {
+                        let w = f32::from(bounds.size.width);
+                        if (measured.get() - w).abs() > 0.5 {
+                            measured.set(w);
+                            // Drawing ignores notifications: re-render once
+                            // this frame is done.
+                            cx.defer(move |cx| {
+                                this.update(cx, |_, cx| cx.notify()).ok();
+                            });
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
             )
             .children(drag::render_drop_menu(&self.drop_menu))
             .child(self.toolbar(matches, cx))
@@ -1595,6 +1701,65 @@ mod tests {
         assert_eq!(c.refs, 230.);
         c.resize(Col::Refs, 190., -1000.);
         assert_eq!(c.refs, 70.);
+    }
+
+    #[test]
+    fn description_keeps_its_width_before_other_columns() {
+        let c = Columns::default();
+        let desc = |f: &Columns, pane: f32, graph: bool| {
+            pane - ROW_SLACK
+                - f.refs
+                - if graph { f.graph.unwrap() } else { 0. }
+                - f.author
+                - f.date
+                - f.sha
+        };
+        // Not measured yet, or wide enough: nothing changes.
+        let f = c.fit(0., 8, true);
+        assert_eq!((f.refs, f.graph), (190., Some(paint::graph_width(8))));
+        let f = c.fit(2000., 8, true);
+        assert_eq!((f.refs, f.author), (190., 156.));
+        // A little short: only Branch / Tag gives way.
+        let wide = 190. + paint::graph_width(8) + 156. + 110. + 72. + ROW_SLACK + DESC_MIN;
+        let f = c.fit(wide - 50., 8, true);
+        assert_eq!(f.refs, 140.);
+        assert_eq!(f.graph, Some(paint::graph_width(8)));
+        assert_eq!(desc(&f, wide - 50., true), DESC_MIN);
+        // Shorter: Branch / Tag hits its floor, then the graph narrows.
+        let f = c.fit(wide - 150., 8, true);
+        assert_eq!(f.refs, REFS_MIN);
+        assert_eq!(f.graph, Some(paint::graph_width(8) - 56.));
+        assert_eq!(f.author, 156.);
+        assert_eq!(desc(&f, wide - 150., true), DESC_MIN);
+        // Every column at its floor, and still short: SHA goes, then Date,
+        // then Author.
+        let floors = REFS_MIN
+            + paint::graph_width(GRAPH_MIN_LANES)
+            + AUTHOR_MIN
+            + DATE_MIN
+            + 72.
+            + ROW_SLACK
+            + DESC_MIN;
+        let f = c.fit(floors, 8, true);
+        assert_eq!(f.refs, REFS_MIN);
+        assert_eq!(f.graph, Some(paint::graph_width(GRAPH_MIN_LANES)));
+        assert_eq!((f.author, f.date, f.sha), (AUTHOR_MIN, DATE_MIN, 72.));
+        let f = c.fit(floors - 10., 8, true);
+        assert_eq!((f.author, f.date, f.sha), (AUTHOR_MIN, DATE_MIN, 0.));
+        let f = c.fit(floors - 100., 8, true);
+        assert_eq!((f.author, f.date, f.sha), (AUTHOR_MIN, 0., 0.));
+        let f = c.fit(400., 8, true);
+        assert_eq!((f.author, f.date, f.sha), (0., 0., 0.));
+        // A graph already narrower than the floor is not widened, and a hidden
+        // graph (search) gives nothing.
+        let f = c.fit(500., 1, true);
+        assert_eq!(f.graph, Some(paint::graph_width(1)));
+        let f = c.fit(wide - 50. - paint::graph_width(8), 8, false);
+        assert_eq!(f.refs, 140.);
+        assert_eq!(
+            desc(&f, wide - 50. - paint::graph_width(8), false),
+            DESC_MIN
+        );
     }
 
     #[test]
