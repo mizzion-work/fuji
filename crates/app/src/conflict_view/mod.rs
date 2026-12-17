@@ -2057,7 +2057,7 @@ impl ConflictView {
                 .min_h(px(height as f32 * LINE_H))
                 .pl(px(GUTTER_W - 8.))
                 .child(
-                    Textarea::new(editor)
+                    Textarea::new(editor).aria_label("Resolved text")
                         .small()
                         .appearance(false)
                         .bordered(false)

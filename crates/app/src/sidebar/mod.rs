@@ -97,6 +97,12 @@ impl Focusable for Sidebar {
 }
 
 impl Sidebar {
+    /// True while one of this pane's text fields holds input-method
+    /// composition (preedit) text, so a key handler around it leaves Esc alone.
+    pub(crate) fn composing(&self, cx: &gpui_kit::App) -> bool {
+        self.filter.read(cx).is_composing()
+    }
+
     /// `repo` may still be under construction: nothing is read here; the
     /// rows arrive with the first `RepoEvent::ModelChanged`.
     pub fn new(repo: Entity<RepoView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -546,6 +552,11 @@ impl Sidebar {
         };
         let base = h_flex()
             .id(SharedString::from(row.key.clone()))
+            .role(gpui_kit::Role::TreeItem)
+            .aria_label(row.a11y_label())
+            .aria_level(row.depth + 1)
+            .aria_selected(selected)
+            .when_some(row.expanded(), |d, open| d.aria_expanded(open))
             .group(group);
         fade.apply(base)
             .relative()
@@ -708,7 +719,7 @@ impl Render for Sidebar {
                     .border_b_1()
                     .border_color(theme::hairline(cx))
                     .child(
-                        Input::new(&self.filter).small().cleanable(true).prefix(
+                        Input::new(&self.filter).aria_label("Filter branches and tags").small().cleanable(true).prefix(
                             Icon::new(IconName::Search)
                                 .size(px(14.))
                                 .text_color(theme.muted_foreground),
@@ -717,6 +728,9 @@ impl Render for Sidebar {
             )
             .child(
                 div()
+                    .id("sidebar-list")
+                    .role(gpui_kit::Role::Tree)
+                    .aria_label("Branches, tags and worktrees")
                     .flex_1()
                     .min_h_0()
                     .when(empty && !self.filter_text.is_empty(), |d| {

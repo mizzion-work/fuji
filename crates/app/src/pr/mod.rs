@@ -1575,7 +1575,7 @@ impl PullRequestsPane {
                                 .child(div().min_w_0().child(e)),
                         )
                     })
-                    .child(Input::new(&self.inputs.token).mask_toggle())
+                    .child(Input::new(&self.inputs.token).aria_label("GitHub token").mask_toggle())
                     .child(div().text_xs().text_color(muted).child(format!(
                         "The token is kept in {}. Fuji also uses {env} or git's credential helper when they hold a token.",
                         token_store::storage_name()
@@ -1721,7 +1721,7 @@ impl PullRequestsPane {
             )
             .child(filters)
             .child(
-                Input::new(&self.inputs.search)
+                Input::new(&self.inputs.search).aria_label("Search pull requests")
                     .small()
                     .cleanable(true)
                     .prefix(
@@ -2326,7 +2326,7 @@ impl PullRequestsPane {
                     .child(
                         div()
                             .pt_2()
-                            .child(Textarea::new(&self.inputs.comment).small()),
+                            .child(Textarea::new(&self.inputs.comment).aria_label("Comment").small()),
                     )
                     .child(
                         h_flex().pt_1().justify_end().child(
@@ -2467,7 +2467,7 @@ impl PullRequestsPane {
                 )
             }))
             .when(replying, |d| {
-                d.child(Textarea::new(&self.inputs.reply).small()).child(
+                d.child(Textarea::new(&self.inputs.reply).aria_label("Reply").small()).child(
                     h_flex()
                         .gap_1()
                         .justify_end()
@@ -2534,7 +2534,7 @@ impl PullRequestsPane {
                         "Comment on {}",
                         logic::location_text(&path, side, Some(line))
                     )))
-                    .child(Textarea::new(&self.inputs.line_comment).small())
+                    .child(Textarea::new(&self.inputs.line_comment).aria_label("Comment on line").small())
                     .child(
                         h_flex().justify_end().child(
                             Button::new("pr-add-line-comment")
@@ -2676,7 +2676,7 @@ impl PullRequestsPane {
                 "Your pending review ({n_pending} line comments)"
             )))
             .child(pending)
-            .child(Textarea::new(&self.inputs.review_body).small())
+            .child(Textarea::new(&self.inputs.review_body).aria_label("Review comment").small())
             .child(submit)
             .into_any_element()
     }
@@ -2746,12 +2746,12 @@ impl PullRequestsPane {
                         form.head
                     )))
                     .child(label("Base branch"))
-                    .child(Input::new(&form.base).small())
+                    .child(Input::new(&form.base).aria_label("Base branch").small())
                     .child(chips)
                     .child(label("Title"))
-                    .child(Input::new(&form.title))
+                    .child(Input::new(&form.title).aria_label("Pull request title"))
                     .child(label("Description"))
-                    .child(Textarea::new(&form.body))
+                    .child(Textarea::new(&form.body).aria_label("Pull request description"))
                     .child(
                         Checkbox::new("pr-create-draft")
                             .label("Create as draft")

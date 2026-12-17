@@ -760,7 +760,7 @@ impl SettingsView {
                     .child(
                         div()
                             .w(px(80.))
-                            .child(Input::new(&self.fetch_input).small()),
+                            .child(Input::new(&self.fetch_input).aria_label("Background fetch interval in minutes").small()),
                     )
                     .child(div().text_sm().text_color(muted).child("minutes"))
                     .into_any_element(),
@@ -830,7 +830,7 @@ impl SettingsView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.clone_input).small()),
+                            .child(Input::new(&self.clone_input).aria_label("Clone folder").small()),
                     )
                     .child(choose)
                     .into_any_element(),
@@ -1069,13 +1069,13 @@ impl SettingsView {
                     .child(
                         div()
                             .w(px(120.))
-                            .child(Input::new(&self.launcher_name).small()),
+                            .child(Input::new(&self.launcher_name).aria_label("Launcher name").small()),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.launcher_command).small()),
+                            .child(Input::new(&self.launcher_command).aria_label("Launcher command").small()),
                     )
                     .child(
                         Button::new("add-launcher")
@@ -1184,7 +1184,7 @@ impl SettingsView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.font_input).small()),
+                            .child(Input::new(&self.font_input).aria_label("Terminal font").small()),
                     )
                     .child(font_size)
                     .into_any_element(),
@@ -1280,7 +1280,7 @@ impl SettingsView {
                  Empty opens the default text editor.",
                 v_flex()
                     .gap_2()
-                    .child(Input::new(&self.editor_input).small())
+                    .child(Input::new(&self.editor_input).aria_label("Editor command").small())
                     .child(presets)
                     .into_any_element(),
                 cx,
@@ -1320,8 +1320,8 @@ impl SettingsView {
                  their own identity keep it.",
                 v_flex()
                     .gap_2()
-                    .child(Input::new(&self.git_name).small())
-                    .child(Input::new(&self.git_email).small())
+                    .child(Input::new(&self.git_name).aria_label("Git user name").small())
+                    .child(Input::new(&self.git_email).aria_label("Git user email").small())
                     .child(
                         h_flex()
                             .gap_3()
@@ -1728,6 +1728,13 @@ fn segments<T: Copy + PartialEq + 'static>(
                     let pick = pick.clone();
                     h_flex()
                         .id(ElementId::NamedInteger(id.into(), ix as u64))
+                        .role(gpui_kit::Role::RadioButton)
+                        .aria_label(label.clone())
+                        .aria_toggled(if selected {
+                            gpui_kit::Toggled::True
+                        } else {
+                            gpui_kit::Toggled::False
+                        })
                         .h_full()
                         .px_2p5()
                         .items_center()

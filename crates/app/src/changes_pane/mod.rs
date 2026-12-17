@@ -227,6 +227,12 @@ impl Focusable for ChangesPane {
 }
 
 impl ChangesPane {
+    /// True while one of this pane's text fields holds input-method
+    /// composition (preedit) text, so a key handler around it leaves Esc alone.
+    pub(crate) fn composing(&self, cx: &gpui_kit::App) -> bool {
+        self.summary.read(cx).is_composing() || self.description.read(cx).is_composing()
+    }
+
     pub fn new(repo: Entity<RepoView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         ensure_keys(cx);
         let diff = cx.new(|cx| DiffView::new(repo.clone(), window, cx).with_host_controls());
@@ -1133,7 +1139,19 @@ impl ChangesPane {
         let muted = theme.muted_foreground;
         let accent = theme::accent(cx);
 
-        let base = h_flex().id(SharedString::from(row.key.clone()));
+        let base = h_flex()
+            .id(SharedString::from(row.key.clone()))
+            .role(gpui_kit::Role::TreeItem)
+            .aria_label(row.a11y_label())
+            .aria_level(row.depth + 1)
+            .aria_selected(selected)
+            .when_some(
+                match &row.kind {
+                    RowKind::Folder { expanded, .. } => Some(*expanded),
+                    RowKind::File(_) => None,
+                },
+                |d, open| d.aria_expanded(open),
+            );
         let mut el = fade
             .apply(base)
             .relative()
@@ -1340,13 +1358,22 @@ impl ChangesPane {
             )
             .size_full()
             .track_scroll(&self.scrolls[ix(s)]);
+            let list_label = match s {
+                Section::Conflicts => "Conflicted files",
+                Section::Unstaged => "Unstaged changes",
+                Section::Staged => "Staged changes",
+            };
+            let wrap = div()
+                .id(SharedString::from(format!("list-{}", s.title())))
+                .role(gpui_kit::Role::Tree)
+                .aria_label(list_label);
             Some(match s {
-                Section::Conflicts => div()
+                Section::Conflicts => wrap
                     .flex_none()
                     .h(px(count.min(5) as f32 * ROW_HEIGHT))
                     .child(list)
                     .into_any_element(),
-                _ => div()
+                _ => wrap
                     .flex_1()
                     .min_h(px(ROW_HEIGHT * 2.))
                     .child(list)
@@ -1549,7 +1576,7 @@ impl ChangesPane {
             .border_color(theme::hairline(cx))
             .bg(theme::surface_side(cx))
             .child(
-                Input::new(&self.summary).small().suffix(
+                Input::new(&self.summary).aria_label("Commit summary").small().suffix(
                     div()
                         .flex_none()
                         .text_xs()
@@ -1563,7 +1590,7 @@ impl ChangesPane {
             .when_some(counter_hint(level), |d, hint| {
                 d.child(note(format!("Summary {hint} characters"), counter_color))
             })
-            .child(Textarea::new(&self.description).small())
+            .child(Textarea::new(&self.description).aria_label("Commit description").small())
             .child(
                 h_flex()
                     .gap_4()

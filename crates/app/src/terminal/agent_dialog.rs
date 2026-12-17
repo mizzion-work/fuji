@@ -235,14 +235,14 @@ impl Render for AgentDialog {
                                 .flex_1()
                                 .gap_1()
                                 .child(div().text_xs().text_color(muted).child("New branch"))
-                                .child(Input::new(&self.branch)),
+                                .child(Input::new(&self.branch).aria_label("New branch")),
                         )
                         .child(
                             v_flex()
                                 .flex_1()
                                 .gap_1()
                                 .child(div().text_xs().text_color(muted).child("Based on"))
-                                .child(Input::new(&self.base)),
+                                .child(Input::new(&self.base).aria_label("Based on")),
                         ),
                 )
             })

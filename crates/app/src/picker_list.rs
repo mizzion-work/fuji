@@ -418,17 +418,26 @@ impl Render for PickerList {
             .w(px(self.width))
             .overflow_hidden()
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                // While an input method composes, ↑/↓ pick its candidates.
+                if this.input.read(cx).is_composing() {
+                    return;
+                }
                 this.step(1, cx);
                 cx.stop_propagation();
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                if this.input.read(cx).is_composing() {
+                    return;
+                }
                 this.step(-1, cx);
                 cx.stop_propagation();
             }))
             // Esc closes the picker even while the field has text.
             .capture_key_down(
                 cx.listener(|this, ev: &gpui_kit::KeyDownEvent, window, cx| {
-                    if ev.keystroke.key == "escape" {
+                    // Esc while an input method composes cancels the
+                    // composition, not the picker.
+                    if ev.keystroke.key == "escape" && !this.input.read(cx).is_composing() {
                         let close = this.close.clone();
                         window.defer(cx, move |window, cx| close(window, cx));
                         cx.stop_propagation();

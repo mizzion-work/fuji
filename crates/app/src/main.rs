@@ -11,6 +11,7 @@
 // command line modes attach to the console they were started from.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod a11y;
 mod actions;
 mod app_icon;
 mod askpass;

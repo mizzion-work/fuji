@@ -172,12 +172,126 @@ impl Row {
         }
     }
 
+    /// What a screen reader says for the row. Expanded/collapsed and the
+    /// selection are reported separately.
+    pub fn a11y_label(&self) -> String {
+        fn items(n: usize, one: &str, many: &str) -> String {
+            format!("{n} {}", if n == 1 { one } else { many })
+        }
+        match &self.kind {
+            RowKind::Section { section, count, .. } => {
+                format!("{}, {}", title_case(section.title()), items(*count, "item", "items"))
+            }
+            RowKind::Folder { name, count, .. } => {
+                format!("Folder {name}, {}", items(*count, "item", "items"))
+            }
+            RowKind::Branch {
+                name,
+                is_head,
+                upstream,
+                upstream_gone,
+                ahead,
+                behind,
+                ..
+            } => {
+                let mut s = format!("Branch {name}");
+                if *is_head {
+                    s.push_str(", checked out");
+                }
+                if *upstream_gone {
+                    s.push_str(", upstream gone");
+                } else if let Some(up) = upstream {
+                    s.push_str(&format!(", tracks {up}"));
+                }
+                if *ahead > 0 {
+                    s.push_str(&format!(", {ahead} ahead"));
+                }
+                if *behind > 0 {
+                    s.push_str(&format!(", {behind} behind"));
+                }
+                s
+            }
+            RowKind::Remote { name, count, .. } => {
+                format!("Remote {name}, {}", items(*count, "branch", "branches"))
+            }
+            RowKind::RemoteBranch { short_name, .. } => format!("Remote branch {short_name}"),
+            RowKind::Tag {
+                name, annotated, ..
+            } => {
+                if *annotated {
+                    format!("Tag {name}, annotated")
+                } else {
+                    format!("Tag {name}")
+                }
+            }
+            RowKind::Stash { index, message, .. } => format!("Stash {index}, {message}"),
+            RowKind::Worktree {
+                title,
+                branch,
+                changed,
+                locked,
+                prunable,
+                is_main,
+                is_current,
+                ..
+            } => {
+                let mut s = format!("Worktree {title}");
+                match branch {
+                    Some(b) => s.push_str(&format!(", on {b}")),
+                    None => s.push_str(", detached"),
+                }
+                if let Some(n) = changed.filter(|n| *n > 0) {
+                    s.push_str(&format!(", {} changed", items(n, "file", "files")));
+                }
+                for (on, word) in [
+                    (*is_main, "main worktree"),
+                    (*is_current, "open here"),
+                    (*locked, "locked"),
+                    (*prunable, "prunable"),
+                ] {
+                    if on {
+                        s.push_str(", ");
+                        s.push_str(word);
+                    }
+                }
+                s
+            }
+            RowKind::Submodule { path, initialized } => {
+                if *initialized {
+                    format!("Submodule {path}")
+                } else {
+                    format!("Submodule {path}, not initialized")
+                }
+            }
+        }
+    }
+
+    /// Expanded state for rows that collapse; `None` for leaves.
+    pub fn expanded(&self) -> Option<bool> {
+        match &self.kind {
+            RowKind::Section { expanded, .. }
+            | RowKind::Folder { expanded, .. }
+            | RowKind::Remote { expanded, .. } => Some(*expanded),
+            _ => None,
+        }
+    }
+
     /// Whether clicking it toggles collapse.
     pub fn is_group(&self) -> bool {
         matches!(
             self.kind,
             RowKind::Section { .. } | RowKind::Folder { .. } | RowKind::Remote { .. }
         )
+    }
+}
+
+/// `BRANCHES` → `Branches`, so screen readers don't spell it out.
+fn title_case(s: &str) -> String {
+    let lower = s.to_lowercase();
+    let mut chars = lower.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
 }
 
@@ -495,6 +609,57 @@ pub fn step_selection(rows: &[Row], current: Option<&str>, delta: isize) -> Opti
 mod tests {
     use super::*;
     use crate::testutil::TestRepo;
+
+    fn row(kind: RowKind) -> Row {
+        Row {
+            key: "k".into(),
+            depth: 1,
+            label: "l".into(),
+            kind,
+        }
+    }
+
+    #[test]
+    fn a11y_labels_read_as_words() {
+        let oid = Oid::from("0123456789abcdef0123456789abcdef01234567");
+        let sec = row(RowKind::Section {
+            section: Section::Branches,
+            count: 1,
+            expanded: true,
+        });
+        assert_eq!(sec.a11y_label(), "Branches, 1 item");
+        assert_eq!(sec.expanded(), Some(true));
+        let b = row(RowKind::Branch {
+            name: "feature/login".into(),
+            oid: oid.clone(),
+            is_head: true,
+            upstream: Some("origin/feature/login".into()),
+            upstream_gone: false,
+            ahead: 2,
+            behind: 0,
+        });
+        assert_eq!(
+            b.a11y_label(),
+            "Branch feature/login, checked out, tracks origin/feature/login, 2 ahead"
+        );
+        assert_eq!(b.expanded(), None);
+        let w = row(RowKind::Worktree {
+            path: PathBuf::from("/x"),
+            title: "x".into(),
+            branch: None,
+            changed: Some(3),
+            locked: true,
+            prunable: false,
+            is_main: false,
+            is_current: true,
+        });
+        assert_eq!(w.a11y_label(), "Worktree x, detached, 3 files changed, open here, locked");
+        let s = row(RowKind::Submodule {
+            path: "lib/a".into(),
+            initialized: false,
+        });
+        assert_eq!(s.a11y_label(), "Submodule lib/a, not initialized");
+    }
 
     fn model_with_refs() -> (TestRepo, RepoModel) {
         let t = TestRepo::new();

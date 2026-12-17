@@ -28,6 +28,7 @@ use gpui_kit::{
     SharedString, Styled as _, Task, Window, div, px,
 };
 
+use crate::a11y::Pane;
 use crate::actions::*;
 use crate::changes_pane::ChangesPane;
 use crate::commit_details::CommitDetails;
@@ -217,6 +218,12 @@ pub struct RepoView {
     pub(crate) background_fetch: crate::background_fetch::FetchStatus,
     /// How far the toolbar's left group is compacted (measured each frame).
     pub(crate) toolbar_fit: std::rc::Rc<std::cell::RefCell<crate::toolbar::ToolbarFit>>,
+    /// Focus regions of the sidebar, centre, details and terminal, for F6
+    /// (indexed by `a11y::Pane`).
+    pane_regions: [FocusHandle; 4],
+    /// Draw the ring around the focused pane: set by F6, cleared by the
+    /// next mouse press.
+    pane_ring: bool,
     /// The toolbar picker that is open, with its list.
     picker: Option<(
         crate::pickers::PickerKind,
@@ -352,6 +359,8 @@ impl RepoView {
             queued_scope: RefreshScope::NONE,
             background_fetch: Default::default(),
             toolbar_fit: Default::default(),
+            pane_regions: std::array::from_fn(|_| cx.focus_handle()),
+            pane_ring: false,
             picker: None,
             _refresh_task: None,
             _watcher: watcher,
@@ -521,6 +530,13 @@ impl RepoView {
     pub fn toggle_drawer(&mut self, side: Side, cx: &mut Context<Self>) {
         self.drawer = if self.drawer == Some(side) { None } else { Some(side) };
         cx.notify();
+    }
+
+    /// Whether a text field in the side panels is composing input-method text.
+    fn drawer_input_composing(&self, cx: &App) -> bool {
+        self.sidebar.read(cx).composing(cx)
+            || self.details.read(cx).composing(cx)
+            || self.changes.read(cx).composing(cx)
     }
 
     pub fn close_drawer(&mut self, cx: &mut Context<Self>) {
@@ -784,8 +800,15 @@ impl RepoView {
                 this.last_op_end = Some(std::time::Instant::now());
                 cx.emit(RepoEvent::OperationsChanged);
                 let out = match result {
-                    Ok(value) => Some(then(this, value, window, cx)),
+                    Ok(value) => {
+                        crate::a11y::announce(crate::a11y::op_announcement(&label, None), cx);
+                        Some(then(this, value, window, cx))
+                    }
                     Err(e) => {
+                        crate::a11y::announce(
+                            crate::a11y::op_announcement(&label, Some(&error_text(&e))),
+                            cx,
+                        );
                         crate::crash::log_error(&label, &error_text(&e));
                         window.push_notification(
                             Notification::error(error_text(&e)).title(label.clone()),
@@ -824,17 +847,16 @@ impl RepoView {
                 match &outcome {
                     OpOutcome::Completed => {}
                     OpOutcome::Conflicts(paths) => {
-                        window.push_notification(
-                            Notification::warning(format!(
-                                "Stopped with conflicts in {} file(s). Resolve them, then Continue or Abort.",
-                                paths.len()
-                            ))
-                            .title(label),
-                            cx,
+                        let text = format!(
+                            "Stopped with conflicts in {} file(s). Resolve them, then Continue or Abort.",
+                            paths.len()
                         );
+                        crate::a11y::announce(format!("{label}: {text}"), cx);
+                        window.push_notification(Notification::warning(text).title(label), cx);
                         this.select(Selection::WorkingCopy, cx);
                     }
                     OpOutcome::Stopped { reason } => {
+                        crate::a11y::announce(format!("{label}: {reason}"), cx);
                         window.push_notification(Notification::info(reason.clone()).title(label), cx);
                         this.select(Selection::WorkingCopy, cx);
                     }
@@ -1167,6 +1189,7 @@ impl RepoView {
         side: Side,
         detail: Option<gpui_kit::AnyElement>,
         body_w: f32,
+        rings: [Option<gpui_kit::Hsla>; 4],
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (content, width) = match side {
@@ -1179,6 +1202,11 @@ impl RepoView {
                 responsive::drawer_width(self.slide.detail_width, responsive::DETAIL_MIN, body_w),
             ),
         };
+        let pane = match side {
+            Side::Left => Pane::Sidebar,
+            Side::Right => Pane::Detail,
+        };
+        let content = pane_region(&self.pane_regions[pane as usize], rings[pane as usize], content);
         let shift = match side {
             Side::Left => -width,
             Side::Right => width,
@@ -1224,6 +1252,78 @@ impl RepoView {
                     ),
             )
     }
+}
+
+impl RepoView {
+    /// The panes on screen, in F6 order, each with where focus lands in it.
+    fn focus_panes(&self, cx: &App) -> Vec<(Pane, FocusHandle, &'static str)> {
+        let mut out = Vec::new();
+        if self.drawer == Some(Side::Left) || (self.sidebar_visible && self.fit.dock_sidebar) {
+            out.push((Pane::Sidebar, self.sidebar.focus_handle(cx), "Sidebar"));
+        }
+        let center = if self.diff_expanded && self.diff_owner().is_some() {
+            (self.pane_regions[Pane::Center as usize].clone(), "Diff")
+        } else {
+            match self.center {
+                CenterMode::Graph => (self.graph.focus_handle(cx), "Commit graph"),
+                CenterMode::Files => (self.files.focus_handle(cx), "Files"),
+                CenterMode::PullRequests => (self.prs.focus_handle(cx), "Pull requests"),
+            }
+        };
+        out.push((Pane::Center, center.0, center.1));
+        if self.drawer == Some(Side::Right) || (self.detail_visible && self.fit.dock_detail) {
+            match self.model.selection.detail() {
+                DetailKind::Changes { .. } => {
+                    out.push((Pane::Detail, self.changes.focus_handle(cx), "Changes"))
+                }
+                DetailKind::Commit { .. } | DetailKind::MultipleCommits(_) => {
+                    out.push((Pane::Detail, self.details.read(cx).list_focus(), "Details"))
+                }
+                DetailKind::Empty => {}
+            }
+        }
+        if self.terminal_visible {
+            out.push((Pane::Terminal, self.terminal.read(cx).focus_target(cx), "Terminal"));
+        }
+        out
+    }
+
+    /// F6 / ⇧F6: moves focus to the next (previous) pane on screen and
+    /// rings it.
+    fn cycle_pane(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let panes = self.focus_panes(cx);
+        let open: Vec<Pane> = panes.iter().map(|(p, _, _)| *p).collect();
+        let current = open
+            .iter()
+            .copied()
+            .find(|p| self.pane_regions[*p as usize].contains_focused(window, cx));
+        let Some(next) = crate::a11y::cycle(&open, current, back) else {
+            return;
+        };
+        if let Some((_, handle, name)) = panes.into_iter().find(|(p, _, _)| *p == next) {
+            window.focus(&handle, cx);
+            crate::a11y::announce(name, cx);
+            self.pane_ring = true;
+            cx.notify();
+        }
+    }
+}
+
+/// A pane's content inside its F6 focus region, with the focus ring on top
+/// when `ring` is set.
+fn pane_region(
+    region: &FocusHandle,
+    ring: Option<gpui_kit::Hsla>,
+    content: impl IntoElement,
+) -> gpui_kit::Div {
+    div()
+        .size_full()
+        .relative()
+        .track_focus(region)
+        .child(content)
+        .when_some(ring, |d, color| {
+            d.child(div().absolute().inset_0().border_2().border_color(color))
+        })
 }
 
 fn placeholder(text: impl Into<SharedString>, cx: &App) -> gpui_kit::AnyElement {
@@ -1362,6 +1462,11 @@ impl Render for RepoView {
             frame.right = 0.;
         }
         let drawer = self.drawer;
+        let accent = crate::theme::accent(cx);
+        let rings = [Pane::Sidebar, Pane::Center, Pane::Detail, Pane::Terminal].map(|p| {
+            (self.pane_ring && self.pane_regions[p as usize].contains_focused(window, cx))
+                .then_some(accent)
+        });
         let (detail, drawer_detail) = if drawer == Some(Side::Right) {
             (None, Some(detail))
         } else {
@@ -1384,14 +1489,22 @@ impl Render for RepoView {
                             div()
                                 .size_full()
                                 .bg(crate::theme::surface_side(cx))
-                                .child(self.sidebar.clone()),
+                                .child(pane_region(
+                                    &self.pane_regions[Pane::Sidebar as usize],
+                                    rings[Pane::Sidebar as usize],
+                                    self.sidebar.clone(),
+                                )),
                         )
                     }),
             )
             .child(
                 resizable_panel()
                     .size_range(px(responsive::CENTER_MIN)..gpui_kit::Pixels::MAX)
-                    .child(self.render_center(cx)),
+                    .child(pane_region(
+                        &self.pane_regions[Pane::Center as usize],
+                        rings[Pane::Center as usize],
+                        self.render_center(cx),
+                    )),
             )
             .child(
                 resizable_panel()
@@ -1404,7 +1517,11 @@ impl Render for RepoView {
                             div()
                                 .size_full()
                                 .bg(crate::theme::surface_side(cx))
-                                .child(detail),
+                                .child(pane_region(
+                                    &self.pane_regions[Pane::Detail as usize],
+                                    rings[Pane::Detail as usize],
+                                    detail,
+                                )),
                         )
                     }),
             );
@@ -1426,7 +1543,11 @@ impl Render for RepoView {
                         // Keeps its height while it slides and when the
                         // window resizes; the panes above take the change.
                         .fixed()
-                        .child(self.terminal.clone()),
+                        .child(pane_region(
+                            &self.pane_regions[Pane::Terminal as usize],
+                            rings[Pane::Terminal as usize],
+                            self.terminal.clone(),
+                        )),
                 );
             slide_frame(split.into_any_element(), 0., 0., frame.bottom).into_any_element()
         } else {
@@ -1484,6 +1605,16 @@ impl Render for RepoView {
                 let v = !this.terminal_visible;
                 this.set_terminal_visible(v, cx)
             }))
+            .on_action(cx.listener(|this, _: &FocusNextPane, w, cx| this.cycle_pane(false, w, cx)))
+            .on_action(cx.listener(|this, _: &FocusPreviousPane, w, cx| {
+                this.cycle_pane(true, w, cx)
+            }))
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                if this.pane_ring {
+                    this.pane_ring = false;
+                    cx.notify();
+                }
+            }))
             .on_action(cx.listener(|_, _: &CommandPalette, w, cx| {
                 crate::palette::open(cx.entity(), w, cx);
             }))
@@ -1495,7 +1626,9 @@ impl Render for RepoView {
             .child(crate::toolbar::render(self, window, cx))
             .when(drawer.is_some(), |el| {
                 el.on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                    if ev.keystroke.key == "escape" {
+                    // Esc during input-method composition cancels the
+                    // composition, not the drawer.
+                    if ev.keystroke.key == "escape" && !this.drawer_input_composing(cx) {
                         this.close_drawer(cx);
                         cx.stop_propagation();
                     }
@@ -1508,8 +1641,9 @@ impl Render for RepoView {
                     .relative()
                     .child(body)
                     .child(crate::ui::measure(&self.body_size, cx.entity().downgrade()))
+                    .child(crate::a11y::live_region(cx))
                     .when_some(drawer, |el, side| {
-                        el.child(self.render_drawer(side, drawer_detail, body_w, cx))
+                        el.child(self.render_drawer(side, drawer_detail, body_w, rings, cx))
                     }),
             )
             .child(crate::status_bar::render(self, window, cx))

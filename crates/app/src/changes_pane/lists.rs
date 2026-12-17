@@ -295,6 +295,27 @@ impl Row {
             RowKind::Folder { .. } => None,
         }
     }
+
+    /// What a screen reader says for the row.
+    pub fn a11y_label(&self) -> String {
+        match &self.kind {
+            RowKind::Folder { name, files, .. } => {
+                let n = files.len();
+                format!("Folder {name}, {n} file{}", if n == 1 { "" } else { "s" })
+            }
+            RowKind::File(f) => {
+                let mut s = format!("{}, {}", f.path, f.describe().to_lowercase());
+                if let Some(from) = &f.orig_path {
+                    s.push_str(&format!(" from {from}"));
+                }
+                if f.submodule {
+                    s.push_str(", submodule");
+                }
+                s.push_str(&format!(", {}", self.section.title().to_lowercase()));
+                s
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -513,6 +534,31 @@ mod tests {
             conflict: None,
             score: None,
         }
+    }
+
+    #[test]
+    fn a11y_labels_name_file_change_and_section() {
+        let mut moved = f("src/new.rs", FileState::Renamed);
+        moved.orig_path = Some("src/old.rs".into());
+        let r = Row {
+            key: "s:src/new.rs".into(),
+            section: Section::Staged,
+            depth: 0,
+            kind: RowKind::File(moved),
+        };
+        assert_eq!(r.a11y_label(), "src/new.rs, renamed from src/old.rs, staged");
+        let folder = Row {
+            key: "u:src".into(),
+            section: Section::Unstaged,
+            depth: 0,
+            kind: RowKind::Folder {
+                dir: "src".into(),
+                name: "src".into(),
+                expanded: true,
+                files: vec!["src/a".into()],
+            },
+        };
+        assert_eq!(folder.a11y_label(), "Folder src, 1 file");
     }
 
     #[test]

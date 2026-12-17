@@ -531,7 +531,7 @@ impl LfsView {
                     .child(
                         h_flex()
                             .gap_2()
-                            .child(div().flex_1().child(Input::new(&self.pattern).small()))
+                            .child(div().flex_1().child(Input::new(&self.pattern).aria_label("Pattern to track").small()))
                             .child(
                                 Button::new("lfs-track")
                                     .small()

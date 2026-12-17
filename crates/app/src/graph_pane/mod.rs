@@ -826,7 +826,10 @@ impl GraphPane {
                 self.search.update(cx, |s, cx| s.focus(window, cx));
                 cx.stop_propagation();
             }
-            "escape" if self.search.focus_handle(cx).is_focused(window) => {
+            "escape"
+                if self.search.focus_handle(cx).is_focused(window)
+                    && !self.search.read(cx).is_composing() =>
+            {
                 self.search.update(cx, |s, cx| s.set_value("", window, cx));
                 self.apply_search(cx);
                 window.focus(&self.focus_handle, cx);
@@ -1096,6 +1099,8 @@ impl GraphPane {
         let hover = theme.list_hover;
         let base = h_flex()
             .id(("graph-row", row))
+            .role(gpui_kit::Role::ListItem)
+            .aria_selected(selected)
             .relative()
             .h(px(ROW_H))
             .w_full()
@@ -1180,6 +1185,7 @@ impl GraphPane {
             .then(|| crate::repo_view::op_state_name(model.op_state.as_ref()));
         let pending = theme::modified(cx);
         self.row_base(row, selected, look, cx)
+            .aria_label(rows::working_copy_a11y_label(n, op))
             .child(div().w(px(self.fitted.refs)).h_full().flex_none())
             .when_some(graph, |d, (w, rg)| d.child(Self::graph_cell(w, rg, colors)))
             .child(
@@ -1263,9 +1269,18 @@ impl GraphPane {
             format!("{} <{}>", c.author.name, c.author.email)
         };
 
+        let a11y = rows::commit_a11y_label(
+            &c.subject,
+            &c.author.name,
+            &rows::date_label(now, time),
+            c.oid.short(),
+            &pills,
+            c.is_merge(),
+        );
         let refs_cell = self.refs_cell(pills, &oid, colors.lane(lane_color), graph.is_some(), cx);
 
         self.row_base(row, selected, look, cx)
+            .aria_label(a11y)
             .child(refs_cell)
             .when_some(graph, |d, (w, rg)| d.child(Self::graph_cell(w, rg, colors)))
             .child(
@@ -1727,7 +1742,7 @@ impl GraphPane {
             .bg(theme.background)
             .child(
                 div().flex_1().min_w(px(160.)).child(
-                    Input::new(&self.search)
+                    Input::new(&self.search).aria_label("Search commits")
                         .small()
                         .cleanable(true)
                         .prefix(Icon::new(IconName::Search).size(px(14.)).text_color(muted)),
@@ -1865,6 +1880,9 @@ impl Render for GraphPane {
             .child(self.header(!search, max_lanes, cx))
             .child(
                 div()
+                    .id("graph-list")
+                    .role(gpui_kit::Role::List)
+                    .aria_label("Commit history")
                     .flex_1()
                     .min_h_0()
                     .when_some(empty, |d, (icon, title, hint)| {

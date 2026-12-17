@@ -259,16 +259,23 @@ impl Render for PalettePane {
         v_flex()
             .overflow_hidden()
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                if this.input.read(cx).is_composing() {
+                    return;
+                }
                 this.step(1, cx);
                 cx.stop_propagation();
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                // While an input method composes, ↑/↓ pick its candidates.
+                if this.input.read(cx).is_composing() {
+                    return;
+                }
                 this.step(-1, cx);
                 cx.stop_propagation();
             }))
             .child(
                 div().p_2().child(
-                    Input::new(&self.input)
+                    Input::new(&self.input).aria_label("Command")
                         .appearance(false)
                         .prefix(
                             Icon::new(IconName::Search)

@@ -193,9 +193,10 @@ pub fn shell_segment_track(
     id: impl Into<gpui_kit::ElementId>,
     cx: &App,
 ) -> gpui_kit::Stateful<Div> {
-    use gpui_kit::InteractiveElement as _;
+    use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
     h_flex()
         .id(id)
+        .role(gpui_kit::Role::RadioGroup)
         .h(px(28.))
         .p(px(2.))
         .gap(px(2.))
@@ -216,11 +217,19 @@ pub fn shell_segment(
     selected: bool,
     cx: &App,
 ) -> gpui_kit::Stateful<Div> {
-    use gpui_kit::InteractiveElement as _;
+    use gpui_kit::{InteractiveElement as _, StatefulInteractiveElement as _};
     let theme = cx.theme();
     let (fg, muted, raised) = (theme.foreground, theme.muted_foreground, theme.background);
+    let label: SharedString = label.into();
     h_flex()
         .id(id)
+        .role(gpui_kit::Role::RadioButton)
+        .aria_toggled(if selected {
+            gpui_kit::Toggled::True
+        } else {
+            gpui_kit::Toggled::False
+        })
+        .aria_label(label.clone())
         .h_full()
         .px_2p5()
         .gap_1p5()
@@ -241,7 +250,7 @@ pub fn shell_segment(
         } else {
             muted
         }))
-        .child(label.into())
+        .child(label)
 }
 
 // ---- graph / commit / pull-request helpers (agent C) ----------------------

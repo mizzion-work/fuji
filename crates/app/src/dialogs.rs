@@ -148,7 +148,7 @@ pub fn prompt(
                                     .text_color(fg)
                                     .child(label.clone()),
                             )
-                            .child(Input::new(state))
+                            .child(Input::new(state).aria_label(label.clone()))
                     })),
             )
             .on_ok(move |_, window, cx| {

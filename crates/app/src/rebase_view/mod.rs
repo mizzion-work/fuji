@@ -743,7 +743,7 @@ impl RebaseEditor {
                         .text_color(cx.theme().muted_foreground)
                         .child(format!("New message for {}", r.commit.oid.short())),
                 )
-                .child(Textarea::new(input).small())
+                .child(Textarea::new(input).aria_label("Commit message").small())
                 .into_any_element(),
         )
     }
@@ -787,7 +787,7 @@ impl RebaseEditor {
                     .child(toggle),
             );
         block = match (custom, input) {
-            (true, Some(input)) => block.child(Textarea::new(&input).small()),
+            (true, Some(input)) => block.child(Textarea::new(&input).aria_label("Commit message").small()),
             _ => block.child(
                 div()
                     .text_xs()

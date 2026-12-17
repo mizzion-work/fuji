@@ -1301,7 +1301,7 @@ impl FilesPane {
                     .border_b_1()
                     .border_color(theme::hairline(cx))
                     .child(
-                        Input::new(&self.filter)
+                        Input::new(&self.filter).aria_label("Filter files")
                             .small()
                             .cleanable(true)
                             .prefix(Icon::new(IconName::Search).size(px(14.)).text_color(muted)),

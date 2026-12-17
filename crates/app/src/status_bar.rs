@@ -266,6 +266,8 @@ pub fn render(
         bar = bar.child(
             div()
                 .id("load-error")
+                .role(gpui_kit::Role::Label)
+                .aria_label(format!("Error: {err}"))
                 .min_w_0()
                 .overflow_hidden()
                 .child(item(
@@ -323,6 +325,8 @@ pub fn render(
                 bar = bar.child(
                     div()
                         .id("fetch-failed")
+                        .role(gpui_kit::Role::Label)
+                        .aria_label(tip.clone())
                         .child(item(
                             IconName::TriangleAlert,
                             text.trim_start_matches('⚠').trim_start().to_string(),
@@ -372,6 +376,8 @@ fn repo_path_item(workdir: &std::path::Path, muted: Hsla, fg: Hsla) -> impl Into
     let text = crate::pickers::tilde(workdir, crate::pickers::home_dir().as_deref());
     div()
         .id("repo-path")
+        .role(gpui_kit::Role::Label)
+        .aria_label(format!("Repository folder {full}"))
         .flex_shrink(1.)
         .min_w(px(60.))
         .max_w(px(320.))
@@ -417,6 +423,8 @@ fn zoom_item(cx: &mut Context<RepoView>) -> impl IntoElement {
     let hover = cx.theme().list_hover;
     div()
         .id("zoom-level")
+        .role(gpui_kit::Role::Button)
+        .aria_label(format!("Zoom {pct}%, press for actual size"))
         .flex_none()
         .px_1()
         .rounded(theme::CHIP_RADIUS)

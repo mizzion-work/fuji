@@ -476,6 +476,34 @@ pub struct FileEntry {
 }
 
 impl FileEntry {
+    /// What a screen reader says for the file's row.
+    pub fn a11y_label(&self) -> String {
+        let change = match self.status {
+            ChangeStatus::Added => "added",
+            ChangeStatus::Modified => "modified",
+            ChangeStatus::Deleted => "deleted",
+            ChangeStatus::Renamed(_) => "renamed",
+            ChangeStatus::Copied(_) => "copied",
+            ChangeStatus::TypeChanged => "type changed",
+            ChangeStatus::Other(_) => "changed",
+        };
+        let mut s = format!("{}, {change}", self.path);
+        if let Some(old) = &self.old_path {
+            s.push_str(&format!(" from {old}"));
+        }
+        if self.binary {
+            s.push_str(", binary");
+        } else if self.additions > 0 || self.deletions > 0 {
+            s.push_str(&format!(
+                ", {} line{} added, {} removed",
+                self.additions,
+                if self.additions == 1 { "" } else { "s" },
+                self.deletions
+            ));
+        }
+        s
+    }
+
     pub fn from_changed(f: &ChangedFile) -> Self {
         Self {
             path: f.path.clone(),
@@ -1164,6 +1192,17 @@ pub struct CommitDetails {
 }
 
 impl CommitDetails {
+    /// True while one of this pane's text fields holds input-method
+    /// composition (preedit) text, so a key handler around it leaves Esc alone.
+    /// The file list's focus (where F6 lands in this pane).
+    pub(crate) fn list_focus(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+
+    pub(crate) fn composing(&self, cx: &gpui_kit::App) -> bool {
+        self.filter.read(cx).is_composing()
+    }
+
     pub fn new(repo: Entity<RepoView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let diff = cx.new(|cx| DiffView::new(repo.clone(), window, cx).with_host_controls());
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter files"));
@@ -2232,7 +2271,14 @@ impl CommitDetails {
                 files,
             } => {
                 let p = path.clone();
-                fade.apply(h_flex().id(("dir-row", row_ix)))
+                fade.apply(
+                    h_flex()
+                        .id(("dir-row", row_ix))
+                        .role(gpui_kit::Role::TreeItem)
+                        .aria_label(format!("Folder {label}, {files} files"))
+                        .aria_level(row.depth + 1)
+                        .aria_expanded(!*collapsed),
+                )
                     .w_full()
                     .h(px(FILE_ROW_HEIGHT))
                     .pl(indent)
@@ -2285,7 +2331,14 @@ impl CommitDetails {
                 let (added, removed) = (theme::added(cx), theme::removed(cx));
                 let target = self.file_target(ix);
                 let repo = self.repo.clone();
-                fade.apply(h_flex().id(("file-row", ix)))
+                fade.apply(
+                    h_flex()
+                        .id(("file-row", ix))
+                        .role(gpui_kit::Role::TreeItem)
+                        .aria_label(f.a11y_label())
+                        .aria_level(row.depth + 1)
+                        .aria_selected(is_sel),
+                )
                     .relative()
                     .w_full()
                     .h(px(FILE_ROW_HEIGHT))
@@ -2466,7 +2519,7 @@ impl CommitDetails {
             .child(div().flex_1())
             .child(mode);
         let filter = div().flex_none().px(theme::PAD_X).pb_1p5().child(
-            Input::new(&self.filter)
+            Input::new(&self.filter).aria_label("Filter changed files")
                 .small()
                 .cleanable(true)
                 .prefix(Icon::new(IconName::Search).size(px(14.)).text_color(muted)),
@@ -2506,6 +2559,8 @@ impl CommitDetails {
             .child(
                 div()
                     .id("commit-files-box")
+                    .role(gpui_kit::Role::Tree)
+                    .aria_label("Changed files")
                     .flex_1()
                     .min_h_0()
                     .pb_1()
@@ -2737,6 +2792,20 @@ impl Render for CommitDetails {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_a11y_label_reads_change_and_lines() {
+        let f = FileEntry {
+            path: "src/a.rs".into(),
+            old_path: Some("src/b.rs".into()),
+            status: ChangeStatus::Renamed(90),
+            additions: 1,
+            deletions: 2,
+            binary: false,
+            untracked: false,
+        };
+        assert_eq!(f.a11y_label(), "src/a.rs, renamed from src/b.rs, 1 line added, 2 removed");
+    }
     use crate::testutil::TestRepo;
     use git_core::types::Signature;
 

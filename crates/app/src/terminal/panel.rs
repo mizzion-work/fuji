@@ -643,6 +643,16 @@ impl Focusable for TerminalPanel {
     }
 }
 
+impl TerminalPanel {
+    /// Where F6 lands: the active terminal, or the panel itself.
+    pub(crate) fn focus_target(&self, cx: &App) -> FocusHandle {
+        match self.tabs.get(self.active) {
+            Some(tab) if !self.show_agents => tab.view.focus_handle(cx),
+            _ => self.focus_handle.clone(),
+        }
+    }
+}
+
 impl Render for TerminalPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The first time the panel shows: one shell in the repository root.

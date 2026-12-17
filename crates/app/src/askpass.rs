@@ -168,9 +168,9 @@ pub fn open_prompt(prompt: PendingPrompt, window: &mut Window, cx: &mut App) {
             (submit.clone(), submit.clone(), reply.clone(), reply.clone());
         let muted = cx.theme().muted_foreground;
         let field = if secret {
-            Input::new(&input).mask_toggle()
+            Input::new(&input).aria_label(title).mask_toggle()
         } else {
-            Input::new(&input)
+            Input::new(&input).aria_label(title)
         };
         dialog
             .title(title)

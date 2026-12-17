@@ -154,15 +154,22 @@ impl Render for QuickOpenView {
             .gap_2()
             // ↑/↓ move through the results instead of the text field's caret.
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                // While an input method composes, ↑/↓ pick its candidates.
+                if this.input.read(cx).is_composing() {
+                    return;
+                }
                 this.step(-1, cx);
                 cx.stop_propagation();
             }))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                if this.input.read(cx).is_composing() {
+                    return;
+                }
                 this.step(1, cx);
                 cx.stop_propagation();
             }))
             .child(
-                Input::new(&self.input).cleanable(true).prefix(
+                Input::new(&self.input).aria_label("Go to file").cleanable(true).prefix(
                     Icon::new(IconName::Search)
                         .size(px(16.))
                         .text_color(theme.muted_foreground),

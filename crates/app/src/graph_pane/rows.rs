@@ -275,6 +275,41 @@ pub fn date_label(now: i64, t: i64) -> String {
     crate::commit_details::when(t, now)
 }
 
+/// What a screen reader says for a commit row: subject first, then who,
+/// when, the refs on it and the short id.
+pub fn commit_a11y_label(
+    subject: &str,
+    author: &str,
+    when: &str,
+    short_oid: &str,
+    pills: &[Pill],
+    merge: bool,
+) -> String {
+    let mut s = subject.to_string();
+    if merge {
+        s.push_str(", merge");
+    }
+    s.push_str(&format!(", {author}, {when}"));
+    for p in pills {
+        s.push_str(", ");
+        s.push_str(&p.tooltip());
+    }
+    s.push_str(&format!(", commit {short_oid}"));
+    s
+}
+
+/// What a screen reader says for the uncommitted-changes row.
+pub fn working_copy_a11y_label(files: usize, op: Option<&str>) -> String {
+    let mut s = format!(
+        "Uncommitted changes, {files} file{}",
+        if files == 1 { "" } else { "s" }
+    );
+    if let Some(op) = op {
+        s.push_str(&format!(", {op} in progress"));
+    }
+    s
+}
+
 /// Absolute local date and time for tooltips: `2026-01-01 14:03:59 +0700`.
 pub fn absolute_time(t: i64) -> String {
     use chrono::TimeZone as _;
@@ -295,6 +330,25 @@ pub fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a11y_labels_for_rows() {
+        let pills = vec![Pill {
+            kind: PillKind::Branch {
+                is_head: true,
+                remotes: vec!["origin/main".into()],
+            },
+            name: "main".into(),
+        }];
+        assert_eq!(
+            commit_a11y_label("Fix it", "Mee", "2h ago", "abc1234", &pills, false),
+            "Fix it, Mee, 2h ago, Branch main (checked out) = origin/main, commit abc1234"
+        );
+        assert_eq!(
+            working_copy_a11y_label(1, Some("rebase")),
+            "Uncommitted changes, 1 file, rebase in progress"
+        );
+    }
 
     fn label(kind: RefKind, name: &str, is_head: bool) -> RefLabel {
         RefLabel {

@@ -428,6 +428,7 @@ fn mode_switch(
             let focus = focus.clone();
             let shown = if show_labels { label } else { "" };
             crate::ui::shell_segment(label, name, shown, mode == current, cx)
+                .aria_label(mode.label())
                 .tooltip(move |window, cx| {
                     Tooltip::new(mode.label())
                         .action(&*tip_action, Some("RepoView"))
