@@ -3,12 +3,16 @@
 #   sh tools/bundle.sh                       # needs full Xcode (xcrun metal)
 #   sh tools/bundle.sh --features runtime_shaders
 # Then: open target/release/Fuji.app, or copy it to /Applications.
+# FUJI_TEAM_ID=<Apple team ID> bakes the team the updater accepts updates
+# from (tools/release.sh sets it).
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
 cargo build --release -p fuji "$@"
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+# macOS wants plain numbers here: 0.3.0-beta.1 -> 0.3.0.
+short_version=${version%%-*}
 app="$here/target/release/Fuji.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -25,8 +29,8 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>com.mizzion-work.fuji</string>
   <key>CFBundleIconFile</key><string>Fuji</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>$version</string>
-  <key>CFBundleVersion</key><string>$version</string>
+  <key>CFBundleShortVersionString</key><string>$short_version</string>
+  <key>CFBundleVersion</key><string>$short_version</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
   <key>NSHighResolutionCapable</key><true/>
 </dict>

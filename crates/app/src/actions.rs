@@ -15,6 +15,8 @@ gpui_kit::actions!(
         // Fuji (application menu)
         OpenSettings,
         InstallCommand,
+        CheckForUpdates,
+        RestartToUpdate,
         // File
         OpenRepository,
         OpenFolder,
@@ -121,6 +123,8 @@ pub fn bind_keys(cx: &mut App) {
 pub fn menus() -> Vec<Menu> {
     vec![
         Menu::new("Fuji").items([
+            MenuItem::action("Check for Updates…", CheckForUpdates),
+            MenuItem::separator(),
             MenuItem::action("Settings…", OpenSettings),
             MenuItem::action("Install 'fuji' Command…", InstallCommand),
             MenuItem::separator(),
@@ -210,6 +214,8 @@ pub fn all_commands() -> Vec<CommandEntry> {
         e("File", "Open Repository…", || Box::new(OpenRepository)),
         e("File", "Clone Repository…", || Box::new(CloneRepository)),
         e("Fuji", "Settings…", || Box::new(OpenSettings)),
+        e("Fuji", "Check for Updates…", || Box::new(CheckForUpdates)),
+        e("Fuji", "Restart to Update", || Box::new(RestartToUpdate)),
         e("Fuji", "Install 'fuji' Command…", || {
             Box::new(InstallCommand)
         }),

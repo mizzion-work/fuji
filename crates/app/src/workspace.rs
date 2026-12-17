@@ -242,6 +242,13 @@ async fn confirm_tab(
     unsaved::resolve(choice, &failures)
 }
 
+/// The primary window, if it is still open.
+pub fn primary_window(cx: &App) -> Option<AnyWindowHandle> {
+    cx.try_global::<PrimaryWorkspace>()
+        .filter(|p| p.workspace.upgrade().is_some())
+        .map(|p| p.window)
+}
+
 /// Whether the primary window still exists.
 pub fn has_primary(cx: &App) -> bool {
     cx.try_global::<PrimaryWorkspace>()
@@ -1173,6 +1180,26 @@ impl Workspace {
         crate::settings::open(cx.entity(), window, cx);
     }
 
+    /// Fuji ▸ Check for Updates….
+    fn check_for_updates(
+        &mut self,
+        _: &CheckForUpdates,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        crate::updates::check(Some(window.window_handle()), cx);
+    }
+
+    /// Restart to Update (palette, the update notification).
+    fn restart_to_update(
+        &mut self,
+        _: &RestartToUpdate,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        crate::updates::restart_to_update(Some(window.window_handle()), cx);
+    }
+
     /// Fuji ▸ Install 'fuji' Command…: writes the launcher (asking for an
     /// administrator password on macOS when /usr/local/bin isn't writable).
     fn install_command(&mut self, _: &InstallCommand, window: &mut Window, cx: &mut Context<Self>) {
@@ -1741,6 +1768,8 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::clone_repository))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::install_command))
+            .on_action(cx.listener(Self::check_for_updates))
+            .on_action(cx.listener(Self::restart_to_update))
             .on_action(cx.listener(|this, _: &CloseTab, w, cx| this.close_tab(this.active, w, cx)))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_details))

@@ -432,6 +432,10 @@ pub struct GeneralPrefs {
     /// Application for "Open in Terminal" (one of [`TERMINAL_APPS`] or any
     /// app name).
     pub terminal_app: String,
+    /// Which releases to update to (Settings ▸ General ▸ Updates).
+    pub update_channel: updater::Channel,
+    /// Check for updates on launch and every few hours.
+    pub check_for_updates: bool,
 }
 
 impl Default for GeneralPrefs {
@@ -446,6 +450,8 @@ impl Default for GeneralPrefs {
             notify_agent_commits: true,
             editor_command: String::new(),
             terminal_app: TERMINAL_APPS[0].to_string(),
+            update_channel: updater::Channel::Stable,
+            check_for_updates: true,
         }
     }
 }
@@ -671,6 +677,8 @@ mod tests {
                 notify_agent_commits: false,
                 editor_command: "zed".into(),
                 terminal_app: "Ghostty".into(),
+                update_channel: updater::Channel::Beta,
+                check_for_updates: false,
             },
             ..Default::default()
         };
@@ -702,6 +710,8 @@ mod tests {
         assert!(g.show_remotes && g.show_tags && g.show_stashes && !g.current_branch_only);
         assert_eq!(s.ui.diff.layout, DiffLayoutPref::Unified);
         assert_eq!(s.ui.diff.context, DiffContextPref::Three);
+        assert_eq!(s.ui.general.update_channel, updater::Channel::Stable);
+        assert!(s.ui.general.check_for_updates);
 
         // Partial `ui`, a bad enum value and silly widths: the rest survives.
         std::fs::write(

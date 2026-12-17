@@ -1,5 +1,6 @@
 //! Fuji ▸ Settings… (⌘,): one window with a section list on the left —
-//! General, Graph, Diff, Terminal, Integrations, Git.
+//! General, Graph, Diff, Terminal, Integrations, Git. General also holds
+//! Updates (channel, automatic checks, Check Now / Restart to Update).
 //!
 //! Every change applies at once: workspace settings go through the
 //! workspace (state.json), view preferences through [`update_ui_prefs`]
@@ -214,6 +215,7 @@ impl SettingsView {
         let mut subs = vec![
             cx.observe_global::<UiPrefsStore>(|_, cx| cx.notify()),
             cx.observe_global::<TerminalConfigStore>(|_, cx| cx.notify()),
+            cx.observe_global::<crate::updates::Updater>(|_, cx| cx.notify()),
             cx.subscribe_in(
                 &fetch_input,
                 window,
@@ -490,6 +492,59 @@ impl SettingsView {
                         .detach();
                 })
         };
+        let channel = segments(
+            "update-channel",
+            updater::Channel::ALL
+                .iter()
+                .map(|c| (*c, c.label().to_string()))
+                .collect(),
+            g.update_channel,
+            |c, cx| {
+                update_ui_prefs(cx, |p| p.general.update_channel = c);
+                crate::updates::channel_changed(cx);
+            },
+            cx,
+        );
+        let update_phase = crate::updates::phase(cx);
+        let update_button = {
+            use crate::updates::Phase;
+            let busy = matches!(
+                update_phase,
+                Phase::Checking | Phase::Downloading { .. } | Phase::Installing { .. }
+            );
+            let button = match &update_phase {
+                Phase::Ready { .. } => Button::new("update-action")
+                    .small()
+                    .primary()
+                    .label("Restart to Update"),
+                Phase::Installed { .. } => Button::new("update-action")
+                    .small()
+                    .primary()
+                    .label("Restart Fuji"),
+                Phase::Manual { .. } => Button::new("update-action")
+                    .small()
+                    .label("Open Release Page"),
+                _ => Button::new("update-action")
+                    .small()
+                    .label("Check Now")
+                    .disabled(busy),
+            };
+            let check_now = !matches!(
+                update_phase,
+                Phase::Ready { .. } | Phase::Installed { .. } | Phase::Manual { .. }
+            );
+            h_flex()
+                .justify_end()
+                .child(button.on_click(move |_, window, cx| {
+                    let w = Some(window.window_handle());
+                    if check_now {
+                        crate::updates::check(w, cx);
+                    } else {
+                        crate::updates::restart_to_update(w, cx);
+                    }
+                }))
+                .into_any_element()
+        };
         let target = crate::cli::launcher_target()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
@@ -554,6 +609,32 @@ impl SettingsView {
                 "Quick access to your repositories from the macOS menu bar.",
                 g.menu_bar_icon,
                 |on, cx| update_ui_prefs(cx, |p| p.general.menu_bar_icon = on),
+                cx,
+            ),
+            group("Updates", cx),
+            row(
+                "Channel",
+                "Beta also gets pre-releases. Both come from the fuji repository's GitHub Releases.",
+                channel,
+                cx,
+            ),
+            switch_row(
+                "check-for-updates",
+                "Check automatically",
+                "On launch and every 6 hours. Updates download in the background and Fuji \
+                 asks before restarting.",
+                g.check_for_updates,
+                |on, cx| update_ui_prefs(cx, |p| p.general.check_for_updates = on),
+                cx,
+            ),
+            row(
+                "Version",
+                format!(
+                    "Fuji {}. {}",
+                    crate::updates::current_version(),
+                    crate::updates::status_text(&update_phase)
+                ),
+                update_button,
                 cx,
             ),
             group("Files", cx),

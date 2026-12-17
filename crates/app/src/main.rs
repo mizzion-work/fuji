@@ -43,6 +43,7 @@ mod terminal;
 mod theme;
 mod toolbar;
 mod ui;
+mod updates;
 mod watcher;
 mod workspace;
 mod zoom;
@@ -184,6 +185,7 @@ fn main() {
 
             open_workspace_window(state, state_path, cli_paths, true, cx);
             menubar::init(cx);
+            updates::init(cx);
             cx.activate(true);
         });
 }

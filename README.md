@@ -31,6 +31,8 @@ sh tools/bundle.sh            # หรือ sh tools/bundle.sh --features runti
 open target/release/Fuji.app
 ```
 
+Fuji อัปเดตตัวเองจาก GitHub Releases (channel Stable/Beta ใน Settings ▸ General) วิธีออก release และ secrets ที่ต้องใส่ดูที่ [docs/releasing.md](docs/releasing.md)
+
 icon ต้นฉบับอยู่ที่ `crates/app/assets/icon/fuji.svg` แก้แล้วรัน `sh tools/make-icon.sh` (ต้องมี `cargo install resvg`) เพื่อสร้าง `Fuji.icns` กับ `fuji-1024.png` ใหม่
 
 Shortcuts: ⌘O เปิด repo, ⌘R refresh, ⌘Q ออก
