@@ -9,7 +9,9 @@
 //! * [`session`]: a PTY child (`portable-pty`) parsed by `alacritty_terminal`
 //!   on a background thread; killed (SIGHUP, then SIGKILL) on drop.
 //! * [`view`]: one tab: keys ([`keys`]), mouse selection, ⌘C/⌘V, scrollback,
-//!   ⌘K; paints styled runs from [`cells`].
+//!   ⌘K; paints styled runs from [`cells`]. Text input (IME preedit, dead
+//!   keys, press-and-hold, Thai) goes through GPUI's input handler; which
+//!   keys bypass it is the rule at the top of [`ime`].
 //! * [`panel`]: tabs with status ([`status`]), "+", "Agent…", Agents overview.
 //! * [`agent_dialog`]: profile + worktree (or a new one through
 //!   `RepoView::run_git_op`), profiles from [`profiles`]
@@ -21,6 +23,7 @@
 
 mod agent_dialog;
 mod cells;
+mod ime;
 mod keys;
 mod panel;
 mod profiles;

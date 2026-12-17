@@ -2,9 +2,18 @@
 //! `TerminalElement` that paints its grid.
 //!
 //! Painting: the element asks [`Frame::build`] for styled runs, shapes one
-//! string per run and places it at `column × cell width`, so a fallback
-//! glyph with a different advance never shifts the rest of the line.
+//! string per run and places it at `column × cell width`, with base glyphs
+//! snapped to cells (combining marks stay stacked on their base), so a
+//! fallback glyph with a different advance never shifts the rest of the line.
+//!
+//! Text input: the element registers a [`TerminalInputHandler`] during
+//! paint, so the platform input system (IME, dead keys, press-and-hold,
+//! Thai layouts) delivers text to the view. Which keys the key handler
+//! sends itself is decided by [`ime::route_key`] (rule in `ime.rs`);
+//! preedit text is drawn at the cursor, underlined, and sent only when
+//! committed.
 
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,15 +28,16 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hsla,
+    FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hsla, InputHandler,
     InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement as _, Pixels, Point, Render,
     ScrollEvent, ShapedLine, SharedString, StrikethroughStyle, Style, Styled as _, Task, TextAlign,
-    TextRun, UnderlineStyle, Window, div, fill, outline, point, px, relative, size,
+    TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, outline, point, px, relative, size,
 };
 
 use super::cells::{Frame, Palette, mix};
-use super::keys::{self, KeyMode};
+use super::ime::{self, Edit, ImeState, KeyRoute};
+use super::keys::KeyMode;
 use super::session::{TerminalSession, rgb_from_hsla};
 use super::status::TabStatus;
 use super::{ClearTerminal, TerminalCopy, TerminalPaste};
@@ -77,6 +87,10 @@ pub struct TerminalView {
     option_as_meta: bool,
     palette: Palette,
     layout: Option<GridLayout>,
+    /// Viewport (line, column) of the terminal cursor in the last frame.
+    caret: Option<(usize, usize)>,
+    /// IME composition and recently committed text.
+    ime: ImeState,
     selecting: bool,
     scroll_remainder: f32,
     last_status: Option<TabStatus>,
@@ -131,6 +145,8 @@ impl TerminalView {
             option_as_meta,
             palette: Palette::dark(),
             layout: None,
+            caret: None,
+            ime: ImeState::default(),
             selecting: false,
             scroll_remainder: 0.0,
             last_status: None,
@@ -175,6 +191,7 @@ impl TerminalView {
 
     /// Clears scrollback and screen (⌘K).
     pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.ime.reset();
         self.session.clear();
         cx.notify();
     }
@@ -189,25 +206,94 @@ impl TerminalView {
 
     fn paste(&mut self, _: &TerminalPaste, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-            self.session.with_term(|t| t.selection = None);
-            self.session.paste(&text);
-            cx.notify();
+            self.paste_text(&text, cx);
         }
     }
 
+    /// A real paste (⌘V or the platform's paste): bracketed when the
+    /// application asked for it.
+    fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.ime.reset();
+        self.session.with_term(|t| t.selection = None);
+        self.session.paste(text);
+        cx.notify();
+    }
+
+    /// Keys the terminal sends itself; printable text is left to the input
+    /// handler (see `ime.rs` for the rule).
     fn on_key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let mode = self.session.mode();
         let key_mode = KeyMode {
             app_cursor: mode.contains(TermMode::APP_CURSOR),
             option_as_meta: self.option_as_meta,
         };
-        if let Some(bytes) = keys::key_to_bytes(&ev.keystroke, key_mode) {
-            self.session.with_term(|t| t.selection = None);
-            self.session.input(bytes);
-            self.acknowledge(cx);
-            cx.stop_propagation();
-            cx.notify();
+        match ime::route_key(&ev.keystroke, key_mode) {
+            KeyRoute::Pty(bytes) => {
+                // The IME can no longer edit what was typed before.
+                self.ime.reset();
+                self.send_input(bytes, cx);
+                cx.stop_propagation();
+            }
+            KeyRoute::Text | KeyRoute::Ignore => {}
         }
+    }
+
+    fn send_input(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        if bytes.is_empty() {
+            return;
+        }
+        self.session.with_term(|t| t.selection = None);
+        self.session.input(bytes);
+        self.acknowledge(cx);
+        cx.notify();
+    }
+
+    fn apply_edit(&mut self, edit: Edit, cx: &mut Context<Self>) {
+        if !edit.is_empty() {
+            self.send_input(edit.bytes(), cx);
+        }
+        // The preedit changed even when nothing was sent.
+        cx.notify();
+    }
+
+    /// `replace_text_in_range`: committed text goes to the PTY.
+    fn commit_text(&mut self, range: Option<Range<usize>>, text: &str, cx: &mut Context<Self>) {
+        let edit = self.ime.commit(range, text);
+        self.apply_edit(edit, cx);
+    }
+
+    /// `replace_and_mark_text_in_range`: preedit, drawn but not sent.
+    fn mark_text(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        selected: Option<Range<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        let edit = self.ime.mark(range, text, selected);
+        self.apply_edit(edit, cx);
+    }
+
+    fn unmark_text(&mut self, cx: &mut Context<Self>) {
+        let edit = self.ime.unmark();
+        self.apply_edit(edit, cx);
+    }
+
+    /// Window rect of the cell at UTF-16 offset `start` of the IME
+    /// document (the cursor cell for the preedit's start), for the
+    /// candidate window.
+    fn ime_bounds(&self, range: Range<usize>) -> Option<Bounds<Pixels>> {
+        let layout = self.layout?;
+        let (line, col) = self.caret?;
+        let max_col = layout.cols.saturating_sub(1) as isize;
+        let col = (col as isize + self.ime.cell_offset(range.start)).clamp(0, max_col);
+        Some(Bounds::new(
+            point(
+                layout.origin.x + px(col as f32 * layout.cell_width),
+                layout.origin.y + px(line as f32 * layout.line_height),
+            ),
+            size(px(layout.cell_width), px(layout.line_height)),
+        ))
     }
 
     /// Grid point under a window position.
@@ -222,6 +308,7 @@ impl TerminalView {
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
+        self.ime.reset();
         self.acknowledge(cx);
         let Some((point, side)) = self.grid_point(ev.position) else {
             return;
@@ -290,6 +377,7 @@ impl TerminalView {
                 (false, false) => b"\x1b[B",
             };
             let bytes = seq.repeat(lines.unsigned_abs() as usize);
+            self.ime.reset();
             self.session.input(bytes);
         } else {
             self.session.scroll(Scroll::Delta(lines));
@@ -376,7 +464,17 @@ struct Prepainted {
     rects: Vec<PaintQuad>,
     texts: Vec<(Point<Pixels>, ShapedLine)>,
     cursor: Option<PaintQuad>,
+    preedit: Option<Preedit>,
     line_height: Pixels,
+    focus_handle: FocusHandle,
+}
+
+/// IME preedit text drawn over the grid at the cursor.
+struct Preedit {
+    origin: Point<Pixels>,
+    background: PaintQuad,
+    text: ShapedLine,
+    caret: PaintQuad,
 }
 
 impl Element for TerminalElement {
@@ -419,6 +517,11 @@ impl Element for TerminalElement {
         let font = view.font.clone();
         let font_size = view.font_size;
         let palette = view.palette;
+        let focus_handle = view.focus_handle.clone();
+        let marked = view
+            .ime
+            .marked_text()
+            .map(|t| (t.to_string(), view.ime.marked_caret_byte()));
 
         let ts = window.text_system();
         let font_id = ts.resolve_font(&font);
@@ -480,15 +583,59 @@ impl Element for TerminalElement {
                         thickness: px(1.0),
                     }),
                 };
+                // Snap base glyphs to cells: a fallback font (Thai, symbols)
+                // with another advance stays on the grid, and combining
+                // marks stay on their base.
                 let shaped = window.text_system().shape_line(
                     SharedString::from(run.text.clone()),
                     font_size,
                     &[text_run],
-                    None,
+                    Some(cell_width),
                 );
                 texts.push((point(x, y), shaped));
             }
         }
+
+        let preedit = marked
+            .zip(frame.caret)
+            .map(|((text, caret_byte), (line, col))| {
+                let x = origin.x + px(col as f32 * cell_w);
+                let y = origin.y + px(line as f32 * line_h);
+                let fg = to_hsla(palette.foreground);
+                let run = TextRun {
+                    len: text.len(),
+                    font: font.clone(),
+                    color: fg,
+                    background_color: None,
+                    underline: Some(UnderlineStyle {
+                        color: Some(fg),
+                        thickness: px(1.0),
+                        wavy: false,
+                    }),
+                    strikethrough: None,
+                };
+                // Natural advances: preedit may hold wide (CJK) characters.
+                let shaped = window.text_system().shape_line(
+                    SharedString::from(text),
+                    font_size,
+                    &[run],
+                    None,
+                );
+                let width = shaped.width().max(cell_width);
+                let caret_x = x + shaped.x_for_index(caret_byte);
+                Preedit {
+                    origin: point(x, y),
+                    background: fill(
+                        Bounds::new(point(x, y), size(width + px(2.0), line_height)),
+                        to_hsla(frame.background),
+                    ),
+                    text: shaped,
+                    caret: fill(
+                        Bounds::new(point(caret_x, y), size(px(2.0), line_height)),
+                        to_hsla(palette.cursor),
+                    ),
+                }
+            });
 
         let cursor = frame.cursor.filter(|c| !c.in_runs).map(|c| {
             let x = origin.x + px(c.col as f32 * cell_w);
@@ -518,14 +665,21 @@ impl Element for TerminalElement {
             cols: frame.cols,
             rows: frame.rows,
         };
-        self.view.update(cx, |v, _| v.layout = Some(layout));
+        let caret = frame.caret;
+        self.view.update(cx, |v, _| {
+            v.layout = Some(layout);
+            v.caret = caret;
+        });
 
         Prepainted {
             background: to_hsla(frame.background),
             rects,
             texts,
-            cursor,
+            // The preedit draws its own caret.
+            cursor: if preedit.is_some() { None } else { cursor },
+            preedit,
             line_height,
+            focus_handle,
         }
     }
 
@@ -549,6 +703,129 @@ impl Element for TerminalElement {
         if let Some(cursor) = state.cursor.take() {
             window.paint_quad(cursor);
         }
+        if let Some(p) = state.preedit.take() {
+            window.paint_quad(p.background);
+            let _ = p.text.paint(
+                p.origin,
+                state.line_height,
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            );
+            window.paint_quad(p.caret);
+        }
+        window.handle_input(
+            &state.focus_handle,
+            TerminalInputHandler {
+                view: self.view.clone(),
+                bounds,
+            },
+            cx,
+        );
+    }
+}
+
+/// The platform text input protocol for a [`TerminalView`] (the IME
+/// "document" is [`ImeState`]). Unlike `ElementInputHandler` it does not
+/// ask for printable keys before key bindings, so Option-as-Meta keeps
+/// working while an input method is active.
+struct TerminalInputHandler {
+    view: Entity<TerminalView>,
+    bounds: Bounds<Pixels>,
+}
+
+impl InputHandler for TerminalInputHandler {
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: self.view.read(cx).ime.selected_range(),
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(&mut self, _: &mut Window, cx: &mut App) -> Option<Range<usize>> {
+        self.view.read(cx).ime.marked_range()
+    }
+
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Option<String> {
+        let (text, actual) = self.view.read(cx).ime.text_for_range(range_utf16);
+        *adjusted_range = Some(actual);
+        Some(text)
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        replacement_range: Option<Range<usize>>,
+        text: &str,
+        _: &mut Window,
+        cx: &mut App,
+    ) {
+        self.view
+            .update(cx, |v, cx| v.commit_text(replacement_range, text, cx));
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut App,
+    ) {
+        self.view.update(cx, |v, cx| {
+            v.mark_text(range_utf16, new_text, new_selected_range, cx)
+        });
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut App) {
+        self.view.update(cx, |v, cx| v.unmark_text(cx));
+    }
+
+    fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut App) {
+        if let Some(text) = item.text() {
+            self.view.update(cx, |v, cx| v.paste_text(&text, cx));
+        }
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Option<Bounds<Pixels>> {
+        self.view.read(cx).ime_bounds(range_utf16)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Option<usize> {
+        None
+    }
+
+    fn element_bounds(&mut self, _: &mut Window, _: &mut App) -> Option<Bounds<Pixels>> {
+        Some(self.bounds)
+    }
+
+    fn text_length_utf16(&mut self, _: &mut Window, cx: &mut App) -> Option<usize> {
+        Some(self.view.read(cx).ime.len_utf16())
+    }
+
+    fn accepts_text_input(&mut self, _: &mut Window, _: &mut App) -> bool {
+        true
     }
 }
 
