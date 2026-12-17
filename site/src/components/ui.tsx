@@ -128,6 +128,11 @@ export function usePlatform(): PlatformId {
   return p;
 }
 
+/** The key fuji uses for shortcuts on this visitor's platform: ⌘ on a Mac, Ctrl elsewhere. */
+export function useMod(): string {
+  return usePlatform() === "macos" ? "⌘" : "Ctrl";
+}
+
 export function DownloadButton({ big = false, platform }: { big?: boolean; platform?: PlatformId }) {
   const guessed = usePlatform();
   const id = platform ?? guessed;
@@ -149,7 +154,7 @@ export function DownloadButton({ big = false, platform }: { big?: boolean; platf
       <span className="pl-1 font-mono text-xs text-muted">
         {hasDownload(id)
           ? `v${site.version} · ${p.requirement}${p.downloadSize ? ` · ${p.downloadSize}` : ""}`
-          : "First release soon · build from source today"}
+          : "Build it from source"}
         {platform === undefined && (
           <>
             {" · "}

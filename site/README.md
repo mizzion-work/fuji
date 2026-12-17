@@ -1,35 +1,42 @@
 # fuji website
 
-เว็บของ fuji: Vite + React + Tailwind v4, prerender เป็น static HTML ตอน build (อ่านได้แม้ปิด JS)
+The fuji website: Vite + React + Tailwind v4, prerendered to static HTML at build time (readable even with JS off)
 
 ```sh
 cd site
 npm install
 npm run dev        # http://localhost:5173
-npm run build      # ได้ static files ใน site/dist
-npm run preview    # เปิด dist ดู
+npm run build      # static files in site/dist
+npm run preview    # serve dist to check it
 ```
 
-หน้า: `/` (index.html), `/download` (download/index.html), `404.html`
+Pages: `/` (index.html), `/download` (download/index.html), `404.html`
 
-## ค่าที่ยังไม่ได้ตัดสินใจ
+## Undecided values
 
-อยู่ที่เดียวคือ `src/site.config.ts`
+All in one place: `src/site.config.ts`
 
-- `siteUrl` — domain จริง (ใช้ทำ canonical / og:url) ว่างไว้ = ไม่ใส่ tag
-- `platforms.macos|linux|windows.downloadUrl` — ปุ่ม Download ของแต่ละ OS ชี้ไปไหน ว่างไว้ = ปุ่มพาไป `/download#source` พร้อมข้อความ "First release soon"
-- `platforms.*.downloadSize` — ขนาดไฟล์ใต้ปุ่ม
-- `releasesUrl` — หน้าที่มีไฟล์ทุกแบบของ release ล่าสุด (ลิงก์ "All files") ว่างไว้ = ซ่อน
+- `siteUrl` — the real domain (used for canonical / og:url); empty = tags omitted
+- `platforms.macos|linux|windows.downloadUrl` — where each OS's Download button points. Set to the file in the latest GitHub release (`releases/latest/download/Fuji-<version>…`), using the version in `Cargo.toml`; empty = the button goes to `/download#source`
+- `platforms.*.downloadSize` — file size shown under the button
+- `releasesUrl` — the page with every file of the latest release (the "All files" link); empty = hidden
 
-ปุ่ม Download เดา OS ของคนเปิดจาก browser หลังโหลดหน้า (HTML ที่ prerender ไว้เป็น macOS)
-- `repoUrl` — ลิงก์ GitHub สาธารณะ ว่างไว้ = ซ่อนทุกลิงก์ GitHub (repo ยัง private)
+The Download button guesses the visitor's OS from the browser after the page loads (the prerendered HTML is macOS)
+- `repoUrl` — public GitHub link (`https://github.com/mizzion-work/fuji`); empty = all GitHub links hidden
 
-เวอร์ชันอ่านจาก `Cargo.toml` ของ workspace อัตโนมัติ
+The version is read automatically from the workspace `Cargo.toml`.
 
 ## Hosting
 
-ยังไม่ได้ deploy ที่ไหน ถ้าใช้ Cloudflare Pages: root `site`, build `npm run build`, output `dist`
+Cloudflare Workers (static assets only), set up through Workers Builds' Git integration. `wrangler.jsonc` in this folder
+names the Worker `fuji` and serves `dist`, so Workers Builds doesn't rewrite the Vite config.
+
+- Root directory: `site`
+- Build command: `npm ci && npm run build`
+- Deploy command: `npx wrangler deploy`
+
+The download links use the version from `Cargo.toml`, so after a version bump they 404 until that release is published.
 
 ## Screenshots
 
-`public/shots/*-light.webp` / `*-dark.webp` สลับตาม theme ของเว็บ ถ่ายจาก build บน Linux ด้วย `tools/shot.sh`
+`public/shots/*-light.webp` / `*-dark.webp` switch with the site theme; taken from a Linux build with `tools/shot.sh`

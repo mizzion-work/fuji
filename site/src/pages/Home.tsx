@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Mountain } from "../components/Mountain";
 import { AgentTrails, MiniDiff, MiniPRs, Summit } from "../components/Scenes";
-import { Code, DownloadButton, Footer, Kbd, Nav, Reveal, Shot, Station, useReveal } from "../components/ui";
+import { Code, DownloadButton, Footer, Kbd, Nav, Reveal, Shot, Station, useMod, useReveal } from "../components/ui";
 import { site } from "../site.config";
 
 export function Home() {
@@ -112,6 +112,7 @@ function Points({ items }: { items: [string, string][] }) {
 /* ── Stations ──────────────────────────────────────────────────────────── */
 
 function Graph() {
+  const mod = useMod();
   return (
     <Section id="graph">
       <Reveal>
@@ -124,7 +125,7 @@ function Graph() {
         <Points
           items={[
             ["Readable lanes", "Ref chips, avatars and a glowing HEAD, so you can tell at a glance where each branch left the trunk."],
-            ["Search that understands git", "Type author:, sha: or path: in the search box. ⌘F jumps straight there."],
+            ["Search that understands git", `Type author:, sha:, msg:, path: or content: in the search box. ${mod === "⌘" ? "⌘F" : "Ctrl+F"} jumps straight there.`],
             ["Everything in the sidebar", "Branches, remotes, tags, stashes and worktrees, each with a quick filter and a + to make a new one."],
             ["Drag to merge", "Drop one branch onto another to merge or rebase it. Undo is one keystroke away."],
           ]}
@@ -183,7 +184,7 @@ function Agents() {
               ["Agent terminal", "Start an agent from a saved profile in its own worktree, right inside fuji."],
               ["See every trail", "An overview shows which agents are running, quiet, or waiting for you."],
               ["Know when they finish", "A notification when an agent is done, so you can stop watching."],
-              ["From the menu bar", "A small popover lists your worktrees without opening the main window."],
+              ["From the menu bar", "On a Mac, a small popover lists your worktrees without opening the main window."],
             ]}
           />
           <p className="mt-6 text-sm text-muted">Input methods work in the built-in terminal, Thai included.</p>
@@ -194,6 +195,7 @@ function Agents() {
 }
 
 function HardParts() {
+  const mod = useMod();
   const cards: [string, string, string][] = [
     ["Conflict resolver", "Take ours, theirs or both for each conflict and see the merged result before you mark it resolved.", "conflict"],
     ["Visual interactive rebase", "Reorder, squash, fixup and reword by dragging rows instead of editing a todo file.", "rebase"],
@@ -223,7 +225,7 @@ function HardParts() {
           <span className="font-medium">Undo and redo for git</span>
           <span className="text-muted">Commit, checkout, merge or delete by mistake?</span>
           <span className="flex items-center gap-1.5 text-sm">
-            <Kbd>⌘</Kbd>
+            <Kbd>{mod}</Kbd>
             <Kbd>Z</Kbd>
             <span className="text-muted">puts it back.</span>
           </span>
@@ -275,6 +277,9 @@ function Everything() {
     ["Small windows", "Panels fold into drawers when you make the window narrow."],
     ["Updates", "Checked updates on a Stable or Beta channel, on every platform."],
     ["Crash reports stay home", "Logs stay on your computer. Nothing is sent anywhere."],
+    ["A bigger diff", "Expand a diff into the middle of the window, or pop it out into its own."],
+    ["Keyboard and screen readers", "F6 moves between panes, controls are labelled, git results are announced."],
+    ["Calm motion", "Animations follow your system's Reduce Motion setting."],
   ];
   return (
     <div className="border-y border-line bg-paper">
@@ -296,12 +301,32 @@ function Everything() {
             </div>
           ))}
         </div>
+        <Reveal className="mt-12 grid items-center gap-6 rounded-2xl border border-line bg-card p-6 lg:grid-cols-[1fr_1.1fr]">
+          <div>
+            <h3 className="text-lg font-medium">fuji-tui, for the terminal</h3>
+            <p className="mt-2 text-sm leading-relaxed text-muted">
+              The same git engine in a terminal app, for SSH sessions and quick checks. Log, Status with hunk and line
+              staging, Branches, Stash and Worktrees, plus fetch, pull, push and undo. State shows as letters and symbols,
+              not colour alone, and <code className="font-mono">NO_COLOR=1</code> turns colour off.
+            </p>
+          </div>
+          <Code>{`$ fuji-tui ~/code/my-project
+# 1 Log  2 Status  3 Branches  4 Stash  5 Worktrees
+# f fetch  p pull  P push  z undo  Z redo`}</Code>
+        </Reveal>
       </Section>
     </div>
   );
 }
 
 function Roots() {
+  const mod = useMod();
+  const keys: [string, string][] = [
+    ["O", "Open a repository"],
+    ["R", "Refresh"],
+    ["F", "Search commits"],
+    [",", "Settings"],
+  ];
   return (
     <Section id="roots">
       <div className="grid gap-14 lg:grid-cols-2">
@@ -329,22 +354,15 @@ $ git difftool -d     # the whole folder
 $ git mergetool       # resolve, then Mark Resolved
 
 # open a repo from the terminal
+# (macOS, Linux: Settings ▸ General ▸ Install Command Line Tool first)
 $ fuji ~/code/my-project`}</Code>
           <div className="grid grid-cols-2 gap-3 text-sm">
-            {(
-              [
-                ["⌘ O", "Open a repository"],
-                ["⌘ R", "Refresh"],
-                ["⌘ F", "Search commits"],
-                ["⌘ ,", "Settings"],
-              ] as const
-            ).map(([k, d]) => (
+            {keys.map(([k, d]) => (
               <div key={k} className="flex items-center justify-between rounded-xl border border-line bg-card px-4 py-3">
                 <span className="text-muted">{d}</span>
                 <span className="flex gap-1">
-                  {k.split(" ").map((x) => (
-                    <Kbd key={x}>{x}</Kbd>
-                  ))}
+                  <Kbd>{mod}</Kbd>
+                  <Kbd>{k}</Kbd>
                 </span>
               </div>
             ))}

@@ -1,152 +1,153 @@
-# Release และ auto-update
+# Release and auto-update
 
-Fuji เช็ค update จาก GitHub Releases ของ `mizzion-work/fuji` เอง repo เป็น private
-ตัว app เลยใช้ GitHub token ที่ fuji มีอยู่แล้ว (sign in GitHub ในแท็บ Pull Requests,
-`GITHUB_TOKEN` หรือ git credential helper) ถ้าไม่มี token หน้า Settings จะบอกตรง ๆ
+Fuji checks for updates itself from the GitHub Releases of `mizzion-work/fuji`. The updater was written while the
+repo was private, so it still uses the GitHub token fuji already has (sign in to GitHub in the Pull Requests tab,
+`GITHUB_TOKEN`, or a git credential helper). If there is no token, the Settings page says so plainly. The repo is
+public now, so the token is no longer needed to read releases, but the updater still asks for one.
 
 ## Channel
 
-- **Stable**: เอาแค่ release ปกติ (version ไม่มีส่วน pre-release และ release ไม่ได้ติ๊ก pre-release)
-- **Beta**: เอา pre-release ด้วย เช่น `0.3.0-beta.1`
+- **Stable**: only normal releases (the version has no pre-release part and the release isn't marked pre-release)
+- **Beta**: includes pre-releases too, e.g. `1.1.0-beta.1`
 
-เลือกได้ที่ Settings ▸ General ▸ Updates ปิด "Check automatically" ได้ ปุ่ม "Check for Updates…"
-อยู่ในเมนู Fuji และ command palette
+Choose it in Settings ▸ General ▸ Updates. "Check automatically" can be turned off. The "Check for Updates…" button
+is in the Fuji menu and the command palette.
 
-app เช็คตอนเปิด 20 วินาที แล้วทุก 6 ชั่วโมง เจอ version ใหม่จะโหลดไว้ใน cache
+The app checks 20 seconds after launch, then every 6 hours. When it finds a new version it downloads it into the cache
 (macOS `~/Library/Caches/com.mizzion-work.fuji/updates`, Linux `~/.cache/com.mizzion-work.fuji/updates`,
-Windows `%LOCALAPPDATA%\com.mizzion-work.fuji\updates`) แล้วขึ้น notification "Restart to Update"
+Windows `%LOCALAPPDATA%\com.mizzion-work.fuji\updates`) and shows a "Restart to Update" notification.
 
 ### macOS
 
-ก่อนติดตั้ง updater ตรวจ:
-1. SHA-256 ของ zip ตรงกับไฟล์ `.sha256` ใน release (ไม่มีไฟล์นี้ = ไม่ติดตั้ง)
-2. `codesign --verify --deep --strict` ผ่าน, bundle id เป็น `com.mizzion-work.fuji`
-3. Team ID ของ update ตรงกับ `FUJI_TEAM_ID` ที่ฝังตอน build (ถ้าไม่มี ใช้ team ที่ sign ตัวที่รันอยู่)
-4. `spctl --assess` ผ่าน (notarized แล้ว)
+Before installing, the updater checks:
+1. The SHA-256 of the zip matches the `.sha256` file in the release (no such file = no install)
+2. `codesign --verify --deep --strict` passes, and the bundle id is `com.mizzion-work.fuji`
+3. The update's Team ID matches the `FUJI_TEAM_ID` embedded at build time (if there is none, it uses the team that signed the running app)
+4. `spctl --assess` passes (notarized)
 
-ผ่านแล้วถึงสลับ `Fuji.app` (ตัวเก่าย้ายไปที่ staging ก่อน ถ้าพังย้ายกลับ) แล้ว relaunch
-ถ้า Fuji.app อยู่ในที่ที่เขียนไม่ได้ หรือรันจาก `cargo run` จะเปิดหน้า release ให้โหลดเองแทน
+Only then does it swap `Fuji.app` (the old one is moved to staging first and moved back if something breaks) and relaunch.
+If Fuji.app is in a location that isn't writable, or is running from `cargo run`, it opens the release page so you can download it yourself instead.
 
-### Linux และ Windows
+### Linux and Windows
 
-updater ทำงานเฉพาะ build ที่มี `FUJI_RELEASE=1` ตอน build (release workflow ตั้งให้) build ธรรมดา /
-`cargo run` แค่บอกว่ามี version ใหม่แล้วเปิดหน้า release ให้โหลดเอง
+The updater only works in builds made with `FUJI_RELEASE=1` at build time (the release workflow sets it). A normal build /
+`cargo run` only says that a new version exists and opens the release page so you can download it yourself.
 
-ตรวจ SHA-256 กับไฟล์ `.sha256` (ไม่มี = ไม่ติดตั้ง) และเช็คว่าไฟล์ใหม่เป็นโปรแกรมของ OS นี้จริง
-(ELF / PE) ยังไม่มีการเช็ค signature เหมือน macOS แล้วเลือกตามวิธีที่ติดตั้งไว้:
+It checks the SHA-256 against the `.sha256` file (none = no install) and checks that the new file really is a program for this OS
+(ELF / PE). There is no signature check like on macOS yet. Then it picks a method based on how the app was installed:
 
-| ติดตั้งแบบ | โหลดไฟล์ | สลับอะไร |
+| Installed as | Downloads | Swaps what |
 |---|---|---|
-| AppImage (`$APPIMAGE`) | `…-linux-x86_64.AppImage` | ไฟล์ AppImage เดิม |
-| แตก `.tar.gz` ไว้ในโฟลเดอร์ | `…-linux-x86_64.tar.gz` | binary `fuji` ในโฟลเดอร์นั้น |
-| `.deb` (อยู่ใต้ `/usr` หรือ `/opt`) | – | ไม่สลับ บอกให้โหลด `.deb` ใหม่มาติดตั้งเอง |
-| Windows (installer หรือ zip) | `…-windows-x86_64.zip` | `fuji.exe` (Windows ยอมให้ rename ไฟล์ที่กำลังรัน ตัวเก่าย้ายไป staging) |
+| AppImage (`$APPIMAGE`) | `…-linux-x86_64.AppImage` | the existing AppImage file |
+| `.tar.gz` extracted into a folder | `…-linux-x86_64.tar.gz` | the `fuji` binary in that folder |
+| `.deb` (under `/usr` or `/opt`) | – | doesn't swap; tells you to download and install the new `.deb` yourself |
+| Windows (installer or zip) | `…-windows-x86_64.zip` | `fuji.exe` (Windows allows renaming a running file; the old one is moved to staging) |
 
-relaunch: Linux ใช้ `/bin/sh` รอ process เก่าออกแล้วเปิดตัวใหม่, Windows ใช้ PowerShell (`Wait-Process` แล้ว `Start-Process`)
+Relaunch: Linux uses `/bin/sh` to wait for the old process to exit and then start the new one; Windows uses PowerShell (`Wait-Process` then `Start-Process`)
 
-## ออก release
+## Cutting a release
 
-1. แก้ `version` ใน `Cargo.toml` (`[workspace.package]`) เช่น `0.2.0` หรือ `0.3.0-beta.1` แล้ว push
-2. push tag ให้ตรง version:
+1. Change `version` in `Cargo.toml` (`[workspace.package]`), e.g. `0.2.0` or `0.3.0-beta.1`, and push
+2. Push a tag that matches the version:
    ```sh
    git tag v0.2.0 && git push origin v0.2.0
    ```
-3. workflow `.github/workflows/release.yml` build 3 OS พร้อมกัน แล้ว job `publish` รวมไฟล์สร้าง GitHub Release
-   ครั้งเดียว (job ไหนพัง = ไม่มี release ออก) version ที่มี `-` จะเป็น pre-release เข้า Beta เท่านั้น
+3. The `.github/workflows/release.yml` workflow builds all 3 OSes in parallel, then the `publish` job collects the files and creates the GitHub Release
+   once (if any job fails = no release is published). A version containing `-` becomes a pre-release and goes to Beta only.
    - `macos` (macos-15): build → sign → notarize → staple (`tools/release.sh`)
    - `linux` (ubuntu-22.04): `tools/release-linux.sh`
    - `windows` (windows-latest): `tools/release-windows.ps1` + Inno Setup
 
-ไฟล์ใน release (ทุกไฟล์มี `.sha256` คู่กัน):
+Files in a release (every file has a matching `.sha256`):
 
-| ไฟล์ | ใช้ทำอะไร |
+| File | Used for |
 |---|---|
-| `Fuji-<version>-macos-arm64.zip` | updater บน Mac |
-| `Fuji-<version>.dmg` | ติดตั้งเองบน Mac |
-| `Fuji-<version>-linux-x86_64.AppImage` | ไฟล์เดียวรันได้แทบทุก distro, update ตัวเองได้ |
-| `Fuji-<version>-linux-x86_64.tar.gz` | โฟลเดอร์ `fuji-<version>/` มี binary + `.desktop` + icon |
-| `Fuji-<version>-linux-x86_64.deb` | Debian/Ubuntu ลงที่ `/usr/bin/fuji` |
-| `Fuji-<version>-windows-x86_64-setup.exe` | installer ต่อ user (ไม่ต้อง admin) ลงที่ `%LOCALAPPDATA%\Programs\Fuji`, Start menu shortcut, เลือกเพิ่ม `fuji` เข้า PATH ได้ |
-| `Fuji-<version>-windows-x86_64.zip` | `fuji.exe` อย่างเดียว, updater บน Windows ใช้ไฟล์นี้ |
-| `fuji-tui-<version>-macos-arm64.tar.gz` | `fuji-tui` (terminal) sign + notarize แล้ว แต่ staple ไม่ได้เพราะเป็น binary เปล่า Gatekeeper เช็ก ticket online |
+| `Fuji-<version>-macos-arm64.zip` | the updater on Mac |
+| `Fuji-<version>.dmg` | manual install on Mac |
+| `Fuji-<version>-linux-x86_64.AppImage` | single file that runs on almost any distro, can update itself |
+| `Fuji-<version>-linux-x86_64.tar.gz` | a `fuji-<version>/` folder with the binary + `.desktop` + icon |
+| `Fuji-<version>-linux-x86_64.deb` | Debian/Ubuntu, installs to `/usr/bin/fuji` |
+| `Fuji-<version>-windows-x86_64-setup.exe` | per-user installer (no admin needed), installs to `%LOCALAPPDATA%\Programs\Fuji`, Start menu shortcut, optionally adds `fuji` to PATH |
+| `Fuji-<version>-windows-x86_64.zip` | `fuji.exe` only; the updater on Windows uses this file |
+| `fuji-tui-<version>-macos-arm64.tar.gz` | `fuji-tui` (terminal), signed + notarized, but can't be stapled because it's a bare binary; Gatekeeper checks the ticket online |
 | `fuji-tui-<version>-linux-x86_64.tar.gz` | `fuji-tui` binary |
-| `fuji-tui-<version>-windows-x86_64.zip` | `fuji-tui.exe` (sign ถ้ามี secret ของ Windows) |
+| `fuji-tui-<version>-windows-x86_64.zip` | `fuji-tui.exe` (signed if the Windows secrets are set) |
 
-ตอนนี้ build แค่ Mac arm64, Linux x86_64, Windows x86_64 ถ้าจะเพิ่ม Intel Mac / ARM Linux / ARM Windows
-ต้องเพิ่ม job บน runner นั้น (updater หาไฟล์ตามชื่อ `<os>-<arch>` เองอยู่แล้ว)
+Right now only Mac arm64, Linux x86_64 and Windows x86_64 are built. To add Intel Mac / ARM Linux / ARM Windows,
+add a job on that runner (the updater already finds files by their `<os>-<arch>` name).
 
-Linux build บน Ubuntu 22.04 เพื่อให้ binary ใช้ได้กับ glibc 2.35 ขึ้นไป AppImage ใส่แค่ binary ไม่ได้ bundle
-library (ใช้ libxkbcommon, libxcb, libwayland, Vulkan loader, fontconfig ของเครื่อง) GitHub token เก็บใน
-Secret Service (GNOME Keyring / KWallet) ถ้าเครื่องไม่มีจะจำไว้แค่ตอนเปิด app
+Linux builds on Ubuntu 22.04 so the binary works with glibc 2.35 and later. The AppImage contains only the binary and doesn't bundle
+libraries (it uses the machine's libxkbcommon, libxcb, libwayland, Vulkan loader and fontconfig). The GitHub token is stored in the
+Secret Service (GNOME Keyring / KWallet); if the machine doesn't have one, it is only remembered while the app is open.
 
-## Secrets ที่ต้องใส่
+## Secrets to set
 
 GitHub ▸ `mizzion-work/fuji` ▸ Settings ▸ Secrets and variables ▸ Actions ▸ New repository secret
 
-| Secret | ค่า |
+| Secret | Value |
 |---|---|
-| `MACOS_CERTIFICATE` | ไฟล์ `.p12` ของ **Developer ID Application** certificate (รวม private key) แปลงเป็น base64: `base64 -i cert.p12 \| pbcopy` |
-| `MACOS_CERTIFICATE_PASSWORD` | password ที่ตั้งตอน export `.p12` |
-| `MACOS_SIGNING_IDENTITY` | ชื่อ certificate เต็ม เช่น `Developer ID Application: Your Name (ABCDE12345)` ดูได้จาก `security find-identity -v -p codesigning` |
-| `APPLE_TEAM_ID` | Team ID 10 ตัว เช่น `ABCDE12345` |
-| `NOTARY_KEY` | App Store Connect API key (`AuthKey_XXXX.p8`) แปลงเป็น base64 |
-| `NOTARY_KEY_ID` | Key ID ของ key นั้น |
-| `NOTARY_ISSUER` | Issuer ID (หน้า Users and Access ▸ Integrations ▸ App Store Connect API) |
+| `MACOS_CERTIFICATE` | the `.p12` file of the **Developer ID Application** certificate (including the private key), base64-encoded: `base64 -i cert.p12 \| pbcopy` |
+| `MACOS_CERTIFICATE_PASSWORD` | the password set when exporting the `.p12` |
+| `MACOS_SIGNING_IDENTITY` | the full certificate name, e.g. `Developer ID Application: Your Name (ABCDE12345)`, shown by `security find-identity -v -p codesigning` |
+| `APPLE_TEAM_ID` | the 10-character Team ID, e.g. `ABCDE12345` |
+| `NOTARY_KEY` | App Store Connect API key (`AuthKey_XXXX.p8`), base64-encoded |
+| `NOTARY_KEY_ID` | the Key ID of that key |
+| `NOTARY_ISSUER` | Issuer ID (Users and Access ▸ Integrations ▸ App Store Connect API page) |
 
-วิธีได้มา:
-- Developer ID cert: Xcode ▸ Settings ▸ Accounts ▸ Manage Certificates ▸ + ▸ Developer ID Application
-  แล้ว export จาก Keychain Access เป็น `.p12`
-- API key: App Store Connect ▸ Users and Access ▸ Integrations ▸ Team Keys ▸ + (role Developer พอ)
-  โหลด `.p8` ได้ครั้งเดียว
+How to get them:
+- Developer ID cert: Xcode ▸ Settings ▸ Accounts ▸ Manage Certificates ▸ + ▸ Developer ID Application,
+  then export it from Keychain Access as `.p12`
+- API key: App Store Connect ▸ Users and Access ▸ Integrations ▸ Team Keys ▸ + (the Developer role is enough).
+  The `.p8` can only be downloaded once.
 
-`GITHUB_TOKEN` ของ workflow ใช้สร้าง release ไม่ต้องใส่เอง
+The workflow's `GITHUB_TOKEN` is used to create the release; you don't set it yourself.
 
-## Windows code signing (ไม่บังคับ ตอนนี้ปิดอยู่)
+## Windows code signing (optional, currently off)
 
-ตอนนี้ไฟล์ Windows ไม่ได้ sign ผลคือ SmartScreen จะขึ้น "Windows protected your PC" ตอนเปิด installer
-ครั้งแรก (กด More info ▸ Run anyway) และ updater ไม่ได้เช็ค signature มีแค่ SHA-256
+Windows files are currently not signed. As a result, SmartScreen shows "Windows protected your PC" the first time the installer
+is opened (click More info ▸ Run anyway), and the updater doesn't check a signature, only SHA-256.
 
-workflow พร้อม sign แล้ว แค่ยังไม่มี secret: ถ้ามี secret ด้านล่าง job `windows` จะ sign `fuji.exe` และ
-`setup.exe` ด้วย `signtool` (SHA-256 + RFC 3161 timestamp) ถ้าไม่มีก็ build แบบไม่ sign ต่อไปตามเดิม
+The workflow is ready to sign; there are just no secrets yet. If the secrets below are set, the `windows` job signs `fuji.exe` and
+`setup.exe` with `signtool` (SHA-256 + RFC 3161 timestamp). If not, it keeps building unsigned as before.
 
-| Secret / Variable | ค่า |
+| Secret / Variable | Value |
 |---|---|
-| `WINDOWS_CERTIFICATE` (secret) | ไฟล์ `.pfx` ของ code signing certificate (รวม private key) แปลงเป็น base64 |
-| `WINDOWS_CERTIFICATE_PASSWORD` (secret) | password ของ `.pfx` |
-| `WINDOWS_TIMESTAMP_URL` (variable, ไม่ใส่ก็ได้) | timestamp server ของเจ้าที่ออก cert (default `http://timestamp.digicert.com`) |
+| `WINDOWS_CERTIFICATE` (secret) | the `.pfx` file of the code signing certificate (including the private key), base64-encoded |
+| `WINDOWS_CERTIFICATE_PASSWORD` (secret) | the `.pfx` password |
+| `WINDOWS_TIMESTAMP_URL` (variable, optional) | the timestamp server of the cert issuer (default `http://timestamp.digicert.com`) |
 
-สิ่งที่ต้องรู้ก่อนซื้อ cert:
-- ต้องเป็น **code signing certificate** สำหรับ Authenticode จาก CA ที่ Windows เชื่อ (เช่น DigiCert, Sectigo,
-  SSL.com) ราคาประมาณหลักร้อยดอลลาร์ต่อปี ต้องยืนยันตัวตน (บุคคลหรือบริษัท)
-- ตั้งแต่ปี 2023 private key ของ cert ใหม่ต้องอยู่ใน hardware (USB token / HSM / cloud signing) export เป็น
-  `.pfx` ไม่ได้แล้ว แปลว่าวิธี secret `.pfx` ด้านบนใช้ได้เฉพาะ cert ที่ export ได้ ถ้าได้ cert แบบ cloud
-  (เช่น SSL.com eSigner, DigiCert KeyLocker) หรือ **Azure Trusted Signing** ต้องเปลี่ยน step
-  `Code signing certificate` + ฟังก์ชัน `Sign-File` ใน `tools/release-windows.ps1` ไปเรียก tool ของเจ้านั้นแทน
-- Azure Trusted Signing ถูกสุด (ประมาณ $10/เดือน) แต่รับเฉพาะบางประเทศ/องค์กร ต้องเช็คก่อน
-- cert ธรรมดา (OV) ไม่ได้ทำให้ SmartScreen เงียบทันที ต้องสะสม reputation จากจำนวนคนโหลดก่อน
-  EV cert เคยข้ามขั้นนี้ได้ แต่ตอนนี้ Microsoft ปฏิบัติกับ OV/EV เหมือนกันแล้ว
+What to know before buying a cert:
+- It must be a **code signing certificate** for Authenticode from a CA that Windows trusts (e.g. DigiCert, Sectigo,
+  SSL.com). It costs roughly a few hundred dollars a year and requires identity verification (individual or company).
+- Since 2023, the private key of new certs must live in hardware (USB token / HSM / cloud signing) and can no longer be exported as
+  `.pfx`. That means the `.pfx` secret approach above only works for certs that can be exported. With a cloud cert
+  (e.g. SSL.com eSigner, DigiCert KeyLocker) or **Azure Trusted Signing**, you need to change the
+  `Code signing certificate` step + the `Sign-File` function in `tools/release-windows.ps1` to call that provider's tool instead.
+- Azure Trusted Signing is the cheapest (about $10/month) but only accepts some countries/organizations; check first.
+- A plain (OV) cert doesn't silence SmartScreen right away; it has to build reputation from download count first.
+  EV certs used to skip this step, but Microsoft now treats OV and EV the same.
 
-ยังไม่มีใครสร้างหรือใส่ cert ใด ๆ ให้ repo นี้
+Nobody has created or added any cert for this repo yet.
 
 ## Linux signing
 
-ไม่ได้ sign (AppImage และ .deb ส่วนใหญ่ก็ไม่ sign กัน) ความปลอดภัยของ update อิง SHA-256 + HTTPS + token
-ของ GitHub ถ้าจะทำ apt repository จริงจังค่อยเพิ่ม GPG key ทีหลัง
+Not signed (most AppImages and .debs aren't signed either). Update security relies on SHA-256 + HTTPS + the GitHub
+token. If a proper apt repository is ever set up, add a GPG key then.
 
-## รันบนเครื่องตัวเอง
+## Running on your own machine
 
 macOS:
 
 ```sh
 export SIGN_IDENTITY="Developer ID Application: Your Name (ABCDE12345)"
 export TEAM_ID=ABCDE12345
-# เลือก notarization แบบใดแบบหนึ่ง
-export NOTARY_PROFILE=fuji   # จาก xcrun notarytool store-credentials fuji
-sh tools/release.sh            # ได้ไฟล์ใน dist/<version>/
-sh tools/release.sh --upload   # + สร้าง GitHub Release ด้วย gh
+# pick one notarization method
+export NOTARY_PROFILE=fuji   # from xcrun notarytool store-credentials fuji
+sh tools/release.sh            # files go to dist/<version>/
+sh tools/release.sh --upload   # + create a GitHub Release with gh
 ```
 
-Linux (ต้องมี build deps ตามใน `.github/workflows/ci.yml`, `dpkg-deb`, และ `appimagetool` ถ้าจะเอา AppImage):
+Linux (needs the build deps listed in `.github/workflows/ci.yml`, `dpkg-deb`, and `appimagetool` if you want an AppImage):
 
 ```sh
 APPIMAGETOOL=/path/to/appimagetool sh tools/release-linux.sh   # dist/<version>/
@@ -158,8 +159,8 @@ Windows (Rust MSVC + Inno Setup 6):
 pwsh tools/release-windows.ps1   # dist\<version>\
 ```
 
-`tools/release.sh --upload` ยังใช้ได้บน Mac แต่สร้าง release ที่มีแค่ไฟล์ Mac ถ้าจะออกครบ 3 OS ให้ push tag
+`tools/release.sh --upload` still works on a Mac, but creates a release with only the Mac files. To publish all 3 OSes, push a tag.
 
-## ทดสอบ updater กับ repo อื่น
+## Testing the updater against another repo
 
-`FUJI_UPDATE_REPO=owner/repo` และ `FUJI_UPDATE_API=https://...` เปลี่ยนที่ updater ไปเช็คได้
+`FUJI_UPDATE_REPO=owner/repo` and `FUJI_UPDATE_API=https://...` change where the updater checks.

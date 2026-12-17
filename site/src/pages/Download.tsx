@@ -21,7 +21,7 @@ export function Download() {
             </h1>
             <p className="mt-5 max-w-lg text-lg text-muted">
               For macOS, Linux and Windows.
-              {anyDownload ? ` Version ${v}.` : " The first public release is on its way. You can build it from source today."}
+              {anyDownload ? ` Version ${v}.` : " You can build it from source."}
             </p>
             <div className="mt-9">
               <DownloadButton big />
@@ -37,6 +37,7 @@ export function Download() {
                 ["#install", "Install"],
                 ["#verify", "Verify the download"],
                 ["#updates", "Updates & channels"],
+                ["#tui", "fuji-tui"],
                 ["#source", "Build from source"],
                 ["#requirements", "Requirements"],
               ].map(([h, l]) => (
@@ -88,7 +89,11 @@ export function Download() {
                   </li>
                   <li>Open fuji from Applications or Spotlight.</li>
                   <li>
-                    Press <Mono>⌘O</Mono> and pick a repository, or run <Mono>fuji ~/path/to/repo</Mono> from a terminal.
+                    Press <Mono>⌘O</Mono> and pick a repository.
+                  </li>
+                  <li>
+                    To open repositories from a terminal, choose Settings ▸ General ▸{" "}
+                    <b className="text-ink">Install Command Line Tool</b> once, then run <Mono>fuji ~/path/to/repo</Mono>.
                   </li>
                 </ol>
               </Sub>
@@ -112,20 +117,22 @@ export function Download() {
 $ chmod +x Fuji-${v}-linux-x86_64.AppImage
 $ ./Fuji-${v}-linux-x86_64.AppImage
 
-# Debian, Ubuntu
+# Debian, Ubuntu: also adds the fuji command
 $ sudo apt install ./Fuji-${v}-linux-x86_64.deb
 $ fuji ~/path/to/repo`}</Code>
                 <p className="mt-3 text-sm text-muted">
-                  The <Mono>.tar.gz</Mono> holds the <Mono>fuji</Mono> binary, a <Mono>.desktop</Mono> file and the icon. GitHub
-                  tokens are kept in your desktop keyring (GNOME Keyring, KWallet).
+                  The <Mono>.tar.gz</Mono> holds the <Mono>fuji</Mono> binary, a <Mono>.desktop</Mono> file and the icon. With the
+                  AppImage or the <Mono>.tar.gz</Mono>, choose Settings ▸ General ▸ Install Command Line Tool to get a{" "}
+                  <Mono>fuji</Mono> command in <Mono>~/.local/bin</Mono>. GitHub tokens are kept in your desktop keyring (GNOME
+                  Keyring, KWallet).
                 </p>
               </Sub>
             </Block>
 
             <Block id="verify" title="Verify the download">
               <p className="text-muted">
-                Every file is published with a SHA-256 checksum next to it. Mac builds are also signed with a Developer ID and
-                notarized by Apple. To check a file yourself:
+                Every file except the <Mono>.dmg</Mono> is published with a SHA-256 checksum next to it. Mac builds are also
+                signed with a Developer ID and notarized by Apple. To check a file yourself:
               </p>
               <Code>{`# macOS
 $ shasum -a 256 Fuji-${v}-macos-arm64.zip
@@ -149,7 +156,7 @@ $ sha256sum -c Fuji-${v}-linux-x86_64.AppImage.sha256
                   Regular releases only.
                 </Card>
                 <Card title="Beta" note="Early">
-                  Pre-releases too, such as <Mono>0.3.0-beta.1</Mono>.
+                  Pre-releases too, such as <Mono>1.1.0-beta.1</Mono>.
                 </Card>
               </div>
               <p className="text-sm text-muted">
@@ -160,10 +167,24 @@ $ sha256sum -c Fuji-${v}-linux-x86_64.AppImage.sha256
               </p>
             </Block>
 
+            <Block id="tui" title="fuji-tui">
+              <p className="text-muted">
+                fuji-tui is fuji in the terminal: the same git engine, drawn as text. Releases after 1.0.0 include it as{" "}
+                <Mono>fuji-tui-&lt;version&gt;-macos-arm64.tar.gz</Mono>, <Mono>-linux-x86_64.tar.gz</Mono> and{" "}
+                <Mono>-windows-x86_64.zip</Mono>, each with a checksum. Until then, build it from source:
+              </p>
+              <Code>{`$ git clone https://github.com/mizzion-work/fuji
+$ cd fuji
+$ cargo install --path crates/tui
+$ fuji-tui ~/path/to/repo    # press ? for every key`}</Code>
+            </Block>
+
             <Block id="source" title="Build from source">
               <p className="text-muted">
                 You need the latest stable Rust and git. The first build takes a few minutes.
               </p>
+              <Code>{`$ git clone https://github.com/mizzion-work/fuji
+$ cd fuji`}</Code>
               <Sub title="macOS">
                 <p className="mb-3 text-sm text-muted">
                   Also the full Xcode app (the build uses <Mono>xcrun metal</Mono>).

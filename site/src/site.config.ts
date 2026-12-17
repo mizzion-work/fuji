@@ -12,19 +12,29 @@ export type Platform = {
   /** Shown on buttons: "Download for macOS". */
   name: string;
   /**
-   * TODO(download): where this platform's Download button points, e.g. a
-   * public file URL or a Releases page. The repo and its Releases are private
-   * and no release is published yet, so these are empty and the button leads
-   * to /download#source (build from source) with a "first release soon" note.
+   * Where this platform's Download button points. Empty = the button leads to
+   * /download#source (build from source).
    */
   downloadUrl: string;
-  /** TODO(download): file size shown under the button once a file exists, e.g. "18 MB". */
+  /** File size shown under the button, e.g. "18 MB". Empty = not shown. */
   downloadSize: string;
   /** The file the main button gives, for the note under it. */
   file: string;
   /** One line under the button. */
   requirement: string;
 };
+
+/** The public repository. Releases are published there by .github/workflows/release.yml. */
+const repo = "https://github.com/mizzion-work/fuji";
+const v = __FUJI_VERSION__;
+/**
+ * A file of the latest published release. GitHub redirects
+ * releases/latest/download/<name> to the newest release that has that file,
+ * so the name must carry the version of that release: if the version in
+ * Cargo.toml is bumped before its release is published, these links 404
+ * until it is.
+ */
+const latest = (file: string) => `${repo}/releases/latest/download/${file}`;
 
 export const site = {
   /**
@@ -33,20 +43,14 @@ export const site = {
    */
   siteUrl: "",
 
-  /**
-   * TODO(download): a page that lists every file of the latest release (all
-   * Linux and Windows formats). Empty = no "All files" link.
-   */
-  releasesUrl: "",
+  /** Every file of the latest release (all Linux and Windows formats, fuji-tui). */
+  releasesUrl: `${repo}/releases/latest`,
 
-  /**
-   * Public source / issues link. The repo is private, so leave empty to hide
-   * every GitHub link on the site.
-   */
-  repoUrl: "",
+  /** Public source / issues link. Empty hides every GitHub link on the site. */
+  repoUrl: repo,
 
   /** App version, read from the workspace Cargo.toml at build time. */
-  version: __FUJI_VERSION__,
+  version: v,
 
   /**
    * Per platform. Requirements come from tools/bundle.sh
@@ -58,7 +62,7 @@ export const site = {
     macos: {
       id: "macos",
       name: "macOS",
-      downloadUrl: "",
+      downloadUrl: latest(`Fuji-${v}.dmg`),
       downloadSize: "",
       file: ".dmg",
       requirement: "Apple Silicon · macOS 11 Big Sur or later",
@@ -66,7 +70,7 @@ export const site = {
     linux: {
       id: "linux",
       name: "Linux",
-      downloadUrl: "",
+      downloadUrl: latest(`Fuji-${v}-linux-x86_64.AppImage`),
       downloadSize: "",
       file: ".AppImage",
       requirement: "x86_64 · glibc 2.35+ (Ubuntu 22.04, Debian 12, Fedora 36 or newer)",
@@ -74,7 +78,7 @@ export const site = {
     windows: {
       id: "windows",
       name: "Windows",
-      downloadUrl: "",
+      downloadUrl: latest(`Fuji-${v}-windows-x86_64-setup.exe`),
       downloadSize: "",
       file: "installer (.exe)",
       requirement: "x64 · Windows 10 or 11",

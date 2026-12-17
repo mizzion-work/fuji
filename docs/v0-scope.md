@@ -1,65 +1,65 @@
-# fuji: scope และ architecture
+# fuji: scope and architecture
 
-เป้าหมาย v0: เปิด repo เดียว แล้ว review และ merge worktree ที่ agent แต่ละตัวทำไว้ จบในแอปเดียว ไม่ต้องสลับไป terminal
+v0 goal: open a single repo, then review and merge the worktree each agent has worked on, all in one app, without switching to a terminal.
 
-## สถานะ GPUI (เช็ค 2026-12-16)
+## GPUI status (checked 2026-12-16)
 
-- **gpui 0.3.0 อยู่บน crates.io แล้ว** (ออก 2026-12-09) repo แยกออกมาเป็น `zed-industries/gpui` ไม่ต้อง git dependency ชี้ไป repo ของ Zed อีกต่อไป
-- เลือก platform ผ่าน crate `gpui_platform` (`gpui_platform::application()`)
+- **gpui 0.3.0 is now on crates.io** (released 2026-12-09). The repo has been split out as `zed-industries/gpui`; a git dependency pointing at the Zed repo is no longer needed
+- The platform is chosen through the `gpui_platform` crate (`gpui_platform::application()`)
 - License: Apache-2.0
-- ยัง pre-1.0 README เขียนชัดว่า release ถัดไปอาจ break API ให้ pin `=0.3.0` ไว้
-- ไม่มี MSRV ต้องใช้ Rust stable ล่าสุด (1.97 compile `gpui-macros` ไม่ผ่าน, 1.100 ผ่าน)
-- macOS: ต่ำสุด 12.0, build ปกติเรียก `xcrun metal` จึงต้องมี Xcode พร้อม Metal toolchain หรือเปิด feature `runtime_shaders` ถ้ามีแค่ Command Line Tools
-- **gpui-kit 1.0** (Longbridge, Apache-2.0, ออก 2026-12-14) pin gpui 0.3.0 ให้ มี component 75+ ตัว รวม virtual list, data table, dock/resizable panels, text input, code editor (tree-sitter) ใช้จริงใน Longbridge Pro
+- Still pre-1.0; the README says plainly that the next release may break the API, so pin `=0.3.0`
+- No MSRV; requires the latest stable Rust (1.97 fails to compile `gpui-macros`, 1.100 works)
+- macOS: minimum 12.0. A normal build calls `xcrun metal`, so it needs Xcode with the Metal toolchain, or enable the `runtime_shaders` feature if you only have the Command Line Tools
+- **gpui-kit 1.0** (Longbridge, Apache-2.0, released 2026-12-14) pins gpui 0.3.0 for you. It has 75+ components, including virtual list, data table, dock/resizable panels, text input, code editor (tree-sitter), and is used in production in Longbridge Pro
 
-แหล่งที่มา: crates.io API ของ `gpui`, `gpui_platform`, `gpui-component`, `gpui-kit`; README ของ github.com/zed-industries/gpui และ github.com/longbridge/gpui-kit; `build.rs` ของ `gpui_platform_apple` 0.3.0
+Sources: the crates.io API for `gpui`, `gpui_platform`, `gpui-component`, `gpui-kit`; the READMEs of github.com/zed-industries/gpui and github.com/longbridge/gpui-kit; `build.rs` of `gpui_platform_apple` 0.3.0
 
-## ตัดสินใจแล้ว
+## Decided
 
-| เรื่อง | เลือก | เหตุผล |
+| Topic | Choice | Reason |
 |---|---|---|
-| UI | gpui 0.3.0 + gpui-kit 1.0 (เริ่มใช้ตอนทำ staging/commit) | ได้ text input, resizable panel, virtual list ไม่ต้องเขียนเอง |
-| Git engine | system `git` CLI ทั้ง read และ write (เปลี่ยนจาก gix สำหรับ read, 2026-12-16) | output ตรงกับ terminal 100%, hooks/SSH/credential/GPG ทำงานเหมือนเดิม, log 50k commit ยังเร็วพอเพราะอ่านเป็น stream ครั้งเดียว |
-| Worktree list | `git worktree list --porcelain` (มีใน skeleton แล้ว) | output นิ่ง มี locked/prunable ครบ |
-| Lock | ทุก read ใส่ `GIT_OPTIONAL_LOCKS=0` | ไม่แย่ง `index.lock` กับ agent ที่กำลัง commit |
-| สี | ไม่ใช้คู่แดง/เขียว, สถานะมี label เป็นตัวหนังสือเสมอ | diff ใช้ น้ำเงิน (เพิ่ม) / ส้ม (ลบ) |
+| UI | gpui 0.3.0 + gpui-kit 1.0 (adopted when building staging/commit) | provides text input, resizable panels, virtual list without writing them ourselves |
+| Git engine | system `git` CLI for both reads and writes (switched from gix for reads, 2026-12-16) | output matches the terminal 100%, hooks/SSH/credential/GPG work as usual, a 50k-commit log is still fast enough because it is read as a single stream |
+| Worktree list | `git worktree list --porcelain` (already in the skeleton) | stable output, includes locked/prunable |
+| Lock | every read sets `GIT_OPTIONAL_LOCKS=0` | doesn't fight over `index.lock` with an agent that is committing |
+| Colour | no red/green pairs; status always has a text label | diff uses blue (added) / orange (removed) |
 
 ## Architecture
 
 ```
 crates/
-  git-core/   ไม่มี UI type เลย: repo, worktree, log, status, diff, writes
+  git-core/   no UI types at all: repo, worktree, log, status, diff, writes
   app/        GPUI views + state
 ```
 
-- **git-core** คืน struct ธรรมดา (`Worktree`, `Commit`, `FileStatus`, `Hunk`) ทุก call เป็น sync และถูกเรียกผ่าน `cx.background_spawn` เท่านั้น
-- **app** ถือ state ต่อ repo ใน `Entity<RepoState>`; view แต่ละตัว (sidebar, graph, diff, commit box) subscribe entity นี้
-- **Refresh**: watch `.git` และ worktree dirs ด้วย `notify` แล้ว debounce 200ms ก่อน reload; v0 skeleton ยังเป็นปุ่ม Refresh / ⌘R
-- **Writes** ผ่าน job queue เดียวต่อ repo เพื่อไม่ให้ 2 คำสั่ง git ชนกัน แสดง stderr เต็มเมื่อพัง
+- **git-core** returns plain structs (`Worktree`, `Commit`, `FileStatus`, `Hunk`). Every call is sync and is only called through `cx.background_spawn`
+- **app** holds per-repo state in `Entity<RepoState>`; each view (sidebar, graph, diff, commit box) subscribes to this entity
+- **Refresh**: watch `.git` and the worktree dirs with `notify`, debounce 200ms before reloading; the v0 skeleton still uses a Refresh button / ⌘R
+- **Writes** go through a single job queue per repo so that 2 git commands never collide; the full stderr is shown on failure
 
 ## v0 scope
 
-1. **Repo + worktree sidebar** — เปิด repo (⌘O / argv), list worktree พร้อม branch, จำนวนไฟล์ที่เปลี่ยน, ahead/behind เทียบ base branch, locked ✅ (ส่วน ahead/behind ยังไม่ทำ)
-2. **Commit list ต่อ worktree** — commit ที่อยู่ใน branch นั้นแต่ยังไม่อยู่ใน base (`base..branch`) แบบ virtual list
-3. **Commit graph** — lane graph วาดด้วย canvas ของ GPUI สำหรับ all branches, virtualized ตั้งแต่แรก
-4. **Diff view** — unified diff ต่อไฟล์, ทั้ง working tree และ commit ที่เลือก, syntax highlight ด้วย tree-sitter ของ gpui-kit
-5. **Staging** — stage/unstage ทั้งไฟล์และทีละ hunk (`git apply --cached`)
-6. **Commit** — กล่อง message + ⌘Enter, ใช้ `git commit` จริง
-7. **Merge worktree เข้า base** — ปุ่ม Merge บน worktree: เช็คว่า base สะอาด, รัน `git merge --no-ff <branch>` ใน main worktree, ถ้า conflict แสดงรายชื่อไฟล์ + ปุ่ม Abort; หลัง merge เสนอ remove worktree + ลบ branch (ถามก่อนเสมอ)
+1. **Repo + worktree sidebar** — open a repo (⌘O / argv), list worktrees with branch, number of changed files, ahead/behind against the base branch, locked ✅
+2. **Commit list per worktree** — commits that are on that branch but not yet in base (`base..branch`), as a virtual list
+3. **Commit graph** — lane graph drawn with GPUI's canvas for all branches, virtualized from the start
+4. **Diff view** — unified diff per file, for both the working tree and the selected commit, syntax highlighting with gpui-kit's tree-sitter
+5. **Staging** — stage/unstage whole files and by hunk (`git apply --cached`)
+6. **Commit** — message box + ⌘Enter, uses real `git commit`
+7. **Merge worktree into base** — a Merge button on the worktree: checks that base is clean, runs `git merge --no-ff <branch>` in the main worktree; on conflict shows the file list + an Abort button; after the merge offers to remove the worktree + delete the branch (always asks first)
 
-นอก v0 แต่ต้องคิดเผื่อ: diff ต้องรองรับไฟล์ใหญ่ (virtualize บรรทัด) และ repo ที่มี commit หลักแสนตั้งแต่แรก
+Outside v0 but planned for: the diff must handle large files (virtualized lines) and repos with hundreds of thousands of commits from the start
 
 ## Later
 
 - Line-level staging
-- Conflict resolver แบบ 3-way
-- Interactive rebase / squash ก่อน merge
+- 3-way conflict resolver
+- Interactive rebase / squash before merge
 - Push/fetch/PR (GitHub API)
-- Undo (เก็บ reflog snapshot ก่อนทุก write)
-- Terminal ในแอป, เปิด worktree ใน editor
-- หลาย repo ใน window เดียว
-- Signing + notarization สำหรับแจกจ่าย
+- Undo (keep a reflog snapshot before every write)
+- In-app terminal, open worktree in editor
+- Multiple repos in one window
+- Signing + notarization for distribution
 
 ## Milestones
 
-ดู [roadmap.md](roadmap.md)
+See [roadmap.md](roadmap.md)
