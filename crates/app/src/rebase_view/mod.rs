@@ -41,11 +41,12 @@ use git_core::rebase::TodoAction;
 use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -57,8 +58,9 @@ use parking_lot::Mutex;
 
 use crate::commit_details::{now_secs, relative_time};
 use crate::diff_view::{DiffSource, DiffView};
+use crate::icons::IconName;
 use crate::repo_view::{GitOp, RepoView, Selection, op_state_name};
-use crate::theme;
+use crate::{theme, ui};
 use load::{LoadedRange, StashNote};
 use plan::{ACTIONS, RebasePlan, RowRole, SquashGroup, action_from_key, action_key, action_label};
 
@@ -517,13 +519,72 @@ impl RebaseEditor {
         }
     }
 
+    fn action_icon(action: TodoAction) -> IconName {
+        match action {
+            TodoAction::Pick => IconName::Check,
+            TodoAction::Reword => IconName::Pencil,
+            TodoAction::Edit => IconName::Pause,
+            TodoAction::Squash => IconName::Combine,
+            TodoAction::Fixup => IconName::Merge,
+            TodoAction::Drop => IconName::Trash,
+        }
+    }
+
+    /// The action chip: icon + word in the action's colour, opening a menu
+    /// of all six actions (each with its icon and git's key).
+    fn action_picker(&self, row: usize, action: TodoAction, cx: &mut Context<Self>) -> AnyElement {
+        let color = Self::action_color(action, cx);
+        let this = cx.entity().downgrade();
+        let editable = self.editable();
+        let colors: Vec<Hsla> = ACTIONS.iter().map(|&a| Self::action_color(a, cx)).collect();
+        let muted = cx.theme().muted_foreground;
+        Button::new(("rebase-action", row))
+            .xsmall()
+            .outline()
+            .w(px(92.))
+            .disabled(!editable)
+            .icon(Icon::new(Self::action_icon(action)).text_color(color))
+            .label(action_label(action))
+            .dropdown_caret(true)
+            .tooltip("Action   p r e s f d")
+            .dropdown_menu(move |mut menu, _, _| {
+                for (i, &a) in ACTIONS.iter().enumerate() {
+                    let t = this.clone();
+                    let c = colors[i];
+                    menu = menu.item(
+                        PopupMenuItem::element(move |_, _| {
+                            h_flex()
+                                .w(px(150.))
+                                .gap_2()
+                                .child(Icon::new(Self::action_icon(a)).size(px(14.)).text_color(c))
+                                .child(div().flex_1().child(action_label(a)))
+                                .child(div().text_xs().text_color(muted).child(action_key(a)))
+                        })
+                        .checked(a == action)
+                        .on_click(move |_, window, cx| {
+                            t.update(cx, |this, cx| {
+                                window.focus(&this.focus, cx);
+                                this.select_row(row, cx);
+                                this.set_action(row, a, cx);
+                            })
+                            .ok();
+                        }),
+                    );
+                }
+                menu
+            })
+            .into_any_element()
+    }
+
     fn render_row(&self, row: usize, role: RowRole, cx: &mut Context<Self>) -> AnyElement {
         let r = &self.plan.rows()[row];
+        let selector = self.action_picker(row, r.action, cx);
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let selected = self.selected.as_ref() == Some(&r.commit.oid);
         let dropped = r.action == TodoAction::Drop;
         let hover = theme.list_hover;
+        let accent = theme::accent(cx);
         let (indent, connector) = match role {
             RowRole::Attached { .. } if self.newest_first => (18., "┌"),
             RowRole::Attached { .. } => (18., "└"),
@@ -532,31 +593,17 @@ impl RebaseEditor {
         };
         let editable = self.editable();
 
-        let selector = ButtonGroup::new(("rebase-action", row))
-            .xsmall()
-            .compact()
-            .disabled(!editable)
-            .children(ACTIONS.iter().map(|&a| {
-                Button::new(action_key(a))
-                    .label(action_key(a).to_uppercase())
-                    .tooltip(format!("{} ({})", action_label(a), action_key(a)))
-                    .selected(r.action == a)
-            }))
-            .on_click(cx.listener(move |this, ixs: &Vec<usize>, window, cx| {
-                window.focus(&this.focus, cx);
-                if let Some(&a) = ixs.first().and_then(|i| ACTIONS.get(*i)) {
-                    this.select_row(row, cx);
-                    this.set_action(row, a, cx);
-                }
-            }));
-
         let handle = div()
             .id(("rebase-drag", row))
-            .w(px(14.))
+            .size(px(18.))
             .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
             .text_color(muted)
-            .cursor_grab()
-            .child("⠿")
+            .when(editable, |d| d.cursor_grab().hover(|s| s.bg(hover)))
+            .child(Icon::new(IconName::GripVertical).size(px(14.)))
             .when(editable, |d| {
                 d.on_drag(
                     DraggedRow {
@@ -570,44 +617,48 @@ impl RebaseEditor {
         let subject = div()
             .flex_1()
             .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
+            .truncate()
             .when(dropped, |d| d.line_through().text_color(muted))
             .child(r.commit.subject.clone());
 
-        let action_word = div()
-            .w(px(52.))
-            .flex_none()
-            .text_xs()
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(Self::action_color(r.action, cx))
-            .child(action_label(r.action));
-
         h_flex()
             .id(("rebase-row", row))
+            .relative()
             .h(px(ROW_HEIGHT))
-            .px_2()
+            .pl_2()
+            .pr(theme::PAD_X)
             .gap_2()
             .text_sm()
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(theme.border.opacity(0.6))
             .when(selected, |d| d.bg(theme.list_active))
             .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+            .when(selected, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.))
+                        .bg(accent),
+                )
+            })
             .child(handle)
-            .child(
-                div()
-                    .w(px(indent))
-                    .flex_none()
-                    .text_color(if role == RowRole::Orphan {
-                        theme::conflict(cx)
-                    } else {
-                        muted
-                    })
-                    .child(connector),
-            )
+            .when(indent > 0., |d| {
+                d.child(
+                    div()
+                        .w(px(indent))
+                        .flex_none()
+                        .text_color(if role == RowRole::Orphan {
+                            theme::conflict(cx)
+                        } else {
+                            muted
+                        })
+                        .child(connector),
+                )
+            })
             .child(selector)
-            .child(action_word)
             .child(
                 div()
                     .flex_none()
@@ -620,11 +671,16 @@ impl RebaseEditor {
             .child(subject)
             .when(r.commit.pushed, |d| {
                 d.child(
-                    div()
+                    h_flex()
                         .flex_none()
+                        .gap_1()
+                        .px_1()
+                        .rounded(theme::CHIP_RADIUS)
+                        .bg(theme::ahead(cx).opacity(0.12))
                         .text_xs()
                         .text_color(theme::ahead(cx))
-                        .child("⇡ pushed"),
+                        .child(Icon::new(IconName::CloudUpload).size(px(12.)))
+                        .child("pushed"),
                 )
             })
             .when(role == RowRole::Orphan, |d| {
@@ -640,21 +696,23 @@ impl RebaseEditor {
                 div()
                     .w(px(110.))
                     .flex_none()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
+                    .truncate()
                     .text_xs()
                     .text_color(muted)
                     .child(r.commit.author.clone()),
             )
             .child(
                 div()
-                    .w(px(90.))
+                    .w(px(96.))
                     .flex_none()
+                    .whitespace_nowrap()
+                    .truncate()
+                    .text_right()
                     .text_xs()
                     .text_color(muted)
                     .child(relative_time(r.commit.time, self.now)),
             )
+            .when(dropped, |d| d.opacity(0.6))
             .drag_over::<DraggedRow>(|s, _, _, cx| {
                 s.border_t_2().border_color(cx.theme().drag_border)
             })
@@ -671,8 +729,8 @@ impl RebaseEditor {
         let input = self.reword_inputs.get(&r.commit.oid)?;
         Some(
             v_flex()
-                .pl(px(40.))
-                .pr_2()
+                .pl(px(36.))
+                .pr(theme::PAD_X)
                 .py_2()
                 .gap_1()
                 .border_b_1()
@@ -708,8 +766,8 @@ impl RebaseEditor {
                 cx.listener(move |this, _, _, cx| this.edit_combined_message(&g, !custom, cx)),
             );
         let mut block = v_flex()
-            .pl(px(40.))
-            .pr_2()
+            .pl(px(36.))
+            .pr(theme::PAD_X)
             .py_2()
             .gap_1()
             .border_b_1()
@@ -818,12 +876,15 @@ impl RebaseEditor {
             .size_full()
             .child(
                 v_flex()
-                    .p_2()
+                    .px(theme::PAD_X)
+                    .py_2()
                     .gap_1()
+                    .bg(theme::surface_side(cx))
                     .border_b_1()
                     .border_color(theme.border)
                     .child(
                         div()
+                            .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(r.commit.subject.clone()),
                     )
@@ -861,14 +922,21 @@ impl RebaseEditor {
 
     fn banner(text: impl Into<SharedString>, color: Hsla, cx: &App) -> gpui_kit::Div {
         h_flex()
-            .px_3()
+            .min_h(px(32.))
+            .px(theme::PAD_X)
             .py_1()
             .gap_2()
             .text_sm()
+            .bg(color.opacity(0.08))
             .border_b_1()
-            .border_color(cx.theme().border)
-            .child(div().text_color(color).child("⚠"))
-            .child(div().flex_1().child(text.into()))
+            .border_color(theme::hairline(cx))
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .size(px(14.))
+                    .text_color(color)
+                    .flex_none(),
+            )
+            .child(div().flex_1().min_w_0().child(text.into()))
     }
 
     fn render_banners(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -938,18 +1006,24 @@ impl RebaseEditor {
         };
         let newest = self.newest_first;
         h_flex()
-            .px_3()
-            .py_1()
+            .h(theme::HEADER_H)
+            .flex_none()
+            .px(theme::PAD_X)
             .gap_2()
+            .bg(theme::surface_chrome(cx))
             .border_b_1()
             .border_color(theme.border)
+            .child(
+                Icon::new(IconName::GitCommitHorizontal)
+                    .size(px(14.))
+                    .text_color(theme.muted_foreground)
+                    .flex_none(),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
+                    .truncate()
                     .text_sm()
                     .text_color(theme.muted_foreground)
                     .child(base_text),
@@ -960,10 +1034,16 @@ impl RebaseEditor {
                     .outline()
                     .child(
                         Button::new("oldest")
+                            .icon(IconName::ArrowDown)
                             .label("Oldest first")
                             .selected(!newest),
                     )
-                    .child(Button::new("newest").label("Newest first").selected(newest))
+                    .child(
+                        Button::new("newest")
+                            .icon(IconName::ArrowUp)
+                            .label("Newest first")
+                            .selected(newest),
+                    )
                     .on_click(cx.listener(|this, ixs: &Vec<usize>, _, cx| {
                         this.newest_first = ixs.first() == Some(&1);
                         cx.notify();
@@ -973,7 +1053,9 @@ impl RebaseEditor {
                 Button::new("rebase-reset")
                     .xsmall()
                     .ghost()
+                    .icon(IconName::RotateCcw)
                     .label("Reset")
+                    .tooltip("Back to the original plan")
                     .disabled(!self.editable() || self.plan.is_unchanged())
                     .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
             )
@@ -984,20 +1066,35 @@ impl RebaseEditor {
         let theme = cx.theme();
         let running = self.phase == Phase::Running;
         let can = self.editable() && self.plan.can_start();
+        let muted = theme.muted_foreground;
+        let hint = |keys: &'static str, what: &'static str| {
+            h_flex()
+                .gap_1()
+                .child(ui::kbd(keys, cx))
+                .child(div().text_xs().text_color(muted).child(what))
+        };
         h_flex()
-            .px_3()
-            .py_2()
+            .h(px(52.))
+            .flex_none()
+            .px(theme::PAD_X)
             .gap_2()
+            .bg(theme::surface_chrome(cx))
             .border_t_1()
             .border_color(theme.border)
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .child(div().text_sm().child(self.plan.summary()))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(
-                        "p r e s f d set the action · ⌥↑ ⌥↓ or drag ⠿ to reorder · ⌘↩ start",
-                    )),
+                    .gap_0p5()
+                    .child(div().text_sm().truncate().child(self.plan.summary()))
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .overflow_hidden()
+                            .child(hint("p r e s f d", "action"))
+                            .child(hint("⌥↑ ⌥↓", "move (or drag the handle)"))
+                            .child(hint("⌘↩", "start")),
+                    ),
             )
             .child(
                 Button::new("rebase-cancel")
@@ -1008,6 +1105,7 @@ impl RebaseEditor {
             .child(
                 Button::new("rebase-start")
                     .primary()
+                    .icon(IconName::GitBranch)
                     .label(if running {
                         "Rebasing…"
                     } else {
@@ -1023,49 +1121,56 @@ impl RebaseEditor {
     fn render_conflicts(&self, paths: &[String], cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let color = theme::conflict(cx);
-        v_flex()
-            .size_full()
-            .p_4()
-            .gap_3()
+        let border = theme.border;
+        let state = ui::empty_state(
+            IconName::GitMergeConflict,
+            format!(
+                "The rebase stopped with conflicts in {} file{}",
+                paths.len(),
+                if paths.len() == 1 { "" } else { "s" }
+            ),
+            Some("Resolve them in the conflict tool, then Continue from the status bar. Or abort to go back to where you were.".into()),
+            cx,
+        );
+        state
             .child(
-                div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!(
-                        "The rebase stopped with conflicts in {} file{}.",
-                        paths.len(),
-                        if paths.len() == 1 { "" } else { "s" }
-                    )),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child("Resolve them in the conflict tool (working copy), then Continue from the status bar — or abort to go back to where you were."),
-            )
-            .child(
-                div()
+                v_flex()
                     .id("rebase-conflicts")
-                    .flex_1()
-                    .min_h_0()
+                    .w(px(420.))
+                    .max_h(px(220.))
+                    .mt_2()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(border)
                     .overflow_y_scroll()
                     .children(paths.iter().map(|p| {
                         h_flex()
+                            .h(theme::ROW_H)
+                            .px(theme::PAD_X)
                             .gap_2()
                             .text_sm()
                             .child(
                                 div()
-                                    .w(px(14.))
+                                    .size(px(16.))
+                                    .flex_none()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(theme::CHIP_RADIUS)
+                                    .bg(color.opacity(0.16))
+                                    .text_xs()
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(color)
                                     .child("U"),
                             )
-                            .child(p.clone())
+                            .child(div().min_w_0().truncate().child(p.clone()))
                     })),
             )
             .child(
                 h_flex()
+                    .pt_2()
                     .gap_2()
-                    .justify_end()
                     .child(
                         Button::new("rebase-abort")
                             .danger()
@@ -1075,7 +1180,8 @@ impl RebaseEditor {
                     .child(
                         Button::new("rebase-resolve")
                             .primary()
-                            .label("Resolve")
+                            .icon(IconName::GitMergeConflict)
+                            .label("Resolve Conflicts")
                             .on_click(cx.listener(|this, _, window, cx| this.resolve(window, cx))),
                     ),
             )
@@ -1088,29 +1194,29 @@ impl Render for RebaseEditor {
         let muted = cx.theme().muted_foreground;
         match self.phase.clone() {
             Phase::Loading => {
-                return v_flex()
+                return div()
                     .size_full()
-                    .p_3()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .text_sm()
                     .text_color(muted)
                     .child("Loading commits…")
                     .into_any_element();
             }
             Phase::Failed(e) => {
-                return v_flex()
-                    .size_full()
-                    .p_3()
-                    .gap_2()
-                    .text_sm()
-                    .child(e)
-                    .child(
-                        h_flex().child(
-                            Button::new("rebase-close")
-                                .label("Close")
-                                .on_click(|_, window, cx| window.close_sheet(cx)),
-                        ),
-                    )
-                    .into_any_element();
+                return ui::empty_state(
+                    IconName::TriangleAlert,
+                    "Can't start an interactive rebase",
+                    Some(e.into()),
+                    cx,
+                )
+                .child(
+                    Button::new("rebase-close")
+                        .label("Close")
+                        .on_click(|_, window, cx| window.close_sheet(cx)),
+                )
+                .into_any_element();
             }
             Phase::Conflicts(paths) => return self.render_conflicts(&paths, cx),
             Phase::Editing | Phase::Running => {}

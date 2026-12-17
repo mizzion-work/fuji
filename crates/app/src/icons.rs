@@ -65,11 +65,20 @@ gpui_kit::assets::icon_assets!(
         RotateCcw,
         Rows2,
         ScrollText,
+        Space,
         Sparkles,
         Tag,
         Tags,
         Terminal,
+        TextWrap,
         UserRound,
+        Combine,
+        Pencil,
+        FileX,
+        GripVertical,
+        Pause,
+        Merge,
+        Trash,
     ]
 );
 

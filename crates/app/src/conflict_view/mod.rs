@@ -54,20 +54,21 @@ use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable,
     FontWeight, Global, Hsla, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
-    Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    WeakEntity, Window, div, px, relative,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task, WeakEntity, Window, div, px, relative,
 };
 
 use crate::dialogs;
+use crate::icons::IconName;
 use crate::repo_view::{GitOp, RefreshScope, RepoEvent, RepoView, op_state_name};
-use crate::theme;
+use crate::{theme, ui};
 use data::{Content, FileData};
 use labels::{Keeper, LabelFacts, SideLabels};
 use layout::{Block, Segment};
@@ -120,6 +121,12 @@ fn end_session(repo: &WeakEntity<RepoView>, cx: &mut App) {
 
 /// Opens the conflict tool for `repo`, on `path` when given.
 pub fn open(repo: Entity<RepoView>, path: Option<String>, window: &mut Window, cx: &mut App) {
+    // Deferred: callers (the repository's own action handlers) may be inside
+    // a `RepoView` update, and opening reads the repository model.
+    window.defer(cx, move |window, cx| open_now(repo, path, window, cx));
+}
+
+fn open_now(repo: Entity<RepoView>, path: Option<String>, window: &mut Window, cx: &mut App) {
     ensure_keys(cx);
     let model = repo.read(cx).model();
     let conflicted = !model.status.conflicted().is_empty();
@@ -443,9 +450,10 @@ impl ConflictView {
 
     fn select_path(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ix) = self.files.iter().position(|f| f.path == path)
-            && (self.selected != Some(ix) || matches!(self.state, FileState::Idle)) {
-                self.select_file(ix, window, cx);
-            }
+            && (self.selected != Some(ix) || matches!(self.state, FileState::Idle))
+        {
+            self.select_file(ix, window, cx);
+        }
     }
 
     fn select_next_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1047,11 +1055,37 @@ fn line_row(
         .into_any_element()
 }
 
-/// A column header: colour swatch + branch name + git's term, with a
+/// "2 of 5 unresolved" as a chip: purple with a conflict glyph while
+/// anything is left, muted with a check once done.
+fn conflict_count_chip(text: String, open: bool, c: &Colors) -> AnyElement {
+    let color = if open { c.conflict } else { c.muted };
+    h_flex()
+        .flex_none()
+        .h(px(20.))
+        .px_1p5()
+        .gap_1()
+        .rounded(theme::CHIP_RADIUS)
+        .bg(color.opacity(if open { 0.14 } else { 0.10 }))
+        .text_xs()
+        .text_color(color)
+        .child(
+            Icon::new(if open {
+                IconName::GitMergeConflict
+            } else {
+                IconName::Check
+            })
+            .size(px(12.)),
+        )
+        .child(text)
+        .into_any_element()
+}
+
+/// A column header: coloured icon + branch name + git's term, with a
 /// tooltip explaining the term.
 fn column_header(
     id: &'static str,
-    swatch: Option<Hsla>,
+    icon: IconName,
+    color: Hsla,
     title: String,
     term: &'static str,
     tooltip: Option<String>,
@@ -1061,25 +1095,40 @@ fn column_header(
         .id(id)
         .flex_1()
         .min_w_0()
-        .h(px(30.))
-        .px_2()
+        .h(px(34.))
+        .px(theme::PAD_X)
         .gap_2()
+        .relative()
         .border_l_1()
         .border_color(c.border)
-        .when_some(swatch, |d, s| {
-            d.child(div().size(px(10.)).flex_none().rounded_sm().bg(s))
-        })
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .h(px(2.))
+                .bg(color.opacity(0.8)),
+        )
+        .child(Icon::new(icon).size(px(14.)).text_color(color).flex_none())
         .child(
             div()
                 .min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
+                .truncate()
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(swatch.unwrap_or(c.fg))
+                .text_color(c.fg)
                 .child(title),
         )
-        .child(div().flex_none().text_xs().text_color(c.muted).child(term))
+        .child(
+            div()
+                .flex_none()
+                .px_1()
+                .rounded(theme::CHIP_RADIUS)
+                .bg(color.opacity(0.14))
+                .text_xs()
+                .text_color(color)
+                .child(term),
+        )
         .when_some(tooltip, |d, tip| {
             d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
         })
@@ -1098,101 +1147,118 @@ impl ConflictView {
 
     fn render_file_list(&self, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
         let unresolved = self.files.iter().filter(|f| !f.resolved).count();
-        let rows = self.files.iter().enumerate().map(|(ix, f)| {
-            let selected = self.selected == Some(ix);
-            let (dir, name) = match f.path.rsplit_once('/') {
-                Some((d, n)) => (Some(d.to_string()), n.to_string()),
-                None => (None, f.path.clone()),
-            };
-            let (glyph, glyph_color) = if f.resolved {
-                ("✓", c.muted)
-            } else {
-                ("U", c.conflict)
-            };
-            let kind = if f.resolved {
-                "resolved".to_string()
-            } else {
-                labels::kind_text_named(f.kind, &self.labels)
-            };
-            let hover = c.hover;
-            h_flex()
-                .id(("conflict-file", ix))
-                .w_full()
-                .px_2()
-                .py_1()
-                .gap_2()
-                .items_start()
-                .when(selected, |d| d.bg(c.active))
-                .when(!selected, |d| d.hover(move |s| s.bg(hover)))
-                .child(
+        let accent = theme::accent(cx);
+        let rows =
+            self.files.iter().enumerate().map(|(ix, f)| {
+                let selected = self.selected == Some(ix);
+                let (dir, name) = match f.path.rsplit_once('/') {
+                    Some((d, n)) => (Some(d.to_string()), n.to_string()),
+                    None => (None, f.path.clone()),
+                };
+                let kind = if f.resolved {
+                    "resolved".to_string()
+                } else {
+                    labels::kind_text_named(f.kind, &self.labels)
+                };
+                let hover = c.hover;
+                let glyph = if f.resolved {
                     div()
-                        .w(px(14.))
+                        .size(px(16.))
                         .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(IconName::Check).size(px(13.)).text_color(c.muted))
+                } else {
+                    div()
+                        .size(px(16.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(theme::CHIP_RADIUS)
+                        .bg(c.conflict.opacity(0.16))
                         .text_xs()
                         .font_weight(FontWeight::BOLD)
-                        .text_color(glyph_color)
-                        .child(glyph),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
+                        .text_color(c.conflict)
+                        .child("U")
+                };
+                h_flex()
+                    .id(("conflict-file", ix))
+                    .relative()
+                    .w_full()
+                    .h(px(40.))
+                    .px(theme::PAD_X)
+                    .gap_2()
+                    .when(selected, |d| d.bg(c.active))
+                    .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+                    .when(selected, |d| {
+                        d.child(
                             div()
-                                .text_sm()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .when(f.resolved, |d| d.text_color(c.muted))
-                                .child(name),
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(px(2.))
+                                .bg(accent),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(c.muted)
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(match dir {
+                    })
+                    .child(glyph)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .truncate()
+                                    .when(f.resolved, |d| d.text_color(c.muted))
+                                    .child(name),
+                            )
+                            .child(div().text_xs().text_color(c.muted).truncate().child(
+                                match dir {
                                     Some(d) => format!("{kind} · {d}"),
                                     None => kind,
-                                }),
-                        ),
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    window.focus(&this.focus, cx);
-                    this.select_file(ix, window, cx);
-                }))
-        });
+                                },
+                            )),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        window.focus(&this.focus, cx);
+                        this.select_file(ix, window, cx);
+                    }))
+            });
         v_flex()
             .size_full()
+            .bg(theme::surface_side(cx))
             .border_r_1()
             .border_color(c.border)
             .child(
                 h_flex()
-                    .h(px(30.))
-                    .px_2()
+                    .h(theme::HEADER_H)
+                    .px(theme::PAD_X)
                     .flex_none()
-                    .justify_between()
+                    .gap_2()
                     .border_b_1()
                     .border_color(c.border)
-                    .text_xs()
                     .child(
                         div()
+                            .flex_1()
+                            .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Conflicted files"),
                     )
-                    .child(
-                        div()
-                            .text_color(if unresolved > 0 { c.conflict } else { c.muted })
-                            .child(session::counter_text(unresolved, self.files.len())),
-                    ),
+                    .child(conflict_count_chip(
+                        session::counter_text(unresolved, self.files.len()),
+                        unresolved > 0,
+                        c,
+                    )),
             )
             .child(
                 v_flex()
                     .id("conflict-files")
                     .flex_1()
                     .min_h_0()
+                    .py_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.list_scroll)
                     .children(rows),
@@ -1209,36 +1275,55 @@ impl ConflictView {
             short(&self.labels.ours.name),
             short(&self.labels.theirs.name),
         );
+        let (dir, name) = match entry.path.rsplit_once('/') {
+            Some((d, n)) => (Some(format!("{d}/")), n.to_string()),
+            None => (None, entry.path.clone()),
+        };
         let mut bar = h_flex()
             .flex_none()
-            .h(px(40.))
-            .px_3()
+            .h(px(48.))
+            .px(theme::PAD_X)
             .gap_2()
+            .bg(theme::surface_chrome(cx))
             .border_b_1()
             .border_color(c.border)
+            .child(
+                Icon::new(if entry.resolved {
+                    IconName::CircleCheck
+                } else {
+                    IconName::GitMergeConflict
+                })
+                .size(px(16.))
+                .text_color(if entry.resolved { c.muted } else { c.conflict })
+                .flex_none(),
+            )
             .child(
                 v_flex()
                     .min_w_0()
                     .flex_1()
                     .child(
-                        div()
+                        h_flex()
+                            .min_w_0()
                             .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(entry.path.clone()),
+                            .overflow_hidden()
+                            .when_some(dir, |d, dir| {
+                                d.child(div().min_w_0().truncate().text_color(c.muted).child(dir))
+                            })
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(name),
+                            ),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(c.muted)
-                            .child(if entry.resolved {
-                                "resolved".to_string()
-                            } else {
-                                labels::kind_text(entry.kind).to_string()
-                            }),
-                    ),
+                    .child(div().text_xs().text_color(c.muted).truncate().child(
+                        if entry.resolved {
+                            "resolved".to_string()
+                        } else {
+                            labels::kind_text(entry.kind).to_string()
+                        },
+                    )),
             );
 
         if let Some(r) = res
@@ -1247,45 +1332,72 @@ impl ConflictView {
             let unresolved = r.unresolved_count();
             let pos = self
                 .current
-                .map(|i| format!("Conflict {} of {} · ", i + 1, r.conflict_count()))
-                .unwrap_or_default();
+                .map(|i| format!("Conflict {} of {}", i + 1, r.conflict_count()))
+                .unwrap_or_else(|| {
+                    let n = r.conflict_count();
+                    format!("{n} conflict{}", if n == 1 { "" } else { "s" })
+                });
             bar = bar
                 .child(
-                    Button::new("conflict-prev")
-                        .xsmall()
-                        .ghost()
-                        .label("↑")
-                        .tooltip("Previous conflict (⌥↑)")
-                        .on_click(cx.listener(|this, _, w, cx| this.navigate(false, w, cx))),
+                    h_flex()
+                        .flex_none()
+                        .gap_0p5()
+                        .px_1()
+                        .h(px(28.))
+                        .rounded_md()
+                        .border_1()
+                        .border_color(c.border)
+                        .bg(cx.theme().background)
+                        .child(
+                            Button::new("conflict-prev")
+                                .xsmall()
+                                .ghost()
+                                .icon(IconName::ChevronUp)
+                                .tooltip("Previous conflict   ⌥↑")
+                                .on_click(
+                                    cx.listener(|this, _, w, cx| this.navigate(false, w, cx)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .px_1()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .whitespace_nowrap()
+                                .child(pos),
+                        )
+                        .child(
+                            Button::new("conflict-next")
+                                .xsmall()
+                                .ghost()
+                                .icon(IconName::ChevronDown)
+                                .tooltip("Next conflict   ⌥↓")
+                                .on_click(cx.listener(|this, _, w, cx| this.navigate(true, w, cx))),
+                        ),
                 )
-                .child(
-                    Button::new("conflict-next")
-                        .xsmall()
-                        .ghost()
-                        .label("↓")
-                        .tooltip("Next conflict (⌥↓)")
-                        .on_click(cx.listener(|this, _, w, cx| this.navigate(true, w, cx))),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(if unresolved > 0 { c.conflict } else { c.muted })
-                        .child(format!(
-                            "{pos}{}",
-                            session::counter_text(unresolved, r.conflict_count())
-                        )),
-                )
-                .child(
-                    Button::new("conflict-base")
-                        .xsmall()
+                .child(conflict_count_chip(
+                    session::counter_text(unresolved, r.conflict_count()),
+                    unresolved > 0,
+                    c,
+                ))
+                .child(div().w(px(1.)).h(px(18.)).mx_1().bg(c.border))
+                .child({
+                    let b = Button::new("conflict-base")
+                        .small()
+                        .icon(IconName::GitCommitHorizontal)
                         .label("Base")
                         .selected(self.show_base)
                         .tooltip("Show the common ancestor as a fourth column")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.show_base = !this.show_base;
                             cx.notify();
-                        })),
-                );
+                        }));
+                    if self.show_base {
+                        b.outline()
+                    } else {
+                        b.ghost()
+                    }
+                });
         }
 
         let loaded = self.loaded().is_some();
@@ -1294,7 +1406,9 @@ impl ConflictView {
             bar = bar
                 .child(
                     Button::new("conflict-take-ours-file")
-                        .xsmall()
+                        .small()
+                        .ghost()
+                        .icon(Icon::new(IconName::FileText).text_color(c.ours))
                         .label(format!("Use {ours}'s File"))
                         .tooltip(format!(
                             "Resolve the whole file with {}'s version, dropping {}'s changes to it (git checkout --ours)",
@@ -1304,7 +1418,9 @@ impl ConflictView {
                 )
                 .child(
                     Button::new("conflict-take-theirs-file")
-                        .xsmall()
+                        .small()
+                        .ghost()
+                        .icon(Icon::new(IconName::FileText).text_color(c.theirs))
                         .label(format!("Use {theirs}'s File"))
                         .tooltip(format!(
                             "Resolve the whole file with {}'s version, dropping {}'s changes to it (git checkout --theirs)",
@@ -1324,10 +1440,10 @@ impl ConflictView {
         let resolved = entry.resolved;
         bar = bar.child(
             Button::new("conflict-more")
-                .xsmall()
+                .small()
                 .ghost()
-                .label("More")
-                .dropdown_caret(true)
+                .icon(IconName::Ellipsis)
+                .tooltip("More actions")
                 .dropdown_menu(move |menu, _, _| {
                     let (t1, t2, t3, t4, t5) = (
                         this.clone(),
@@ -1380,8 +1496,9 @@ impl ConflictView {
         if !resolved && loaded && !presence {
             bar = bar.child(
                 Button::new("conflict-mark-resolved")
-                    .xsmall()
+                    .small()
                     .primary()
+                    .icon(IconName::Check)
                     .label("Mark Resolved")
                     .tooltip("Write the result and stage it (git add)")
                     .on_click(cx.listener(|this, _, w, cx| this.mark_resolved(w, cx))),
@@ -1402,7 +1519,8 @@ impl ConflictView {
             row = row.child(match col {
                 Col::Base => column_header(
                     "col-base",
-                    Some(c.muted),
+                    IconName::GitCommitHorizontal,
+                    c.muted,
                     "Base".into(),
                     "common ancestor",
                     Some("The version both sides started from (index stage 1).".into()),
@@ -1410,7 +1528,8 @@ impl ConflictView {
                 ),
                 Col::Ours => column_header(
                     "col-ours",
-                    Some(c.ours),
+                    IconName::GitBranch,
+                    c.ours,
                     l.ours.title(),
                     "ours",
                     Some(l.ours_tooltip.clone()),
@@ -1418,7 +1537,8 @@ impl ConflictView {
                 ),
                 Col::Result => column_header(
                     "col-result",
-                    None,
+                    IconName::Pencil,
+                    c.conflict,
                     "Result".into(),
                     "editable",
                     Some("What is written to the file. Pick a side per conflict or type your own text.".into()),
@@ -1426,7 +1546,8 @@ impl ConflictView {
                 ),
                 Col::Theirs => column_header(
                     "col-theirs",
-                    Some(c.theirs),
+                    IconName::GitBranch,
+                    c.theirs,
                     l.theirs.title(),
                     "theirs",
                     Some(l.theirs_tooltip.clone()),
@@ -1492,10 +1613,13 @@ impl ConflictView {
                             .justify_center()
                             .bg(c.filler)
                             .hover(move |s| s.bg(hover))
+                            .gap_1()
                             .text_xs()
                             .text_color(c.muted)
+                            .font_family(cx.theme().font_family.clone())
+                            .child(Icon::new(IconName::ChevronsUpDown).size(px(12.)))
                             .child(format!(
-                                "⋯ {count} unchanged line{} — click to show",
+                                "{count} unchanged line{} · click to show",
                                 if count == 1 { "" } else { "s" }
                             ))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1537,10 +1661,19 @@ impl ConflictView {
             ),
             _ => matches!(pick, Pick::Base),
         };
+        let in_result = |color: Hsla| {
+            h_flex()
+                .gap_1()
+                .text_xs()
+                .text_color(color)
+                .child(Icon::new(IconName::Check).size(px(12.)))
+                .child("In result")
+        };
         let bar = h_flex()
             .h(px(CELL_BAR_H))
             .px_2()
             .gap_2()
+            .font_family(cx.theme().font_family.clone())
             .when(col == Col::Theirs, |d| d.justify_end());
         let bar = match col {
             Col::Ours => bar
@@ -1548,7 +1681,8 @@ impl ConflictView {
                     Button::new(("take-ours", i))
                         .xsmall()
                         .outline()
-                        .label(format!("Take {} ▸", short(&self.labels.ours.name)))
+                        .label(format!("Take {}", short(&self.labels.ours.name)))
+                        .icon(IconName::ArrowRight)
                         .tooltip(format!(
                             "Use {}'s side for this conflict (git: ours)",
                             self.labels.ours.name
@@ -1557,41 +1691,33 @@ impl ConflictView {
                             cx.listener(move |this, _, w, cx| this.pick(i, Pick::Ours, w, cx)),
                         ),
                 )
-                .when(used, |d| {
-                    d.child(div().text_xs().text_color(c.ours).child("✓ in result"))
-                }),
-            Col::Theirs => bar
-                .when(used, |d| {
-                    d.child(div().text_xs().text_color(c.theirs).child("✓ in result"))
-                })
-                .child(
-                    Button::new(("take-theirs", i))
-                        .xsmall()
-                        .outline()
-                        .label(format!("◂ Take {}", short(&self.labels.theirs.name)))
-                        .tooltip(format!(
-                            "Use {}'s side for this conflict (git: theirs)",
-                            self.labels.theirs.name
-                        ))
-                        .on_click(
-                            cx.listener(move |this, _, w, cx| this.pick(i, Pick::Theirs, w, cx)),
-                        ),
-                ),
+                .when(used, |d| d.child(in_result(c.ours))),
+            Col::Theirs => bar.when(used, |d| d.child(in_result(c.theirs))).child(
+                Button::new(("take-theirs", i))
+                    .xsmall()
+                    .outline()
+                    .icon(IconName::ArrowLeft)
+                    .label(format!("Take {}", short(&self.labels.theirs.name)))
+                    .tooltip(format!(
+                        "Use {}'s side for this conflict (git: theirs)",
+                        self.labels.theirs.name
+                    ))
+                    .on_click(cx.listener(move |this, _, w, cx| this.pick(i, Pick::Theirs, w, cx))),
+            ),
             _ => bar
                 .child(
                     Button::new(("take-base", i))
                         .xsmall()
                         .outline()
-                        .label("Take Base ▸")
+                        .label("Take Base")
+                        .icon(IconName::ArrowRight)
                         .disabled(s.base.is_none())
                         .tooltip("Use the common ancestor's text for this conflict")
                         .on_click(
                             cx.listener(move |this, _, w, cx| this.pick(i, Pick::Base, w, cx)),
                         ),
                 )
-                .when(used, |d| {
-                    d.child(div().text_xs().text_color(c.muted).child("✓ in result"))
-                }),
+                .when(used, |d| d.child(in_result(c.muted))),
         };
         let lines = if col == Col::Base && s.base.is_none() {
             vec![None; height]
@@ -1633,15 +1759,23 @@ impl ConflictView {
     ) -> AnyElement {
         let pick = r.pick(i).clone();
         let resolved = r.is_resolved(i);
-        let (status, status_color) = match &pick {
-            Pick::Unresolved => ("⚠ Unresolved".to_string(), c.conflict),
-            _ if !resolved => ("⚠ Markers left".to_string(), c.conflict),
-            Pick::Ours => (format!("✓ {}", short(&self.labels.ours.name)), c.ours),
-            Pick::Theirs => (format!("✓ {}", short(&self.labels.theirs.name)), c.theirs),
-            Pick::OursThenTheirs => ("✓ Both, ours first".into(), c.fg),
-            Pick::TheirsThenOurs => ("✓ Both, theirs first".into(), c.fg),
-            Pick::Base => ("✓ Base".into(), c.muted),
-            Pick::Custom(_) => ("✓ Edited".into(), c.fg),
+        let (status, status_color, status_icon) = match &pick {
+            Pick::Unresolved => (
+                "Unresolved".to_string(),
+                c.conflict,
+                IconName::GitMergeConflict,
+            ),
+            _ if !resolved => (
+                "Markers left".to_string(),
+                c.conflict,
+                IconName::TriangleAlert,
+            ),
+            Pick::Ours => (short(&self.labels.ours.name), c.ours, IconName::Check),
+            Pick::Theirs => (short(&self.labels.theirs.name), c.theirs, IconName::Check),
+            Pick::OursThenTheirs => ("Both, ours first".into(), c.fg, IconName::Check),
+            Pick::TheirsThenOurs => ("Both, theirs first".into(), c.fg, IconName::Check),
+            Pick::Base => ("Base".into(), c.muted, IconName::Check),
+            Pick::Custom(_) => ("Edited".into(), c.fg, IconName::Pencil),
         };
         let this = cx.entity().downgrade();
         let (ours_name, theirs_name) = (
@@ -1653,22 +1787,23 @@ impl ConflictView {
             .h(px(CELL_BAR_H))
             .px_2()
             .gap_1()
+            .font_family(cx.theme().font_family.clone())
             .child(
-                div()
+                h_flex()
                     .flex_1()
                     .min_w_0()
+                    .gap_1()
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(status_color)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(status),
+                    .child(Icon::new(status_icon).size(px(13.)).flex_none())
+                    .child(div().min_w_0().truncate().child(status)),
             )
             .child(
                 Button::new(("take-both", i))
                     .xsmall()
                     .ghost()
+                    .icon(IconName::Combine)
                     .label("Both")
                     .dropdown_caret(true)
                     .tooltip("Keep both sides")
@@ -1710,6 +1845,7 @@ impl ConflictView {
                     Button::new(("edit", i))
                         .xsmall()
                         .ghost()
+                        .icon(IconName::Pencil)
                         .label("Edit")
                         .tooltip("Type the result yourself")
                         .on_click(cx.listener(move |this, _, w, cx| this.start_editing(i, w, cx))),
@@ -1720,6 +1856,7 @@ impl ConflictView {
                     Button::new(("unpick", i))
                         .xsmall()
                         .ghost()
+                        .icon(IconName::Undo2)
                         .label("Undo")
                         .tooltip("Back to unresolved")
                         .on_click(
@@ -1836,9 +1973,9 @@ impl ConflictView {
     fn render_regions(&self, r: &Resolution, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
         if r.conflict_count() == 0 {
             return self.render_message(
+                IconName::FileText,
                 "No conflict markers are left in this file.",
                 Some("It was edited outside the conflict tool. Mark it resolved to stage it as it is now."),
-                c,
                 vec![
                     Button::new("no-markers-mark")
                         .small()
@@ -1847,6 +1984,7 @@ impl ConflictView {
                         .on_click(cx.listener(|this, _, w, cx| this.mark_resolved(w, cx)))
                         .into_any_element(),
                 ],
+                cx,
             );
         }
         let numbering = layout::numbering(r);
@@ -1865,12 +2003,12 @@ impl ConflictView {
             .collect();
         v_flex()
             .size_full()
-            .font_family(cx.theme().mono_font_family.clone())
-            .text_sm()
             .child(self.render_column_headers(c))
             .child(
                 v_flex()
                     .id("conflict-regions")
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_sm()
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -1882,45 +2020,39 @@ impl ConflictView {
 
     fn render_message(
         &self,
+        icon: IconName,
         title: &str,
         detail: Option<&str>,
-        c: &Colors,
         buttons: Vec<AnyElement>,
+        cx: &App,
     ) -> AnyElement {
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .p_6()
-            .child(
-                div()
-                    .text_base()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title.to_string()),
-            )
-            .when_some(detail, |d, t| {
-                d.child(
-                    div()
-                        .max_w(px(560.))
-                        .text_sm()
-                        .text_color(c.muted)
-                        .child(t.to_string()),
-                )
-            })
-            .child(h_flex().gap_2().children(buttons))
-            .into_any_element()
+        ui::empty_state(
+            icon,
+            title.to_string(),
+            detail.map(|d| SharedString::from(d.to_string())),
+            cx,
+        )
+        .when(!buttons.is_empty(), |d| {
+            d.child(h_flex().pt_2().gap_2().children(buttons))
+        })
+        .into_any_element()
     }
 
     fn render_body(&self, c: &Colors, cx: &mut Context<Self>) -> AnyElement {
         let Some(entry) = self.selected_entry() else {
-            return self.render_message("Select a file to resolve.", None, c, Vec::new());
+            return self.render_message(
+                IconName::GitMergeConflict,
+                "Select a file to resolve",
+                None,
+                Vec::new(),
+                cx,
+            );
         };
         if entry.resolved {
             return self.render_message(
-                &format!("✓ {} is resolved", entry.path),
+                IconName::CircleCheck,
+                &format!("{} is resolved", entry.path),
                 Some("Its resolution is staged. Reset it to see the conflict again."),
-                c,
                 vec![
                     Button::new("resolved-reset")
                         .small()
@@ -1928,15 +2060,20 @@ impl ConflictView {
                         .on_click(cx.listener(|this, _, w, cx| this.reset_file(w, cx)))
                         .into_any_element(),
                 ],
+                cx,
             );
         }
         match &self.state {
             FileState::Idle | FileState::Loading => {
-                self.render_message("Loading…", None, c, Vec::new())
+                self.render_message(IconName::LoaderCircle, "Loading…", None, Vec::new(), cx)
             }
-            FileState::Failed(e) => {
-                self.render_message("Could not read the conflict", Some(e), c, Vec::new())
-            }
+            FileState::Failed(e) => self.render_message(
+                IconName::TriangleAlert,
+                "Could not read the conflict",
+                Some(e),
+                Vec::new(),
+                cx,
+            ),
             FileState::Loaded(d) => match &d.content {
                 Content::Text(r) => self.render_regions(r, c, cx),
                 Content::Binary { ours, theirs } => {
@@ -1949,6 +2086,7 @@ impl ConflictView {
                         short(&self.labels.theirs.name),
                     );
                     self.render_message(
+                        IconName::File,
                         "Binary file: choose a whole version",
                         Some(&format!(
                             "This file is not text, so it can only be resolved as a whole. {} has {}, {} has {}.",
@@ -1957,7 +2095,6 @@ impl ConflictView {
                             self.labels.theirs.title(),
                             size(theirs)
                         )),
-                        c,
                         vec![
                             Button::new("bin-ours")
                                 .small()
@@ -1977,6 +2114,7 @@ impl ConflictView {
                                 .on_click(cx.listener(|this, _, w, cx| this.mark_resolved(w, cx)))
                                 .into_any_element(),
                         ],
+                        cx,
                     )
                 }
                 Content::Presence => {
@@ -2008,13 +2146,14 @@ impl ConflictView {
                             .into_any_element(),
                     );
                     self.render_message(
+                        IconName::FileX,
                         &text,
                         Some(match keeper {
                             Keeper::Neither => "Delete the file to accept the deletion.",
                             _ => "Keep the file to keep the modified version, or delete it to accept the deletion.",
                         }),
-                        c,
                         buttons,
+                        cx,
                     )
                 }
             },
@@ -2028,20 +2167,26 @@ impl ConflictView {
         let name = self.labels.op;
         let bar = h_flex()
             .flex_none()
-            .h(px(44.))
-            .px_3()
+            .h(px(48.))
+            .px(theme::PAD_X)
             .gap_2()
             .border_t_1()
             .border_color(c.border)
-            .bg(c.ours_bg)
+            .bg(theme::surface_chrome(cx))
+            .child(
+                Icon::new(IconName::CircleCheck)
+                    .size(px(16.))
+                    .text_color(theme::accent(cx))
+                    .flex_none(),
+            )
             .child(
                 div()
                     .flex_1()
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(match name {
-                        Some(op) => format!("✓ All conflicts resolved — continue the {op}"),
-                        None => "✓ All conflicts resolved".into(),
+                        Some(op) => format!("All conflicts resolved. Continue the {op} to finish."),
+                        None => "All conflicts resolved".into(),
                     }),
             );
         let bar = match name {

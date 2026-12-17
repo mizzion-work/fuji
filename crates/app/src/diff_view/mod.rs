@@ -49,12 +49,12 @@ use std::sync::Arc;
 use git_core::Oid;
 use git_core::diff::{DiffOptions, FileDiff, LineKind};
 use git_core::stage::LineSelection;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex,
-    input, v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
+    h_flex, input, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -67,8 +67,9 @@ use gpui_kit::{
     div, img, list, px, uniform_list,
 };
 
+use crate::icons::IconName;
 use crate::repo_view::{RepoEvent, RepoView, error_text};
-use crate::theme;
+use crate::{theme, ui};
 use lines::{Annotations, LineRef, LineSide};
 use rows::{ContextLines, DiffPrefs, Layout, Row, RowSelection, Side};
 
@@ -773,7 +774,11 @@ struct Colors {
     selection: Hsla,
     marker: Hsla,
     hunk_bg: Hsla,
+    hunk_line: Hsla,
     empty_bg: Hsla,
+    gutter_added: Hsla,
+    gutter_removed: Hsla,
+    gutter_line: Hsla,
 }
 
 impl Colors {
@@ -785,14 +790,18 @@ impl Colors {
             removed: theme::removed(cx),
             added_bg: theme::added_bg(cx),
             removed_bg: theme::removed_bg(cx),
-            added_word: theme::added(cx).opacity(if dark { 0.45 } else { 0.32 }),
-            removed_word: theme::removed(cx).opacity(if dark { 0.45 } else { 0.32 }),
+            added_word: theme::added(cx).opacity(if dark { 0.42 } else { 0.30 }),
+            removed_word: theme::removed(cx).opacity(if dark { 0.42 } else { 0.30 }),
             muted: t.muted_foreground,
             muted_bg: t.muted,
-            selection: t.selection,
+            selection: t.primary.opacity(if dark { 0.34 } else { 0.22 }),
             marker: t.primary,
-            hunk_bg: t.muted.opacity(0.7),
-            empty_bg: t.muted.opacity(0.35),
+            hunk_bg: t.primary.opacity(if dark { 0.08 } else { 0.05 }),
+            hunk_line: t.border.opacity(0.7),
+            empty_bg: t.foreground.opacity(if dark { 0.04 } else { 0.035 }),
+            gutter_added: theme::added(cx).opacity(if dark { 0.26 } else { 0.18 }),
+            gutter_removed: theme::removed(cx).opacity(if dark { 0.26 } else { 0.18 }),
+            gutter_line: t.border.opacity(0.8),
         }
     }
 
@@ -803,9 +812,29 @@ impl Colors {
             LineKind::Context => None,
         }
     }
+
+    /// The line-number gutter of a changed line is tinted a step stronger.
+    fn gutter_bg(&self, kind: LineKind) -> Option<Hsla> {
+        match kind {
+            LineKind::Added => Some(self.gutter_added),
+            LineKind::Removed => Some(self.gutter_removed),
+            LineKind::Context => None,
+        }
+    }
 }
 
 impl DiffView {
+    /// Horizontal offset and width of the visible part of a unified,
+    /// unwrapped diff (rows there can be wider than the viewport).
+    fn sticky_frame(&self) -> Option<(Pixels, Pixels)> {
+        if self.prefs.wrap || self.prefs.layout != Layout::Unified {
+            return None;
+        }
+        let state = self.scroll.0.borrow();
+        let w = state.base_handle.bounds().size.width;
+        (w > px(0.)).then(|| (-state.base_handle.offset().x, w))
+    }
+
     fn num_w(&self) -> Pixels {
         let digits = self.content.as_ref().map_or(3, |c| c.digits).max(3);
         px(digits as f32 * CHAR_W + 10.)
@@ -853,34 +882,42 @@ impl DiffView {
                 .w(num_w)
                 .pr_2()
                 .text_right()
-                .text_color(col.muted)
+                .text_color(col.muted.opacity(0.8))
                 .child(n.map(|n| n.to_string()).unwrap_or_default())
         };
         let staging_mark =
-            selected && self.staging_active().is_some() && l.kind != LineKind::Context;
-        let mut cell = h_flex()
+            selected && (self.staging_active().is_none() || l.kind != LineKind::Context);
+        let gutter_bg = col.gutter_bg(l.kind);
+        let gutter = h_flex()
+            .flex_none()
+            .h(ROW_H)
+            .when_some(gutter_bg, |d, bg| d.bg(bg))
+            .border_r_1()
+            .border_color(col.gutter_line)
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(3.))
+                    .h_full()
+                    .when(staging_mark, |d| d.bg(col.marker)),
+            );
+        let gutter = if unified {
+            gutter.child(num(l.old_no)).child(num(l.new_no))
+        } else {
+            // The left column shows old numbers, the right one new numbers.
+            gutter.child(num(if side == Side::New {
+                l.new_no
+            } else {
+                l.old_no
+            }))
+        };
+        let cell = h_flex()
             .items_start()
             .when(!unified, |d| d.flex_1().min_w_0().overflow_hidden())
             .when(unified, |d| d.flex_1())
             .when_some(col.line_bg(l.kind), |d, bg| d.bg(bg))
             .when(selected, |d| d.bg(col.selection))
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(3.))
-                    .h(ROW_H)
-                    .when(staging_mark, |d| d.bg(col.marker)),
-            );
-        if unified {
-            cell = cell.child(num(l.old_no)).child(num(l.new_no));
-        } else {
-            // The left column shows old numbers, the right one new numbers.
-            cell = cell.child(num(if side == Side::New {
-                l.new_no
-            } else {
-                l.old_no
-            }));
-        }
+            .child(gutter);
         let only = match side {
             Side::Both => None,
             Side::Old => Some(LineSide::Old),
@@ -890,7 +927,8 @@ impl DiffView {
         cell.child(
             div()
                 .flex_none()
-                .w(px(14.))
+                .w(px(16.))
+                .pl_1()
                 .text_color(glyph_color)
                 .font_weight(FontWeight::BOLD)
                 .child(glyph),
@@ -936,30 +974,45 @@ impl DiffView {
             Row::File { file } => {
                 let f = &c.files[file];
                 let (a, r) = f.stats();
-                base.px_2()
+                let color = change_color(f, cx);
+                base.px(theme::PAD_X)
                     .gap_2()
-                    .bg(col.muted_bg)
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .bg(theme::surface_raised(cx))
+                    .border_t_1()
+                    .border_color(theme::hairline(cx))
+                    .font_family(cx.theme().font_family.clone())
+                    .text_xs()
                     .child(
                         div()
-                            .text_color(change_color(f, cx))
+                            .flex_none()
+                            .w(px(14.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(color)
                             .child(rows::change_letter(f.change)),
                     )
-                    .child(div().whitespace_nowrap().child(rows::display_path(f)))
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(rows::display_path(f)),
+                    )
                     .child(stats_element(a, r, &col))
                     .into_any_element()
             }
             Row::Notice { file } => {
                 let f = &c.files[file];
-                base.pl(self.num_w() * 2.0 + px(17.))
+                base.pl(self.num_w() * 2.0 + px(20.))
                     .gap_2()
                     .text_color(col.muted)
-                    .italic()
+                    .font_family(cx.theme().font_family.clone())
+                    .text_xs()
                     .child(rows::notice_text(f))
                     .when(f.too_large, |d| {
                         d.child(
                             Button::new(("show-anyway", ix))
                                 .xsmall()
+                                .ghost()
+                                .h(px(18.))
                                 .label("Show anyway")
                                 .on_click(cx.listener(|this, _, _, cx| this.show_anyway(cx))),
                         )
@@ -969,16 +1022,44 @@ impl DiffView {
             Row::Hunk { file, hunk } => {
                 let h = &c.files[file].hunks[hunk];
                 let current = self.hunk_cursor == Some(ix);
-                base.gap_2()
-                    .pl_2()
-                    .bg(col.hunk_bg)
-                    .text_color(col.muted)
-                    .when(current, |d| d.border_l_2().border_color(col.marker))
+                let inner = h_flex()
+                    .h_full()
+                    .gap_2()
+                    .pl(px(3.) + px(8.))
+                    .pr_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(col.muted)
+                            .child(rows::hunk_header_text(h)),
+                    )
                     .when_some(self.staging_active(), |d, mode| {
                         d.child(self.hunk_buttons(ix, hunk, mode, cx))
-                    })
-                    .child(div().whitespace_nowrap().child(rows::hunk_header_text(h)))
-                    .into_any_element()
+                    });
+                let base = base
+                    .relative()
+                    .bg(col.hunk_bg)
+                    .border_t_1()
+                    .border_color(col.hunk_line)
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(3.))
+                            .when(current, |d| d.bg(col.marker)),
+                    );
+                match self.sticky_frame() {
+                    // Keep the header text and buttons in view while the
+                    // unified diff is scrolled sideways.
+                    Some((x, w)) => base
+                        .child(inner.absolute().top_0().left(x).w(w))
+                        .into_any_element(),
+                    None => base.child(inner.w_full()).into_any_element(),
+                }
             }
             Row::Line { file, hunk, line } => base
                 .child(self.line_cell(file, hunk, Some(line), Side::Both, selected, &col))
@@ -1028,7 +1109,7 @@ impl DiffView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .pl(self.num_w() + px(17.))
+                        .pl(self.num_w() + px(20.))
                         .text_color(col.muted)
                         .italic()
                         .whitespace_nowrap()
@@ -1038,7 +1119,7 @@ impl DiffView {
                     Layout::Unified => base
                         .child(
                             div()
-                                .pl(self.num_w() * 2.0 + px(17.))
+                                .pl(self.num_w() * 2.0 + px(20.))
                                 .text_color(col.muted)
                                 .italic()
                                 .whitespace_nowrap()
@@ -1062,223 +1143,341 @@ impl DiffView {
         mode: StagingMode,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Div {
-        let btn =
-            |id: &'static str, label: &'static str, action: LineAction, cx: &mut Context<Self>| {
-                Button::new((id, ix))
-                    .xsmall()
-                    .ghost()
-                    .label(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.emit_action(LineSelection::whole_hunk(hunk), action, cx)
-                    }))
-            };
-        let row = h_flex().gap_1().flex_none();
+        let btn = |id: &'static str,
+                   icon: IconName,
+                   label: &'static str,
+                   action: LineAction,
+                   cx: &mut Context<Self>| {
+            Button::new((id, ix))
+                .xsmall()
+                .ghost()
+                .icon(icon)
+                .label(label)
+                .h(px(18.))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.emit_action(LineSelection::whole_hunk(hunk), action, cx)
+                }))
+        };
+        let row = h_flex()
+            .gap_1()
+            .flex_none()
+            .font_family(cx.theme().font_family.clone());
         match mode {
             StagingMode::Unstaged => row
-                .child(btn("stage-hunk", "Stage hunk", LineAction::Stage, cx))
-                .child(btn("discard-hunk", "Discard hunk", LineAction::Discard, cx)),
-            StagingMode::Staged => {
-                row.child(btn("unstage-hunk", "Unstage hunk", LineAction::Unstage, cx))
-            }
+                .child(btn(
+                    "discard-hunk",
+                    IconName::Undo2,
+                    "Discard hunk",
+                    LineAction::Discard,
+                    cx,
+                ))
+                .child(btn(
+                    "stage-hunk",
+                    IconName::Plus,
+                    "Stage hunk",
+                    LineAction::Stage,
+                    cx,
+                )),
+            StagingMode::Staged => row.child(btn(
+                "unstage-hunk",
+                IconName::Minus,
+                "Unstage hunk",
+                LineAction::Unstage,
+                cx,
+            )),
         }
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let col = Colors::new(cx);
-        let border = cx.theme().border;
-        let (title, kind, stats): (SharedString, Option<(SharedString, Hsla)>, (usize, usize)) =
-            match &self.content {
-                Some(c) if c.files.len() == 1 => {
-                    let f = &c.files[0];
-                    (
-                        rows::display_path(f).into(),
-                        Some((rows::change_label(f.change).into(), change_color(f, cx))),
-                        f.stats(),
+        let muted = col.muted;
+        // ---- title row: status chip, path (dir muted, name semibold), counts
+        let mut title_row = h_flex()
+            .h(theme::HEADER_H)
+            .flex_none()
+            .px(theme::PAD_X)
+            .gap_2()
+            .text_sm()
+            .min_w_0();
+        let stats = match &self.content {
+            Some(c) if c.files.len() == 1 => {
+                let f = &c.files[0];
+                let color = change_color(f, cx);
+                title_row = title_row
+                    .child(status_chip(
+                        rows::change_letter(f.change),
+                        rows::change_label(f.change),
+                        color,
+                    ))
+                    .child(path_label(f, muted));
+                Some(f.stats())
+            }
+            Some(c) => {
+                let (a, r) = c.files.iter().fold((0, 0), |(a, r), f| {
+                    let (x, y) = f.stats();
+                    (a + x, r + y)
+                });
+                let n = c.files.len();
+                title_row = title_row
+                    .child(
+                        Icon::new(IconName::Files)
+                            .size(px(14.))
+                            .text_color(muted)
+                            .flex_none(),
                     )
-                }
-                Some(c) => {
-                    let (a, r) = c.files.iter().fold((0, 0), |(a, r), f| {
-                        let (x, y) = f.stats();
-                        (a + x, r + y)
-                    });
-                    let n = c.files.len();
-                    (
-                        format!("{n} file{} changed", if n == 1 { "" } else { "s" }).into(),
-                        None,
-                        (a, r),
-                    )
-                }
-                None => (source_title(self.source.as_ref()).into(), None, (0, 0)),
-            };
-        let prefs = self.prefs;
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{n} file{} changed", plural(n))),
+                    );
+                Some((a, r))
+            }
+            None => {
+                title_row = title_row.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(muted)
+                        .child(source_title(self.source.as_ref())),
+                );
+                None
+            }
+        };
         let has_hunks = self
             .content
             .as_ref()
             .is_some_and(|c| !c.hunk_rows.is_empty());
-        let toggle = |id: &'static str, label: &'static str, on: bool| {
-            Button::new(id).xsmall().ghost().label(label).selected(on)
-        };
-        let toolbar =
-            h_flex()
-                .gap_1()
-                .flex_wrap()
-                .child(
-                    toggle("unified", "Unified", prefs.layout == Layout::Unified).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.update_prefs(cx, |p| p.layout = Layout::Unified)
-                        }),
-                    ),
-                )
-                .child(
-                    toggle("split", "Split", prefs.layout == Layout::Split).on_click(cx.listener(
-                        |this, _, _, cx| this.update_prefs(cx, |p| p.layout = Layout::Split),
-                    )),
-                )
-                .child(separator(cx))
-                .child(
-                    toggle("ignore-ws", "Ignore whitespace", prefs.ignore_whitespace)
-                        .tooltip("Ignore whitespace changes (disables line staging)")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.update_prefs(cx, |p| p.ignore_whitespace = !p.ignore_whitespace)
-                        })),
-                )
-                .child(toggle("wrap", "Wrap", prefs.wrap).on_click(
-                    cx.listener(|this, _, _, cx| this.update_prefs(cx, |p| p.wrap = !p.wrap)),
-                ))
-                .child(separator(cx))
-                .child(div().text_xs().text_color(col.muted).child("Context"))
-                .children(ContextLines::ALL.into_iter().map(|cl| {
-                    Button::new(("context", cl as usize))
-                        .xsmall()
-                        .ghost()
-                        .label(cl.label())
-                        .selected(prefs.context == cl)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.update_prefs(cx, |p| p.context = cl)
-                        }))
-                }))
-                .child(separator(cx))
-                .child(
-                    Button::new("prev-hunk")
-                        .xsmall()
-                        .ghost()
-                        .label("↑ Hunk")
-                        .tooltip("Previous hunk  [  or  ⌥↑")
-                        .disabled(!has_hunks)
-                        .on_click(cx.listener(|this, _, _, cx| this.goto_hunk(false, cx))),
-                )
-                .child(
-                    Button::new("next-hunk")
-                        .xsmall()
-                        .ghost()
-                        .label("↓ Hunk")
-                        .tooltip("Next hunk  ]  or  ⌥↓")
-                        .disabled(!has_hunks)
-                        .on_click(cx.listener(|this, _, _, cx| this.goto_hunk(true, cx))),
-                );
-
-        let staging_row = self.render_staging_bar(&col, cx);
-        v_flex()
-            .flex_none()
-            .px_2()
-            .py_1()
-            .gap_1()
-            .border_b_1()
-            .border_color(border)
+        title_row = title_row
+            .when_some(stats, |d, (a, r)| d.child(stats_element(a, r, &col)))
             .child(
                 h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .min_w_0()
+                    .flex_none()
+                    .gap_0p5()
                     .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
+                        Button::new("prev-hunk")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::ChevronUp)
+                            .tooltip("Previous hunk   [  or  ⌥↑")
+                            .disabled(!has_hunks)
+                            .on_click(cx.listener(|this, _, _, cx| this.goto_hunk(false, cx))),
                     )
-                    .when_some(kind, |d, (label, color)| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .px_1()
-                                .rounded_sm()
-                                .text_xs()
-                                .border_1()
-                                .border_color(color)
-                                .text_color(color)
-                                .child(label),
-                        )
-                    })
-                    .when(self.content.is_some(), |d| {
-                        d.child(stats_element(stats.0, stats.1, &col))
-                    }),
+                    .child(
+                        Button::new("next-hunk")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::ChevronDown)
+                            .tooltip("Next hunk   ]  or  ⌥↓")
+                            .disabled(!has_hunks)
+                            .on_click(cx.listener(|this, _, _, cx| this.goto_hunk(true, cx))),
+                    ),
+            );
+
+        // ---- toolbar row: layout, whitespace, wrap, context
+        let prefs = self.prefs;
+        let layout = ButtonGroup::new("diff-layout")
+            .xsmall()
+            .outline()
+            .child(
+                Button::new("unified")
+                    .icon(IconName::Rows2)
+                    .tooltip("Unified")
+                    .selected(prefs.layout == Layout::Unified),
             )
+            .child(
+                Button::new("split")
+                    .icon(IconName::Columns2)
+                    .tooltip("Split")
+                    .selected(prefs.layout == Layout::Split),
+            )
+            .on_click(cx.listener(|this, ixs: &Vec<usize>, _, cx| {
+                let layout = if ixs.first() == Some(&1) {
+                    Layout::Split
+                } else {
+                    Layout::Unified
+                };
+                this.update_prefs(cx, |p| p.layout = layout)
+            }));
+        let context = ButtonGroup::new("diff-context")
+            .xsmall()
+            .outline()
+            .children(ContextLines::ALL.into_iter().map(|cl| {
+                Button::new(("context", cl as usize))
+                    .label(cl.label())
+                    .selected(prefs.context == cl)
+            }))
+            .on_click(cx.listener(|this, ixs: &Vec<usize>, _, cx| {
+                if let Some(&cl) = ixs.first().and_then(|i| ContextLines::ALL.get(*i)) {
+                    this.update_prefs(cx, |p| p.context = cl)
+                }
+            }));
+        let toolbar = h_flex()
+            .h(px(32.))
+            .flex_none()
+            .px(theme::PAD_X)
+            .gap_1()
+            .child(layout)
+            .child(separator(cx))
+            .child(
+                toggle_button(
+                    "ignore-ws",
+                    IconName::Space,
+                    "Ignore whitespace",
+                    prefs.ignore_whitespace,
+                )
+                .tooltip("Ignore whitespace changes (turns off line staging)")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.update_prefs(cx, |p| p.ignore_whitespace = !p.ignore_whitespace)
+                })),
+            )
+            .child(
+                toggle_button("wrap", IconName::TextWrap, "Wrap", prefs.wrap)
+                    .tooltip("Wrap long lines")
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.update_prefs(cx, |p| p.wrap = !p.wrap)),
+                    ),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .text_color(muted)
+                    .mr_1()
+                    .child("Context"),
+            )
+            .child(context);
+
+        v_flex()
+            .flex_none()
+            .bg(theme::surface_side(cx))
+            .border_b_1()
+            .border_color(theme::hairline(cx))
+            .child(title_row)
             .child(toolbar)
-            .when_some(staging_row, |d, r| d.child(r))
             .into_any_element()
     }
 
+    /// The muted strip under the diff for line staging: how to select
+    /// lines, or what to do with the selected ones.
     fn render_staging_bar(&self, col: &Colors, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mode = self.staging?;
         let single = self.content.as_ref().is_some_and(|c| c.files.len() == 1);
-        if !single {
+        if !single || self.render_single_notice_applies() {
             return None;
         }
+        let (side, line) = (theme::surface_side(cx), theme::hairline(cx));
+        let new_bar = || {
+            h_flex()
+                .h(px(32.))
+                .flex_none()
+                .px(theme::PAD_X)
+                .gap_2()
+                .text_xs()
+                .text_color(col.muted)
+                .bg(side)
+                .border_t_1()
+                .border_color(line)
+        };
+        let bar = new_bar();
+        let hint = |text: &'static str| {
+            new_bar()
+                .child(
+                    Icon::new(IconName::Info)
+                        .size(px(13.))
+                        .text_color(col.muted)
+                        .flex_none(),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(text))
+                .into_any_element()
+        };
         if self.prefs.ignore_whitespace {
-            return Some(
-                div()
-                    .text_xs()
-                    .text_color(col.muted)
-                    .child("Line staging is off while whitespace is ignored.")
-                    .into_any_element(),
-            );
+            return Some(hint("Line staging is off while whitespace is ignored."));
         }
         let sel = self.selected_lines();
         let n = sel.lines.len();
-        let bar = h_flex().gap_1().text_xs().text_color(col.muted);
         if n == 0 {
-            return Some(
-                bar.child("Click, shift-click or drag lines to select them for staging.")
-                    .into_any_element(),
-            );
+            return Some(hint(
+                "Click, shift-click or drag lines to select them for staging.",
+            ));
         }
         let btn = |id: &'static str,
+                   icon: IconName,
                    label: String,
                    action: LineAction,
                    sel: LineSelection,
                    cx: &mut Context<Self>| {
-            Button::new(id).xsmall().label(label).on_click(
+            Button::new(id).xsmall().icon(icon).label(label).on_click(
                 cx.listener(move |this, _, _, cx| this.emit_action(sel.clone(), action, cx)),
             )
         };
+        let bar = bar
+            .child(
+                div()
+                    .w(px(3.))
+                    .h(px(14.))
+                    .flex_none()
+                    .rounded_sm()
+                    .bg(col.marker),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(cx.theme().foreground)
+                    .child(format!("{n} line{} selected", plural(n))),
+            )
+            .child(div().flex_none().child("Esc clears"));
         let bar = match mode {
             StagingMode::Unstaged => bar
-                .child(btn(
-                    "stage-lines",
-                    format!("Stage {n} line{}", plural(n)),
-                    LineAction::Stage,
-                    sel.clone(),
-                    cx,
-                ))
-                .child(btn(
-                    "discard-lines",
-                    format!("Discard {n} line{}", plural(n)),
-                    LineAction::Discard,
+                .child(
+                    btn(
+                        "discard-lines",
+                        IconName::Undo2,
+                        "Discard".into(),
+                        LineAction::Discard,
+                        sel.clone(),
+                        cx,
+                    )
+                    .ghost(),
+                )
+                .child(
+                    btn(
+                        "stage-lines",
+                        IconName::Plus,
+                        format!("Stage {n} line{}", plural(n)),
+                        LineAction::Stage,
+                        sel,
+                        cx,
+                    )
+                    .primary(),
+                ),
+            StagingMode::Staged => bar.child(
+                btn(
+                    "unstage-lines",
+                    IconName::Minus,
+                    format!("Unstage {n} line{}", plural(n)),
+                    LineAction::Unstage,
                     sel,
                     cx,
-                )),
-            StagingMode::Staged => bar.child(btn(
-                "unstage-lines",
-                format!("Unstage {n} line{}", plural(n)),
-                LineAction::Unstage,
-                sel,
-                cx,
-            )),
+                )
+                .primary(),
+            ),
         };
         Some(bar.into_any_element())
+    }
+
+    /// True when the single file is shown as a notice (binary, too large…)
+    /// rather than as lines.
+    fn render_single_notice_applies(&self) -> bool {
+        self.content
+            .as_ref()
+            .is_some_and(|c| c.files.len() == 1 && rows::shows_notice(&c.files[0]))
     }
 
     /// Body for a single file shown without hunks (binary, image, too
@@ -1290,20 +1489,26 @@ impl DiffView {
         }
         let f = &c.files[0];
         let col = Colors::new(cx);
-        let body = v_flex().size_full().p_4().gap_3().text_sm();
         if f.too_large {
             return Some(
-                body.child(div().text_color(col.muted).child(format!(
-                    "This file is larger than {} and isn't shown.",
-                    rows::human_size(load::DEFAULT_MAX_BYTES)
-                )))
-                .child(
-                    h_flex().child(
-                        Button::new("show-anyway")
-                            .small()
-                            .label("Show anyway")
-                            .on_click(cx.listener(|this, _, _, cx| this.show_anyway(cx))),
+                ui::empty_state(
+                    IconName::FileText,
+                    "Large file",
+                    Some(
+                        format!(
+                            "This file is larger than {} and isn't shown, to keep fuji responsive.",
+                            rows::human_size(load::DEFAULT_MAX_BYTES)
+                        )
+                        .into(),
                     ),
+                    cx,
+                )
+                .child(
+                    Button::new("show-anyway")
+                        .small()
+                        .outline()
+                        .label("Show anyway")
+                        .on_click(cx.listener(|this, _, _, cx| this.show_anyway(cx))),
                 )
                 .into_any_element(),
             );
@@ -1315,26 +1520,42 @@ impl DiffView {
         {
             return Some(self.render_images(info, &col, cx));
         }
-        let mut body = body.child(div().text_color(col.muted).child(rows::notice_text(f)));
+        let icon = if f.binary {
+            IconName::File
+        } else if f.is_submodule {
+            IconName::FolderGit2
+        } else {
+            IconName::FileText
+        };
+        let title = if f.binary {
+            "Binary file"
+        } else if f.is_submodule {
+            "Submodule"
+        } else {
+            "No content changes"
+        };
+        let mut state = ui::empty_state(icon, title, Some(rows::notice_text(f).into()), cx);
         if let Some(info) = info {
             let size = |s: Option<u64>| s.map_or("—".to_string(), rows::human_size);
-            body = body.child(
+            state = state.child(
                 h_flex()
-                    .gap_2()
+                    .gap_3()
+                    .text_xs()
+                    .font_family(cx.theme().mono_font_family.clone())
                     .child(
                         div()
                             .text_color(col.removed)
-                            .child(format!("- Old: {}", size(info.old.size))),
+                            .child(format!("− old {}", size(info.old.size))),
                     )
                     .child(div().text_color(col.muted).child("→"))
                     .child(
                         div()
                             .text_color(col.added)
-                            .child(format!("+ New: {}", size(info.new.size))),
+                            .child(format!("+ new {}", size(info.new.size))),
                     ),
             );
         }
-        Some(body.into_any_element())
+        Some(state.into_any_element())
     }
 
     fn render_images(&self, info: &BinInfo, col: &Colors, cx: &mut Context<Self>) -> AnyElement {
@@ -1362,43 +1583,52 @@ impl DiffView {
                 )
         };
         let modes = h_flex()
-            .gap_1()
+            .gap_2()
             .child(
-                Button::new("img-side")
+                ButtonGroup::new("img-mode")
                     .xsmall()
-                    .ghost()
-                    .label("Side by side")
-                    .selected(mode == ImageMode::SideBySide)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.image_mode = ImageMode::SideBySide;
-                        cx.notify()
-                    })),
-            )
-            .child(
-                Button::new("img-onion")
-                    .xsmall()
-                    .ghost()
-                    .label("Onion skin")
-                    .selected(matches!(mode, ImageMode::Onion(_)))
+                    .outline()
                     .disabled(info.old.image.is_none() || info.new.image.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.image_mode = ImageMode::Onion(50);
+                    .child(
+                        Button::new("img-side")
+                            .icon(IconName::Columns2)
+                            .label("Side by side")
+                            .selected(mode == ImageMode::SideBySide),
+                    )
+                    .child(
+                        Button::new("img-onion")
+                            .icon(IconName::Layers)
+                            .label("Onion skin")
+                            .selected(matches!(mode, ImageMode::Onion(_))),
+                    )
+                    .on_click(cx.listener(|this, ixs: &Vec<usize>, _, cx| {
+                        this.image_mode = if ixs.first() == Some(&1) {
+                            ImageMode::Onion(50)
+                        } else {
+                            ImageMode::SideBySide
+                        };
                         cx.notify()
                     })),
             )
             .when(matches!(mode, ImageMode::Onion(_)), |d| {
-                d.child(div().text_xs().text_color(col.muted).child("New opacity"))
-                    .children([0u8, 25, 50, 75, 100].map(|p| {
-                        Button::new(("onion", p as usize))
+                d.child(div().text_xs().text_color(col.muted).child("New on top"))
+                    .child(
+                        ButtonGroup::new("onion-opacity")
                             .xsmall()
-                            .ghost()
-                            .label(format!("{p}%"))
-                            .selected(mode == ImageMode::Onion(p))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.image_mode = ImageMode::Onion(p);
-                                cx.notify()
+                            .outline()
+                            .children([0u8, 25, 50, 75, 100].map(|p| {
+                                Button::new(("onion", p as usize))
+                                    .label(format!("{p}%"))
+                                    .selected(mode == ImageMode::Onion(p))
                             }))
-                    }))
+                            .on_click(cx.listener(|this, ixs: &Vec<usize>, _, cx| {
+                                if let Some(&i) = ixs.first() {
+                                    this.image_mode =
+                                        ImageMode::Onion([0u8, 25, 50, 75, 100][i.min(4)]);
+                                    cx.notify()
+                                }
+                            })),
+                    )
             });
         let body = match mode {
             ImageMode::SideBySide => h_flex()
@@ -1453,27 +1683,47 @@ impl DiffView {
     }
 
     fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
-        let col = Colors::new(cx);
-        let message = |text: SharedString| {
-            div()
-                .size_full()
-                .p_4()
-                .text_sm()
-                .text_color(col.muted)
-                .child(text)
-                .into_any_element()
-        };
         if self.source.is_none() {
-            return message("No file selected".into());
+            return ui::empty_state(
+                IconName::FileDiff,
+                "No file selected",
+                Some("Select a file to see its changes.".into()),
+                cx,
+            )
+            .into_any_element();
         }
         let Some(c) = &self.content else {
             return match &self.state {
-                LoadState::Error(e) => message(format!("Couldn't load the diff: {e}").into()),
-                _ => message("Loading…".into()),
+                LoadState::Error(e) => ui::empty_state(
+                    IconName::TriangleAlert,
+                    "Couldn't load the diff",
+                    Some(e.clone()),
+                    cx,
+                )
+                .into_any_element(),
+                _ => div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Loading…")
+                    .into_any_element(),
             };
         };
         if c.files.is_empty() {
-            return message("No changes".into());
+            return ui::empty_state(
+                IconName::Check,
+                "No changes",
+                Some(if self.prefs.ignore_whitespace {
+                    "Only whitespace differs, and whitespace is ignored.".into()
+                } else {
+                    "There is nothing to compare.".into()
+                }),
+                cx,
+            )
+            .into_any_element();
         }
         if let Some(el) = self.render_single_notice(cx) {
             return el;
@@ -1538,6 +1788,8 @@ impl Render for DiffView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let header = self.source.is_some().then(|| self.render_header(cx));
         let body = self.render_body(cx);
+        let col = Colors::new(cx);
+        let footer = self.render_staging_bar(&col, cx);
         v_flex()
             .id("diff-view")
             .key_context("DiffView")
@@ -1554,6 +1806,7 @@ impl Render for DiffView {
             )
             .children(header)
             .child(body)
+            .children(footer)
     }
 }
 
@@ -1562,7 +1815,88 @@ fn plural(n: usize) -> &'static str {
 }
 
 fn separator(cx: &App) -> impl IntoElement {
-    div().w(px(1.)).h(px(14.)).mx_1().bg(cx.theme().border)
+    div()
+        .flex_none()
+        .w(px(1.))
+        .h(px(16.))
+        .mx_1()
+        .bg(theme::hairline(cx))
+}
+
+/// A two-state toolbar button. Off: a plain ghost button. On: filled and
+/// outlined (a shape change, not only a colour one).
+fn toggle_button(id: &'static str, icon: IconName, label: &'static str, on: bool) -> Button {
+    let b = Button::new(id)
+        .xsmall()
+        .icon(icon)
+        .label(label)
+        .selected(on);
+    if on { b.outline() } else { b.ghost() }
+}
+
+/// Letter + word chip for a change kind ("M Modified"), tinted with its
+/// colour; the letter keeps it readable without colour.
+pub(crate) fn status_chip(
+    letter: &'static str,
+    word: impl Into<SharedString>,
+    color: Hsla,
+) -> impl IntoElement {
+    h_flex()
+        .flex_none()
+        .h(px(18.))
+        .px_1p5()
+        .gap_1()
+        .rounded(theme::CHIP_RADIUS)
+        .bg(color.opacity(0.14))
+        .text_xs()
+        .text_color(color)
+        .child(div().font_weight(FontWeight::BOLD).child(letter))
+        .child(div().font_weight(FontWeight::MEDIUM).child(word.into()))
+}
+
+/// `dir/` muted + file name semibold, truncated from the end. Renames show
+/// the old path muted after an arrow.
+fn path_label(f: &FileDiff, muted: Hsla) -> impl IntoElement {
+    let (dir, name) = split_path(f.path());
+    let old = matches!(
+        f.change,
+        git_core::diff::ChangeKind::Renamed { .. } | git_core::diff::ChangeKind::Copied { .. }
+    )
+    .then(|| f.old_path.clone())
+    .filter(|o| o != f.path());
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .when_some(dir, |d, dir| {
+            d.child(div().min_w_0().truncate().text_color(muted).child(dir))
+        })
+        .child(
+            div()
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(name),
+        )
+        .when_some(old, |d, old| {
+            d.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .pl_2()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(format!("← {old}")),
+            )
+        })
+}
+
+/// Splits `a/b/c.rs` into `(Some("a/b/"), "c.rs")`.
+fn split_path(path: &str) -> (Option<String>, String) {
+    match path.rsplit_once('/') {
+        Some((dir, name)) => (Some(format!("{dir}/")), name.to_string()),
+        None => (None, path.to_string()),
+    }
 }
 
 fn stats_element(added: usize, removed: usize, col: &Colors) -> impl IntoElement {
