@@ -130,11 +130,18 @@ pub fn root_bar_rect(lane: usize, h: f32) -> (f32, f32, f32, f32) {
 /// Width of the connector between a ref pill and its node.
 pub const REF_LINK_W: f32 = 1.5;
 
-/// The connector from the left edge to the node of `lane` (stops at the
-/// node's edge so the node keeps its shape).
-pub fn ref_link_shape(lane: usize, h: f32) -> Vec<Op> {
-    let c = h / 2.0;
-    vec![Op::Move(0.0, c), Op::Line(lane_x(lane) - NODE_R, c)]
+/// The connector from the left edge to the node of `lane`, as (x, y, w, h)
+/// in row coordinates (stops at the node's edge so the node keeps its
+/// shape). It is the same box the Branch / Tag cell draws for its part of the
+/// line (a `REF_LINK_W` tall div centred in the row), so the two parts meet
+/// at the same height and thickness.
+pub fn ref_link_rect(lane: usize, h: f32) -> (f32, f32, f32, f32) {
+    (
+        0.0,
+        h / 2.0 - REF_LINK_W / 2.0,
+        lane_x(lane) - NODE_R,
+        REF_LINK_W,
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,12 +221,22 @@ pub fn paint_row(
     mask.size.height = px(h * row.draw.min(1.));
     window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
         // Under the lanes, so lines it crosses stay on top.
+        // A quad, like the cell's div, not a stroked path: a path's
+        // anti-aliasing puts it half a device pixel off the div's line.
         if row.ref_link {
-            let mut b = PathBuilder::stroke(px(REF_LINK_W));
-            add_ops(&mut b, origin, &ref_link_shape(row.node_lane, h));
-            if let Ok(path) = b.build() {
-                window.paint_path(path, colors.lane(row.node_color).opacity(0.85));
-            }
+            let (x, y, w, lh) = ref_link_rect(row.node_lane, h);
+            let fill = colors.lane(row.node_color).opacity(0.85);
+            window.paint_quad(quad(
+                Bounds::new(
+                    point(origin.x + px(x), origin.y + px(y)),
+                    size(px(w), px(lh)),
+                ),
+                px(0.),
+                fill,
+                px(0.),
+                fill,
+                BorderStyle::Solid,
+            ));
         }
         // One stroked path per colour keeps the number of paths small.
         let mut done = [false; crate::theme::LANE_COUNT];
@@ -432,9 +449,11 @@ mod tests {
 
     #[test]
     fn ref_link_runs_from_the_left_edge_to_the_node() {
-        let ops = ref_link_shape(3, ROW_H);
-        assert_eq!(start(&ops), (0.0, ROW_H / 2.0));
-        assert_eq!(end(&ops), (lane_x(3) - NODE_R, ROW_H / 2.0));
+        let (x, y, w, h) = ref_link_rect(3, ROW_H);
+        assert_eq!((x, x + w), (0.0, lane_x(3) - NODE_R));
+        // Centred on the row like the cell's flex-centred div.
+        assert_eq!(y + h / 2.0, ROW_H / 2.0);
+        assert_eq!(h, REF_LINK_W);
         let row = GraphRow {
             lane: 0,
             color: 0,
