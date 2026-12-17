@@ -288,6 +288,10 @@ pub struct GraphPrefs {
     pub sha_width: f32,
     /// Commits loaded at once; scrolling near the end loads this many more.
     pub commits_per_page: usize,
+    /// Check commit signatures (GPG / SSH / X.509) and show a badge in the
+    /// graph and commit details. Off by default: verifying runs gpg /
+    /// ssh-keygen / gpgsm.
+    pub verify_signatures: bool,
 }
 
 /// Choices offered for [`GraphPrefs::commits_per_page`].
@@ -306,6 +310,7 @@ impl Default for GraphPrefs {
             date_width: 110.,
             sha_width: 72.,
             commits_per_page: crate::model::DEFAULT_COMMIT_LIMIT,
+            verify_signatures: false,
         }
     }
 }
@@ -655,6 +660,7 @@ mod tests {
                 date_width: 90.,
                 sha_width: 60.,
                 commits_per_page: 5000,
+                verify_signatures: true,
             },
             diff: DiffViewPrefs {
                 layout: DiffLayoutPref::Split,

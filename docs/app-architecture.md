@@ -112,3 +112,22 @@ are fetched into `refs/fuji/pr/{n}` so `fetch --prune` keeps them.
 
 Background fetch never prompts (no askpass, BatchMode ssh) and reports only in
 the status bar.
+
+## Signatures and Git LFS
+
+`signatures.rs`: badge helpers and `SigCache`. Settings ▸ Git ▸ Verify commit
+signatures (`GraphPrefs::verify_signatures`, off by default) makes the graph
+verify only the commits on screen, one batch at a time on the background
+executor (`git_core::signature::verify`: a `cat-file --batch` header scan,
+then `git log %G?` for the signed ones), and `CommitDetails` check the shown
+commit with `verify_one`. Badges are glyph + kind + colour (✓ ! ✗ ?), never
+colour alone.
+
+`lfs.rs`: the Git LFS sheet (Repository ▸ Git LFS…, action
+`git_lfs::OpenGitLfs`). Reads `git_core::lfs::overview`, asks the lock server
+with `lfs::locks`, and runs fetch / pull / lock / unlock / track / untrack /
+`install --local` through `RepoView::run_git_op`. Without git-lfs it still
+lists the patterns from `.gitattributes`.
+
+`git_core::tools` adds the Homebrew / MacGPG folders to PATH for git-lfs and
+the signing programs, since an app started from Finder gets a short PATH.

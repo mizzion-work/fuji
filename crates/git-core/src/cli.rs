@@ -75,6 +75,12 @@ impl<'a> Git<'a> {
         self
     }
 
+    /// Runs with `PATH` extended by [`crate::tools::search_dirs`], for
+    /// commands that start gpg, ssh-keygen, gpgsm or git-lfs.
+    pub fn with_tool_path(self) -> Self {
+        self.env("PATH", crate::tools::augmented_path())
+    }
+
     pub fn stdin(mut self, data: impl Into<Vec<u8>>) -> Self {
         self.stdin = Some(data.into());
         self
@@ -158,6 +164,15 @@ impl<'a> Git<'a> {
     /// Runs and fails on a non-zero exit code. Returns stdout as (lossy) UTF-8.
     pub fn run(&self) -> Result<String> {
         Ok(String::from_utf8_lossy(&self.run_bytes()?).into_owned())
+    }
+
+    /// Spawns with piped stdin/stdout and stderr dropped, for batch
+    /// commands that the caller feeds and reads at the same time.
+    pub fn spawn_with_stdin(&self) -> Result<std::process::Child> {
+        let mut cmd = self.command();
+        cmd.stdin(Stdio::piped());
+        cmd.stderr(Stdio::null());
+        Ok(cmd.spawn()?)
     }
 
     /// Spawns with piped stdout/stderr for streaming (clone/fetch progress).

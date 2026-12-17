@@ -89,6 +89,8 @@ gpui_kit::assets::icon_assets!(
         Bell,
         Plus,
         X,
+        // Git LFS
+        Lock,
     ]
 );
 

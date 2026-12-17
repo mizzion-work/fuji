@@ -179,6 +179,7 @@ pub fn menus() -> Vec<Menu> {
             MenuItem::action("Skip Commit", SkipOperation),
             MenuItem::action("Abort Operation", AbortOperation),
             MenuItem::action("Resolve Conflicts…", ResolveConflicts),
+            MenuItem::action("Git LFS…", crate::lfs::OpenGitLfs),
             MenuItem::separator(),
             MenuItem::action("Open in Editor", OpenInEditor),
             MenuItem::action("Open in Terminal", OpenInTerminal),
@@ -258,6 +259,7 @@ pub fn all_commands() -> Vec<CommandEntry> {
     list.extend(crate::terminal::commands());
     list.extend(crate::editor::commands());
     list.extend(crate::pr::commands());
+    list.extend(crate::lfs::commands());
     list
 }
 

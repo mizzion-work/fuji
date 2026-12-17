@@ -1123,6 +1123,15 @@ enum Contains {
     Failed(String),
 }
 
+/// The commit's signature, checked when Settings ▸ Git ▸ Verify commit
+/// signatures is on.
+enum SigState {
+    Off,
+    Loading,
+    Loaded(Option<git_core::signature::Signature>),
+    Failed(String),
+}
+
 pub struct CommitDetails {
     repo: Entity<RepoView>,
     diff: Entity<DiffView>,
@@ -1139,6 +1148,7 @@ pub struct CommitDetails {
     /// File selected in multi-commit mode (index into the files).
     multi_file: Option<usize>,
     contains: Contains,
+    signature: SigState,
     /// Measured height of the header (set while painting).
     header_h: std::rc::Rc<std::cell::Cell<f32>>,
     /// The split follows the content until the user drags it.
@@ -1149,6 +1159,7 @@ pub struct CommitDetails {
     fitted_size: Option<f32>,
     _load: Option<Task<()>>,
     _contains_task: Option<Task<()>>,
+    _sig_task: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -1193,6 +1204,25 @@ impl CommitDetails {
         ];
         let split = cx.new(|_| ResizableState::default());
         let mut subs = subs;
+        // Settings ▸ Git ▸ Verify commit signatures, toggled while a commit
+        // is shown.
+        subs.push(cx.observe_global::<crate::state::UiPrefsStore>(|this, cx| {
+            let on = crate::signatures::enabled(cx);
+            match (&this.signature, &this.key) {
+                (SigState::Off, Some(LoadKey::Commit(oid))) if on => {
+                    let oid = oid.clone();
+                    this.load_signature(oid, cx);
+                    cx.notify();
+                }
+                (SigState::Off, _) => {}
+                _ if !on => {
+                    this.signature = SigState::Off;
+                    this._sig_task = None;
+                    cx.notify();
+                }
+                _ => {}
+            }
+        }));
         subs.push(
             cx.subscribe(&split, |this, split, _: &ResizablePanelEvent, cx| {
                 // A size we did not set ourselves: the user dragged the divider.
@@ -1219,12 +1249,14 @@ impl CommitDetails {
             rows: Vec::new(),
             multi_file: None,
             contains: Contains::NotLoaded,
+            signature: SigState::Off,
             header_h: Default::default(),
             auto_split: true,
             fitted: None,
             fitted_size: None,
             _load: None,
             _contains_task: None,
+            _sig_task: None,
             _subs: subs,
         }
     }
@@ -1281,6 +1313,13 @@ impl CommitDetails {
         self.key = Some(key.clone());
         self.contains = Contains::NotLoaded;
         self._contains_task = None;
+        self.signature = SigState::Off;
+        self._sig_task = None;
+        if let LoadKey::Commit(oid) = &key
+            && crate::signatures::enabled(cx)
+        {
+            self.load_signature(oid.clone(), cx);
+        }
         self.multi_file = None;
         self.collapsed.clear();
         let repo = self.repo.read(cx).repo().clone();
@@ -1401,6 +1440,72 @@ impl CommitDetails {
             })
             .ok();
         }));
+    }
+
+    fn load_signature(&mut self, oid: Oid, cx: &mut Context<Self>) {
+        self.signature = SigState::Loading;
+        let repo = self.repo.read(cx).repo().clone();
+        let task = cx.background_spawn(async move { git_core::signature::verify_one(&repo, &oid) });
+        self._sig_task = Some(cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.signature = match result {
+                    Ok(sig) => SigState::Loaded(sig),
+                    Err(e) => SigState::Failed(e.to_string()),
+                };
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// The "Signature" row's value, or `None` when checking is off.
+    fn signature_value(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let muted = cx.theme().muted_foreground;
+        let text = |t: String| {
+            div()
+                .text_xs()
+                .text_color(muted)
+                .child(t)
+                .into_any_element()
+        };
+        Some(match &self.signature {
+            SigState::Off => return None,
+            SigState::Loading => text("Checking…".into()),
+            SigState::Failed(e) => text(e.clone()),
+            SigState::Loaded(None) => text("Not signed".into()),
+            SigState::Loaded(Some(sig)) => {
+                let level = sig.level();
+                let tip = match &sig.raw {
+                    Some(raw) if !raw.trim().is_empty() => {
+                        format!("{}\n\n{}", sig.details(), raw.trim_end())
+                    }
+                    _ => sig.details(),
+                };
+                h_flex()
+                    .id("signature")
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1p5()
+                    .items_center()
+                    .child(crate::signatures::badge(sig, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(cx.theme().foreground.opacity(0.85))
+                            .child(format!(
+                                "{}: {}",
+                                crate::signatures::level_word(level),
+                                sig.summary()
+                            )),
+                    )
+                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    .into_any_element()
+            }
+        })
     }
 
     fn load_contains(&mut self, cx: &mut Context<Self>) {
@@ -1813,6 +1918,12 @@ impl CommitDetails {
                         .children(refs.iter().map(|r| ref_pill(r, lane, cx))),
                 ),
             );
+        }
+
+        if stash.is_none()
+            && let Some(value) = self.signature_value(cx)
+        {
+            grid = grid.child(kv("Signature", cx).py_0p5().child(value));
         }
 
         // Contained in (lazy).

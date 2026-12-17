@@ -1151,6 +1151,7 @@ impl Render for RepoView {
             .map(|el| crate::pr::bind_actions(el, &self.prs))
             .map(|d| crate::terminal::repo_view_actions(d, cx))
             .map(|el| crate::editor::register_repo_actions(el, cx))
+            .map(|el| crate::lfs::bind_actions(el, cx))
             .bg(cx.theme().background)
             .child(crate::toolbar::render(self, window, cx))
             .child(div().flex_1().min_h_0().child(body))

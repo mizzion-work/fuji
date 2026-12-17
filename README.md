@@ -47,5 +47,5 @@ cargo test -p git-core
 
 ## โครงสร้าง
 
-- `crates/git-core` engine เรียก `git` CLI: refs, log, graph, status, diff, staging ระดับบรรทัด, commit/amend/reword, branch, merge/rebase, interactive rebase, conflict, stash, remote, worktree, undo/redo, askpass
+- `crates/git-core` engine เรียก `git` CLI: refs, log, graph, status, diff, staging ระดับบรรทัด, commit/amend/reword, branch, merge/rebase, interactive rebase, conflict, stash, remote, worktree, undo/redo, askpass, signed-commit verification, Git LFS
 - `crates/app` แอป GPUI (binary `fuji`)

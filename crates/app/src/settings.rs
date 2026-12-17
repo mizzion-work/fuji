@@ -173,6 +173,8 @@ pub struct SettingsView {
     git_email: Entity<InputState>,
     identity: IdentityState,
     git_version: Option<String>,
+    /// gpg / ssh-keygen / gpgsm as git would find them (`None`: loading).
+    sig_helpers: Option<git_core::signature::Helpers>,
     _subs: Vec<Subscription>,
 }
 
@@ -295,6 +297,7 @@ impl SettingsView {
             git_email,
             identity: IdentityState::Loading,
             git_version: None,
+            sig_helpers: None,
             _subs: subs,
         };
         this.load_git(window, cx);
@@ -302,14 +305,31 @@ impl SettingsView {
     }
 
     fn load_git(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // Signing helpers as the open repository sees them (its config may
+        // name another program), else as the global config does.
+        let dir = self
+            .workspace
+            .upgrade()
+            .and_then(|ws| {
+                ws.read(cx)
+                    .active_view()
+                    .map(|v| v.read(cx).repo().workdir.clone())
+            })
+            .or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from))
+            .unwrap_or_else(std::env::temp_dir);
         cx.spawn_in(window, async move |this, cx| {
-            let (id, version) = cx
+            let (id, version, helpers) = cx
                 .background_spawn(async move {
-                    (identity::identity(&ConfigFile::Global), identity::version())
+                    (
+                        identity::identity(&ConfigFile::Global),
+                        identity::version(),
+                        git_core::signature::helpers(&dir),
+                    )
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.git_version = version.ok();
+                this.sig_helpers = Some(helpers);
                 match id {
                     Ok(id) => {
                         let name = id.name.clone().unwrap_or_default();
@@ -1146,6 +1166,30 @@ impl SettingsView {
                     .into_any_element(),
                 cx,
             ),
+            group("Signatures", cx),
+            switch_row(
+                "verify-signatures",
+                "Verify commit signatures",
+                "Badges in the graph and commit details: ✓ verified, ! unverified \
+                 or expired, ✗ bad, ? can't be checked. Runs gpg, ssh-keygen or \
+                 gpgsm for the commits on screen.",
+                ui_prefs(cx).graph.verify_signatures,
+                |on, cx| update_ui_prefs(cx, |p| p.graph.verify_signatures = on),
+                cx,
+            ),
+            row(
+                "Signing programs",
+                "Found on PATH and in the Homebrew and MacGPG folders. Set \
+                 gpg.program, gpg.ssh.program or gpg.x509.program to use another.",
+                self.helpers_list(cx),
+                cx,
+            ),
+            row(
+                "SSH allowed signers",
+                "SSH signatures are checked against gpg.ssh.allowedSignersFile.",
+                self.allowed_signers(cx),
+                cx,
+            ),
             group("Installation", cx),
             row(
                 "Git",
@@ -1160,6 +1204,70 @@ impl SettingsView {
                 cx,
             ),
         ]
+    }
+}
+
+impl SettingsView {
+    fn helpers_list(&self, cx: &App) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let Some(h) = &self.sig_helpers else {
+            return div()
+                .text_sm()
+                .text_color(muted)
+                .child("Looking…")
+                .into_any_element();
+        };
+        v_flex()
+            .gap_1()
+            .children(h.helpers.iter().map(|helper| {
+                let (mark, status, color): (&str, String, _) = match &helper.path {
+                    Some(path) => (
+                        "✓",
+                        match &helper.version {
+                            Some(v) => format!("{v} · {}", path.display()),
+                            None => path.display().to_string(),
+                        },
+                        theme::accent(cx),
+                    ),
+                    None => ("—", "Not found".into(), muted),
+                };
+                let program = if helper.configured {
+                    format!("{} (from config)", helper.program)
+                } else {
+                    helper.program.clone()
+                };
+                h_flex()
+                    .gap_2()
+                    .items_start()
+                    .text_sm()
+                    .child(div().w(px(14.)).flex_none().text_color(color).child(mark))
+                    .child(div().w(px(44.)).flex_none().child(helper.kind.label()))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().child(program))
+                            .child(div().text_xs().text_color(muted).truncate().child(status)),
+                    )
+            }))
+            .into_any_element()
+    }
+
+    fn allowed_signers(&self, cx: &App) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let (text, color): (String, _) = match self.sig_helpers.as_ref() {
+            None => ("Looking…".into(), muted),
+            Some(h) => match &h.allowed_signers {
+                None => ("Not set: SSH signatures show ?".into(), muted),
+                Some((path, true)) => (format!("✓ {path}"), cx.theme().foreground),
+                Some((path, false)) => (format!("! {path} (file not found)"), theme::modified(cx)),
+            },
+        };
+        div()
+            .text_sm()
+            .text_color(color)
+            .child(text)
+            .into_any_element()
     }
 }
 

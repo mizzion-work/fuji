@@ -10,6 +10,7 @@ pub mod cli;
 pub mod error;
 pub mod identity;
 pub mod repo;
+pub mod tools;
 pub mod types;
 
 // Reads
@@ -22,6 +23,7 @@ pub mod hidden;
 pub mod history;
 pub mod log;
 pub mod refs;
+pub mod signature;
 pub mod status;
 
 // Writes
@@ -35,6 +37,7 @@ pub mod stash;
 
 // Remotes, worktrees, safety
 pub mod askpass;
+pub mod lfs;
 pub mod remote;
 pub mod undo;
 pub mod worktree;

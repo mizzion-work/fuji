@@ -423,6 +423,10 @@ pub struct GraphPane {
     drop_menu: Option<DropMenu>,
     _load_task: Option<Task<()>>,
     _debounce: Option<Task<()>>,
+    /// Signature badges (Settings ▸ Git ▸ Verify commit signatures).
+    sig_on: bool,
+    sigs: crate::signatures::SigCache,
+    _sig_task: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
@@ -442,6 +446,13 @@ impl GraphPane {
             cx.observe_global::<crate::state::UiPrefsStore>(|this, cx| {
                 let view = ViewOptions::from_prefs(&crate::state::ui_prefs(cx).graph);
                 this.set_view(view, cx);
+                let sig_on = crate::signatures::enabled(cx);
+                if sig_on != this.sig_on {
+                    this.sig_on = sig_on;
+                    this.sigs.clear();
+                    this._sig_task = None;
+                    cx.notify();
+                }
             }),
             cx.subscribe_in(
                 &repo,
@@ -489,6 +500,9 @@ impl GraphPane {
             drop_menu: None,
             _load_task: None,
             _debounce: None,
+            sig_on: prefs.verify_signatures,
+            sigs: Default::default(),
+            _sig_task: None,
             _subs: subs,
         }
     }
@@ -863,6 +877,8 @@ impl GraphPane {
         };
         let head_row = shown.head_row();
         let pane = cx.entity().downgrade();
+        let repo = self.sig_on.then(|| rv.repo().clone());
+        let mut visible: Vec<Oid> = Vec::new();
 
         let mut out = Vec::with_capacity(range.len());
         for row in range {
@@ -919,6 +935,9 @@ impl GraphPane {
                         Some((w, rg))
                     });
                     let lane_color = shown.graph.rows.get(i).map_or(0, |r| r.color);
+                    if repo.is_some() {
+                        visible.push(c.oid.clone());
+                    }
                     self.commit_row(
                         row,
                         c,
@@ -943,7 +962,32 @@ impl GraphPane {
                     .ok();
             });
         }
+        if let Some(repo) = repo {
+            self.verify_visible(repo, &visible, cx);
+        }
         out
+    }
+
+    /// Checks the signatures of the commits on screen that are not known
+    /// yet, one batch at a time; the next render asks for the rest.
+    fn verify_visible(&mut self, repo: git_core::Repo, visible: &[Oid], cx: &mut Context<Self>) {
+        let wanted = self.sigs.take_wanted(visible);
+        if wanted.is_empty() {
+            return;
+        }
+        self._sig_task = Some(cx.spawn(async move |this, cx| {
+            let asked = wanted.clone();
+            let result = cx
+                .background_spawn(async move { crate::signatures::verify_batch(repo, wanted) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.sig_on {
+                    this.sigs.finish(asked, result);
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
     }
 
     fn row_base(
@@ -1140,6 +1184,21 @@ impl GraphPane {
                             .when(current, |d| d.font_weight(FontWeight::SEMIBOLD))
                             .when(stash, |d| d.italic().text_color(muted))
                             .child(SharedString::from(c.subject.clone())),
+                    )
+                    .when_some(
+                        self.sig_on.then(|| self.sigs.get(&oid)).flatten(),
+                        |d, sig| {
+                            let tip = sig.details();
+                            d.child(
+                                div()
+                                    .id("signature")
+                                    .flex_none()
+                                    .child(crate::signatures::badge(sig, cx))
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(tip.clone()).build(window, cx)
+                                    }),
+                            )
+                        },
                     ),
             )
             .when(self.fitted.author > 0., |d| {

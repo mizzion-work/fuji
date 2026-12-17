@@ -78,7 +78,7 @@ impl NetworkError {
         }
     }
 
-    fn other(msg: impl Into<String>) -> Self {
+    pub(crate) fn other(msg: impl Into<String>) -> Self {
         Self {
             kind: NetworkErrorKind::Other,
             stderr: msg.into(),
@@ -236,7 +236,7 @@ pub fn parse_progress(line: &str) -> Option<Progress> {
 
 /// Runs a network command, streaming stderr progress to `progress`.
 /// Returns stdout on success.
-fn run_net(
+pub(crate) fn run_net(
     g: Git<'_>,
     net: &NetOptions,
     progress: &mut dyn FnMut(Progress),
