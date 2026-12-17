@@ -773,6 +773,9 @@ mod tests {
         assert!(section_items(&st, Section::Staged).is_empty());
     }
 
+    /// `*` can't be in a file name on Windows; the escaping itself is
+    /// covered by `ignore_patterns` there.
+    #[cfg(unix)]
     #[test]
     fn ignore_patterns_match_only_their_file_in_git() {
         use crate::testutil::TestRepo;

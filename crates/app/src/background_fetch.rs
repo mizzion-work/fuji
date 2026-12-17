@@ -454,8 +454,10 @@ mod tests {
             run_quiet_fetch(&repo),
             Ok(QuietFetch::Fetched { changed: false })
         );
-        // Prune: a branch deleted on the remote disappears locally.
-        a.git(&["push", "-q", bare, ":refs/heads/gone"]);
+        // Prune: a branch deleted on the remote disappears locally. Deleted
+        // in the bare repo itself: newer git also drops `origin/gone` when
+        // pushing a deletion by path, which would leave nothing to prune.
+        a.git(&["--git-dir", bare, "update-ref", "-d", "refs/heads/gone"]);
         assert_eq!(
             run_quiet_fetch(&repo),
             Ok(QuietFetch::Fetched { changed: true })

@@ -134,14 +134,17 @@ pub fn load_range(repo: &Repo, base: &Oid) -> Result<LoadedRange> {
 fn remote_branches_containing(repo: &Repo, oid: &Oid) -> Result<Vec<String>> {
     let out = repo
         .read()
-        .args(["for-each-ref", "--format=%(refname:short)"])
+        .args(["for-each-ref", "--format=%(refname)"])
         .arg(format!("--contains={oid}"))
         .arg("refs/remotes")
         .run()?;
+    // Full names: the short name of `refs/remotes/origin/HEAD` is just
+    // `origin`, which git 2.48+ creates on every fetch.
     Ok(out
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.ends_with("/HEAD"))
+        .filter_map(|l| l.strip_prefix("refs/remotes/"))
         .take(3)
         .map(str::to_string)
         .collect())
