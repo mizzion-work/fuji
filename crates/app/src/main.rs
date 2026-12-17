@@ -31,6 +31,7 @@ mod integrations;
 mod lfs;
 mod menubar;
 mod model;
+mod motion;
 mod notify;
 mod outside_activity;
 mod palette;
@@ -215,6 +216,7 @@ fn main() {
             gpui_kit::init(cx);
             app_icon::install();
             theme::install(cx);
+            motion::install(cx);
             terminal::init_terminal_config(cx);
             actions::bind_keys(cx);
             // Quit asks about unsaved editor files first (every window).

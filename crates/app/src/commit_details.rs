@@ -2098,14 +2098,23 @@ impl CommitDetails {
         &self,
         row_ix: usize,
         selected: Option<usize>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
         let Some(row) = self.rows.get(row_ix) else {
             return div().into_any_element();
         };
+        // Files fade their selection and hover; folders only hover.
+        let fade = {
+            let (active, hover) = (cx.theme().list_active, cx.theme().list_hover);
+            let (key, sel) = match &row.kind {
+                FileRowKind::File(ix) => (("file-row-bg", *ix), selected == Some(*ix)),
+                FileRowKind::Dir { .. } => (("dir-row-bg", row_ix), false),
+            };
+            crate::motion::fade(key, sel.then_some(active), (!sel).then_some(hover), window, cx)
+        };
+        let theme = cx.theme();
         let indent = theme::PAD_X + px(row.depth as f32 * TREE_INDENT);
-        let hover = theme.list_hover;
         let muted = theme.muted_foreground;
         match &row.kind {
             FileRowKind::Dir {
@@ -2115,8 +2124,7 @@ impl CommitDetails {
                 files,
             } => {
                 let p = path.clone();
-                h_flex()
-                    .id(("dir-row", row_ix))
+                fade.apply(h_flex().id(("dir-row", row_ix)))
                     .w_full()
                     .h(px(FILE_ROW_HEIGHT))
                     .pl(indent)
@@ -2125,7 +2133,6 @@ impl CommitDetails {
                     .items_center()
                     .text_sm()
                     .text_color(muted)
-                    .hover(move |s| s.bg(hover))
                     .child(
                         Icon::new(if *collapsed {
                             IconName::ChevronRight
@@ -2170,9 +2177,7 @@ impl CommitDetails {
                 let (added, removed) = (theme::added(cx), theme::removed(cx));
                 let target = self.file_target(ix);
                 let repo = self.repo.clone();
-                let active = theme.list_active;
-                h_flex()
-                    .id(("file-row", ix))
+                fade.apply(h_flex().id(("file-row", ix)))
                     .relative()
                     .w_full()
                     .h(px(FILE_ROW_HEIGHT))
@@ -2181,10 +2186,7 @@ impl CommitDetails {
                     .gap_2()
                     .items_center()
                     .text_sm()
-                    .when(is_sel, |d| {
-                        d.bg(active).child(crate::ui::graph_selection_bar(cx))
-                    })
-                    .when(!is_sel, |d| d.hover(move |s| s.bg(hover)))
+                    .when(is_sel, |d| d.child(crate::ui::graph_selection_bar(cx)))
                     .child(
                         div()
                             .w(px(18.))
@@ -2372,9 +2374,9 @@ impl CommitDetails {
             uniform_list(
                 "commit-files",
                 rows,
-                cx.processor(move |this, range: Range<usize>, _, cx| {
+                cx.processor(move |this, range: Range<usize>, window, cx| {
                     range
-                        .map(|ix| this.render_file_row(ix, selected, cx))
+                        .map(|ix| this.render_file_row(ix, selected, window, cx))
                         .collect::<Vec<_>>()
                 }),
             )

@@ -42,6 +42,7 @@
 //! [`LogData`]. Search results are a flat list without the graph column. Only
 //! visible rows are built (`uniform_list`); each paints its own graph cell.
 
+pub(crate) mod motion;
 mod ops;
 pub(crate) mod paint;
 mod query;
@@ -409,6 +410,8 @@ pub struct GraphPane {
     own_error: Option<SharedString>,
     load_seq: u64,
     model_fingerprint: u64,
+    /// Lanes drawing in, new commits arriving.
+    motion: motion::GraphMotion,
     /// Where a ⇧-range starts.
     anchor: Option<Oid>,
     /// A `Reveal` waiting for more history to load.
@@ -491,6 +494,7 @@ impl GraphPane {
             own_error: None,
             load_seq: 0,
             model_fingerprint: 0,
+            motion: motion::GraphMotion::default(),
             anchor: None,
             pending_reveal: None,
             columns: Columns::from_prefs(&prefs),
@@ -853,8 +857,10 @@ impl GraphPane {
     fn render_rows(
         &mut self,
         range: std::ops::Range<usize>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
+        let mut looks = self.row_looks(range.clone(), window, cx).into_iter();
         let rv = self.repo.read(cx);
         let shown = self.shown(rv.model());
         let in_flight = if shown.own_rows.is_some() {
@@ -884,6 +890,7 @@ impl GraphPane {
         for row in range {
             let el = match shown.map.kind(row) {
                 Some(RowKind::WorkingCopy) => {
+                    let look = looks.next();
                     let graph = graph_w.map(|w| {
                         let lane = head_row
                             .and_then(|r| shown.graph.rows.get(r))
@@ -900,11 +907,15 @@ impl GraphPane {
                             },
                             ref_link: false,
                             root: false,
-                        };
+                            draw: 1.,
+                            node_scale: 1.,
+                        }
+                        .moving(look.as_ref().map(|l| l.motion));
                         (w, rg)
                     });
                     self.working_copy_row(
                         row,
+                        look,
                         model,
                         graph,
                         &colors,
@@ -914,6 +925,7 @@ impl GraphPane {
                 }
                 Some(RowKind::Commit(i)) => {
                     let c = &shown.commits[i];
+                    let look = looks.next();
                     let pills = rows::group_pills(&c.refs, &self.view);
                     let graph = graph_w.and_then(|w| {
                         let gr = shown.graph.rows.get(i)?;
@@ -932,7 +944,7 @@ impl GraphPane {
                         }
                         rg.ref_link = !pills.is_empty();
                         rg.root = c.parents.is_empty();
-                        Some((w, rg))
+                        Some((w, rg.moving(look.as_ref().map(|l| l.motion))))
                     });
                     let lane_color = shown.graph.rows.get(i).map_or(0, |r| r.color);
                     if repo.is_some() {
@@ -940,6 +952,7 @@ impl GraphPane {
                     }
                     self.commit_row(
                         row,
+                        look,
                         c,
                         pills,
                         graph,
@@ -951,7 +964,10 @@ impl GraphPane {
                         cx,
                     )
                 }
-                None => div().into_any_element(),
+                None => {
+                    looks.next();
+                    div().into_any_element()
+                }
             };
             out.push(el);
         }
@@ -990,15 +1006,95 @@ impl GraphPane {
         }));
     }
 
+    /// How each row in `range` looks this frame: its background (the
+    /// selection and the hover fade rather than snap) and its part in the
+    /// graph's own motion (lanes drawing in, new commits arriving).
+    fn row_looks(
+        &mut self,
+        range: std::ops::Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<RowLook> {
+        let now = std::time::Instant::now();
+        let mut graph_motion = std::mem::take(&mut self.motion);
+        let (selected, moves): (Vec<bool>, Vec<motion::RowMotion>) = {
+            let rv = self.repo.read(cx);
+            let shown = self.shown(rv.model());
+            graph_motion.observe(shown.commits, self.motion_view_key(shown.search), now);
+            let n = range.len();
+            let moves = range
+                .clone()
+                .enumerate()
+                .map(|(k, row)| {
+                    let oid = match shown.map.kind(row) {
+                        Some(RowKind::Commit(i)) => Some(&shown.commits[i].oid),
+                        _ => None,
+                    };
+                    graph_motion.row(oid, k, n, now)
+                })
+                .collect();
+            let sel = selection::selected_commits(&shown.model.selection);
+            let set: Option<HashSet<&Oid>> =
+                (sel.len() > SET_THRESHOLD).then(|| sel.iter().copied().collect());
+            let selected = range
+                .clone()
+                .map(|row| match shown.map.kind(row) {
+                    Some(RowKind::WorkingCopy) => shown.model.selection.is_working_copy(),
+                    Some(RowKind::Commit(i)) => {
+                        let oid = &shown.commits[i].oid;
+                        match &set {
+                            Some(set) => set.contains(oid),
+                            None => sel.contains(&oid),
+                        }
+                    }
+                    None => false,
+                })
+                .collect::<Vec<bool>>();
+            (selected, moves)
+        };
+        if graph_motion.tick(now, cx.reduce_motion()) {
+            window.request_animation_frame();
+        }
+        self.motion = graph_motion;
+        let (active, hover) = (cx.theme().list_active, cx.theme().list_hover);
+        range
+            .zip(selected.into_iter().zip(moves))
+            .map(|(row, (sel, motion))| RowLook {
+                fade: crate::motion::fade(
+                    ("graph-row-bg", row),
+                    sel.then_some(active),
+                    (!sel).then_some(hover),
+                    window,
+                    cx,
+                ),
+                motion,
+            })
+            .collect()
+    }
+
+    /// Changes whenever the graph shows a different picture (view toggles,
+    /// a search), which draws its lanes in afresh.
+    fn motion_view_key(&self, search: bool) -> u64 {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        let v = self.view;
+        (v.show_remotes, v.show_tags, v.show_stashes, v.current_branch_only).hash(&mut h);
+        search.hash(&mut h);
+        if search {
+            format!("{:?}", self.query).hash(&mut h);
+        }
+        h.finish()
+    }
+
     fn row_base(
         &self,
         row: usize,
         selected: bool,
+        look: Option<RowLook>,
         cx: &Context<Self>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
         let theme = cx.theme();
         let hover = theme.list_hover;
-        h_flex()
+        let base = h_flex()
             .id(("graph-row", row))
             .relative()
             .h(px(ROW_H))
@@ -1007,12 +1103,16 @@ impl GraphPane {
             .items_center()
             .overflow_hidden()
             .text_sm()
-            .when(selected, |d| {
-                d.bg(theme.list_active)
-                    .child(crate::ui::graph_selection_bar(cx).w(px(3.)))
-            })
-            .when(!selected, |d| d.hover(move |s| s.bg(hover)))
-            .on_mouse_down(
+            .when(selected, |d| d.child(crate::ui::graph_selection_bar(cx).w(px(3.))));
+        let base = match look {
+            Some(RowLook { fade, motion }) => fade
+                .apply(base)
+                .when(motion.opacity < 1., |d| d.opacity(motion.opacity)),
+            None => base
+                .when(selected, |d| d.bg(theme.list_active))
+                .when(!selected, |d| d.hover(move |s| s.bg(hover))),
+        };
+        base.on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _: &MouseDownEvent, window, cx| {
                     window.focus(&this.focus_handle, cx);
@@ -1065,6 +1165,7 @@ impl GraphPane {
     fn working_copy_row(
         &self,
         row: usize,
+        look: Option<RowLook>,
         model: &RepoModel,
         graph: Option<(f32, RowGraph)>,
         colors: &Colors,
@@ -1078,7 +1179,7 @@ impl GraphPane {
             .is_some()
             .then(|| crate::repo_view::op_state_name(model.op_state.as_ref()));
         let pending = theme::modified(cx);
-        self.row_base(row, selected, cx)
+        self.row_base(row, selected, look, cx)
             .child(div().w(px(self.fitted.refs)).h_full().flex_none())
             .when_some(graph, |d, (w, rg)| d.child(Self::graph_cell(w, rg, colors)))
             .child(
@@ -1132,6 +1233,7 @@ impl GraphPane {
     fn commit_row(
         &self,
         row: usize,
+        look: Option<RowLook>,
         c: &Commit,
         pills: Vec<Pill>,
         graph: Option<(f32, RowGraph)>,
@@ -1163,7 +1265,7 @@ impl GraphPane {
 
         let refs_cell = self.refs_cell(pills, &oid, colors.lane(lane_color), graph.is_some(), cx);
 
-        self.row_base(row, selected, cx)
+        self.row_base(row, selected, look, cx)
             .child(refs_cell)
             .when_some(graph, |d, (w, rg)| d.child(Self::graph_cell(w, rg, colors)))
             .child(
@@ -1720,8 +1822,8 @@ impl Render for GraphPane {
                             uniform_list(
                                 "graph-rows",
                                 count,
-                                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                                    this.render_rows(range, cx)
+                                cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
+                                    this.render_rows(range, window, cx)
                                 }),
                             )
                             .size_full()
@@ -1730,6 +1832,12 @@ impl Render for GraphPane {
                     }),
             )
     }
+}
+
+/// One graph row's background and motion for this frame.
+struct RowLook {
+    fade: crate::motion::Fade,
+    motion: motion::RowMotion,
 }
 
 #[cfg(test)]

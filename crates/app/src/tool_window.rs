@@ -50,6 +50,7 @@ fn run(
             gpui_kit::init(cx);
             app_icon::install();
             theme::install(cx);
+            crate::motion::install(cx);
             crate::state::init_ui_prefs(state.ui.clone(), cx);
             actions::bind_keys(cx);
             cx.on_action(|_: &actions::Quit, _| exit_now());

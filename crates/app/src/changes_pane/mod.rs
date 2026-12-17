@@ -1046,22 +1046,30 @@ impl ChangesPane {
         s: Section,
         row_ix: usize,
         focused: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let row = &self.rows[ix(s)][row_ix];
-        let theme = cx.theme();
         let selected = self.selection.contains(&row.key);
-        let muted = theme.muted_foreground;
-        let bg = if focused {
-            theme.list_active
-        } else {
-            theme.list_active.opacity(0.6)
+        let fade = {
+            let active = cx.theme().list_active;
+            let bg = if focused { active } else { active.opacity(0.6) };
+            let hover = cx.theme().list_hover;
+            crate::motion::fade(
+                SharedString::from(format!("ch-bg-{}", row.key)),
+                selected.then_some(bg),
+                (!selected).then_some(hover),
+                window,
+                cx,
+            )
         };
-        let hover = theme.list_hover;
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
         let accent = theme::accent(cx);
 
-        let mut el = h_flex()
-            .id(SharedString::from(row.key.clone()))
+        let base = h_flex().id(SharedString::from(row.key.clone()));
+        let mut el = fade
+            .apply(base)
             .relative()
             .h(px(ROW_HEIGHT))
             .w_full()
@@ -1070,7 +1078,7 @@ impl ChangesPane {
             .pr(theme::PAD_X)
             .text_sm()
             .when(selected, |d| {
-                d.bg(bg).child(
+                d.child(
                     div()
                         .absolute()
                         .left_0()
@@ -1080,8 +1088,7 @@ impl ChangesPane {
                         .when(focused, |d| d.bg(accent))
                         .when(!focused, |d| d.bg(accent.opacity(0.5))),
                 )
-            })
-            .when(!selected, |d| d.hover(move |st| st.bg(hover)));
+            });
 
         let mut tooltip: Option<SharedString> = None;
         match &row.kind {
@@ -1261,7 +1268,7 @@ impl ChangesPane {
                 cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
                     let focused = this.list_focus.contains_focused(window, cx);
                     range
-                        .map(|i| this.render_row(s, i, focused, cx))
+                        .map(|i| this.render_row(s, i, focused, window, cx))
                         .collect::<Vec<_>>()
                 }),
             )

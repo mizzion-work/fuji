@@ -16,6 +16,7 @@ use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
+    AnimationExt as _,
     AnyElement, App, Context, EntityId, FocusHandle, Focusable, Hsla, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window, canvas, div, px,
@@ -139,7 +140,15 @@ impl Render for MenuBarPopover {
             .bg(bg.opacity(0.92))
             .text_color(fg)
             .text_sm()
-            .child(body)
+            // Drops in from the menu bar: a short fade and a few points of
+            // slide, so the popover arrives instead of just being there.
+            .child(
+                div().relative().size_full().child(body).with_animation(
+                    "menubar-popover-in",
+                    crate::motion::animation(crate::motion::TOGGLE, crate::motion::GROW_CURVE),
+                    |el, t| el.opacity(t).top(px(-6. * (1. - t))),
+                ),
+            )
     }
 }
 
@@ -437,6 +446,8 @@ fn graph_rows(
             },
             ref_link: false,
             root: false,
+            draw: 1.,
+            node_scale: 1.,
         };
         let files = model.status.entries.len();
         let pending = theme::modified(cx);

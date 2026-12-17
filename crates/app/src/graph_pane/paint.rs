@@ -99,6 +99,11 @@ pub struct RowGraph {
     /// A root commit (no parents): the trunk ends here, so the node sits on a
     /// short base bar.
     pub root: bool,
+    /// Fraction of the cell drawn, from the top, while lanes draw in (1 =
+    /// all of it).
+    pub draw: f32,
+    /// Node size relative to normal, for its pop when it appears.
+    pub node_scale: f32,
 }
 
 /// The static glow around HEAD's node: (radius, opacity) of each ring of the
@@ -151,7 +156,18 @@ impl RowGraph {
             wc_link: WcLink::None,
             ref_link: false,
             root: false,
+            draw: 1.,
+            node_scale: 1.,
         }
+    }
+
+    /// Takes this frame's motion (see `graph_pane::motion`).
+    pub fn moving(mut self, m: Option<super::motion::RowMotion>) -> Self {
+        if let Some(m) = m {
+            self.draw = m.draw;
+            self.node_scale = m.node_scale;
+        }
+        self
     }
 }
 
@@ -190,7 +206,13 @@ pub fn paint_row(
 ) {
     let h = f32::from(bounds.size.height);
     let origin = bounds.origin;
-    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+    if row.draw <= 0. {
+        return;
+    }
+    // While lanes draw in, only the top `draw` of the cell shows.
+    let mut mask = bounds;
+    mask.size.height = px(h * row.draw.min(1.));
+    window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
         // Under the lanes, so lines it crosses stay on top.
         if row.ref_link {
             let mut b = PathBuilder::stroke(px(REF_LINK_W));
@@ -237,7 +259,12 @@ pub fn paint_row(
             NodeStyle::WorkingCopy => colors.working_copy,
             _ => colors.lane(row.node_color),
         };
+        let k = row.node_scale.max(0.);
+        if k <= 0. {
+            return;
+        }
         let node = |r: f32, radius: f32| {
+            let (r, radius) = (r * k, radius * k);
             let b = Bounds::new(
                 point(origin.x + px(x - r), origin.y + px(c - r)),
                 size(px(r * 2.0), px(r * 2.0)),

@@ -9,6 +9,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Instant;
 
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -22,12 +23,13 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    AnimationExt as _, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
     Task, Window, div, px,
 };
 
 use crate::actions::*;
+use crate::motion::Tween;
 use crate::changes_pane::ChangesPane;
 use crate::commit_details::CommitDetails;
 use crate::dialogs::{self, Field};
@@ -187,6 +189,10 @@ pub struct RepoView {
     terminal: Entity<TerminalPanel>,
     center: CenterMode,
     terminal_visible: bool,
+    /// The bottom split's sizes (terminal height).
+    terminal_layout: Entity<ResizableState>,
+    /// How far each panel has slid in (0 hidden, 1 shown); see `motion`.
+    slide: PaneSlide,
     running: Vec<RunningOp>,
     next_op_id: u64,
     /// When Fuji's own last git operation finished (its ref moves aren't
@@ -266,6 +272,8 @@ impl RepoView {
             terminal,
             center: CenterMode::Graph,
             terminal_visible: false,
+            terminal_layout: cx.new(|_| ResizableState::default()),
+            slide: PaneSlide::new(layout),
             running: Vec::new(),
             next_op_id: 1,
             last_op_end: None,
@@ -308,6 +316,11 @@ impl RepoView {
     pub fn set_terminal_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         if self.terminal_visible != visible {
             self.terminal_visible = visible;
+            if visible && !self.slide.terminal_shown() {
+                // A fresh split each time it opens, at the default height.
+                self.terminal_layout = cx.new(|_| ResizableState::default());
+            }
+            self.slide.terminal.slide(visible, Instant::now(), cx.reduce_motion());
             cx.notify();
         }
     }
@@ -391,6 +404,7 @@ impl RepoView {
 
     pub fn set_sidebar_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.sidebar_visible = visible;
+        self.slide.sidebar.slide(visible, Instant::now(), cx.reduce_motion());
         cx.notify();
     }
 
@@ -401,6 +415,7 @@ impl RepoView {
 
     pub fn set_detail_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.detail_visible = visible;
+        self.slide.detail.slide(visible, Instant::now(), cx.reduce_motion());
         cx.notify();
     }
 
@@ -936,10 +951,23 @@ impl RepoView {
             CenterMode::Files => self.files.clone().into_any_element(),
             CenterMode::PullRequests => self.prs.clone().into_any_element(),
         };
+        // Switching Graph / Files / Pull requests fades the new view in and
+        // lifts it a few pixels into place.
+        let mode = self.center as usize;
         div()
             .size_full()
             .bg(cx.theme().background)
-            .child(content)
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .child(content)
+                    .with_animation(
+                        ("center-in", mode),
+                        crate::motion::animation(crate::motion::TOGGLE, crate::motion::SWAP_CURVE),
+                        |el, t| el.opacity(t).top(px(6. * (1. - t))),
+                    ),
+            )
             .into_any_element()
     }
 }
@@ -1044,6 +1072,14 @@ impl Render for RepoView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.entity().downgrade();
         let detail = self.render_detail(cx);
+        let frame = self.slide.frame(
+            self.layout.read(cx).sizes(),
+            self.terminal_layout.read(cx).sizes(),
+            cx.reduce_motion(),
+        );
+        if frame.moving {
+            window.request_animation_frame();
+        }
         let panes = h_resizable("repo-panes")
             .with_state(&self.layout)
             .on_resize(move |_, _, cx| {
@@ -1055,7 +1091,7 @@ impl Render for RepoView {
                     .size(px(self.initial.sidebar_width))
                     .size_range(px(160.)..px(640.))
                     .fixed()
-                    .visible(self.sidebar_visible)
+                    .visible(frame.sidebar_shown)
                     .child(
                         div()
                             .size_full()
@@ -1073,7 +1109,7 @@ impl Render for RepoView {
                     .size(px(self.initial.detail_width))
                     .size_range(px(300.)..px(1600.))
                     .fixed()
-                    .visible(self.detail_visible)
+                    .visible(frame.detail_shown)
                     .child(
                         div()
                             .size_full()
@@ -1082,16 +1118,24 @@ impl Render for RepoView {
                     ),
             );
 
-        let body = if self.terminal_visible {
-            v_resizable("repo-terminal")
+        // The panes slide by moving the whole split: a panel on its way in
+        // or out sits partly past the edge (clipped), and the centre widens
+        // or narrows with it frame by frame.
+        let panes = slide_frame(panes.into_any_element(), frame.left, frame.right, 0.);
+        let body = if frame.terminal_shown {
+            let split = v_resizable("repo-terminal")
+                .with_state(&self.terminal_layout)
                 .child(resizable_panel().child(panes))
                 .child(
                     resizable_panel()
-                        .size(px(260.))
+                        .size(px(TERMINAL_HEIGHT))
                         .size_range(px(120.)..px(2000.))
+                        // Keeps its height while it slides and when the
+                        // window resizes; the panes above take the change.
+                        .fixed()
                         .child(self.terminal.clone()),
-                )
-                .into_any_element()
+                );
+            slide_frame(split.into_any_element(), 0., 0., frame.bottom).into_any_element()
         } else {
             panes.into_any_element()
         };
@@ -1156,5 +1200,183 @@ impl Render for RepoView {
             .child(crate::toolbar::render(self, window, cx))
             .child(div().flex_1().min_h_0().child(body))
             .child(crate::status_bar::render(self, window, cx))
+    }
+}
+
+/// Default height of the bottom terminal.
+const TERMINAL_HEIGHT: f32 = 260.;
+
+/// The side and bottom panels sliding in and out.
+struct PaneSlide {
+    sidebar: Tween,
+    detail: Tween,
+    terminal: Tween,
+    /// Last measured sizes, for sliding a panel whose split hasn't laid it
+    /// out yet (just revealed) or has already let it go.
+    sidebar_width: f32,
+    detail_width: f32,
+    terminal_height: f32,
+}
+
+/// One frame of [`PaneSlide`]: which panels are in the layout and how far
+/// past each edge the split reaches.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SlideFrame {
+    sidebar_shown: bool,
+    detail_shown: bool,
+    terminal_shown: bool,
+    left: f32,
+    right: f32,
+    bottom: f32,
+    moving: bool,
+}
+
+impl PaneSlide {
+    fn new(layout: PaneLayout) -> Self {
+        let at = |shown: bool| Tween::settled(if shown { 1. } else { 0. });
+        Self {
+            sidebar: at(layout.sidebar_visible),
+            detail: at(layout.detail_visible),
+            terminal: at(false),
+            sidebar_width: layout.sidebar_width,
+            detail_width: layout.detail_width,
+            terminal_height: TERMINAL_HEIGHT,
+        }
+    }
+
+    /// Whether the terminal is on screen at all (shown or sliding).
+    fn terminal_shown(&self) -> bool {
+        self.terminal.target() > 0. || self.terminal.is_running_at(Instant::now(), false)
+    }
+
+    fn frame(&mut self, panes: &[gpui_kit::Pixels], split: &[gpui_kit::Pixels], reduce: bool) -> SlideFrame {
+        self.frame_at(
+            panes.iter().map(|p| f32::from(*p)).collect::<Vec<_>>().as_slice(),
+            split.iter().map(|p| f32::from(*p)).collect::<Vec<_>>().as_slice(),
+            Instant::now(),
+            reduce,
+        )
+    }
+
+    fn frame_at(&mut self, panes: &[f32], split: &[f32], now: Instant, reduce: bool) -> SlideFrame {
+        let measured = |sizes: &[f32], i: usize| sizes.get(i).copied().filter(|v| *v > 0.);
+        let (s, d, t) = (
+            self.sidebar.value_at(now, reduce),
+            self.detail.value_at(now, reduce),
+            self.terminal.value_at(now, reduce),
+        );
+        // Remember sizes while a panel is fully in, so its slide out (and
+        // the next slide in) covers exactly its width.
+        if s >= 1. {
+            if let Some(w) = measured(panes, 0) {
+                self.sidebar_width = w;
+            }
+        }
+        if d >= 1. {
+            if let Some(w) = measured(panes, 2) {
+                self.detail_width = w;
+            }
+        }
+        if t >= 1. {
+            if let Some(h) = measured(split, 1) {
+                self.terminal_height = h;
+            }
+        }
+        let moving = [&self.sidebar, &self.detail, &self.terminal]
+            .iter()
+            .any(|tw| tw.is_running_at(now, reduce));
+        // On screen while heading in or still on its way out.
+        let on = |v: f32, tw: &Tween| v > 0. || tw.target() > 0.;
+        let (son, don, ton) = (on(s, &self.sidebar), on(d, &self.detail), on(t, &self.terminal));
+        SlideFrame {
+            sidebar_shown: son,
+            detail_shown: don,
+            terminal_shown: ton,
+            left: if son { self.sidebar_width * (1. - s) } else { 0. },
+            right: if don { self.detail_width * (1. - d) } else { 0. },
+            bottom: if ton { self.terminal_height * (1. - t) } else { 0. },
+            moving,
+        }
+    }
+}
+
+/// `inner` laid out `left`/`right`/`bottom` pixels past this box's edges
+/// and clipped to it.
+fn slide_frame(inner: gpui_kit::AnyElement, left: f32, right: f32, bottom: f32) -> gpui_kit::Div {
+    div().relative().size_full().overflow_hidden().child(
+        div()
+            .absolute()
+            .top_0()
+            .left(px(-left))
+            .right(px(-right))
+            .bottom(px(-bottom))
+            .child(inner),
+    )
+}
+
+#[cfg(test)]
+mod slide_tests {
+    use super::*;
+    use crate::motion::PANEL;
+
+    fn layout(sidebar: bool, detail: bool) -> PaneLayout {
+        PaneLayout {
+            sidebar_width: 240.,
+            detail_width: 400.,
+            sidebar_visible: sidebar,
+            detail_visible: detail,
+        }
+    }
+
+    #[test]
+    fn settled_panels_sit_flush() {
+        let mut slide = PaneSlide::new(layout(true, false));
+        let f = slide.frame_at(&[250., 800., 0.], &[], Instant::now(), false);
+        assert!(f.sidebar_shown && !f.detail_shown && !f.terminal_shown && !f.moving);
+        assert_eq!((f.left, f.right, f.bottom), (0., 0., 0.));
+    }
+
+    #[test]
+    fn hiding_the_sidebar_slides_it_past_the_left_edge_then_drops_it() {
+        let mut slide = PaneSlide::new(layout(true, true));
+        let t0 = Instant::now();
+        // Measured at its dragged width.
+        slide.frame_at(&[250., 600., 400.], &[], t0, false);
+        slide.sidebar.slide(false, t0, false);
+        let mid = slide.frame_at(&[250., 600., 400.], &[], t0 + PANEL / 2, false);
+        assert!(mid.sidebar_shown && mid.moving);
+        assert!(mid.left > 0. && mid.left < 250., "{}", mid.left);
+        assert_eq!(mid.right, 0.);
+        let end = slide.frame_at(&[250., 600., 400.], &[], t0 + PANEL, false);
+        assert!(!end.sidebar_shown && !end.moving);
+        assert_eq!(end.left, 0.);
+        // Coming back starts fully off screen, at the remembered width.
+        let t1 = t0 + PANEL * 2;
+        slide.sidebar.slide(true, t1, false);
+        let start = slide.frame_at(&[0., 850., 400.], &[], t1, false);
+        assert!(start.sidebar_shown);
+        assert_eq!(start.left, 250.);
+    }
+
+    #[test]
+    fn terminal_rises_from_the_bottom() {
+        let mut slide = PaneSlide::new(layout(true, true));
+        let t0 = Instant::now();
+        slide.terminal.slide(true, t0, false);
+        let f = slide.frame_at(&[], &[], t0, false);
+        assert!(f.terminal_shown);
+        assert_eq!(f.bottom, TERMINAL_HEIGHT);
+        let f = slide.frame_at(&[], &[500., 260.], t0 + PANEL, false);
+        assert_eq!(f.bottom, 0.);
+    }
+
+    #[test]
+    fn reduce_motion_snaps() {
+        let mut slide = PaneSlide::new(layout(false, false));
+        let t0 = Instant::now();
+        slide.detail.slide(true, t0, true);
+        let f = slide.frame_at(&[], &[], t0, true);
+        assert!(f.detail_shown && !f.moving);
+        assert_eq!(f.right, 0.);
     }
 }

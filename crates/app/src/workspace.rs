@@ -366,6 +366,8 @@ impl Workspace {
             cx.observe_window_activation(window, |this, window, cx| {
                 let now = Instant::now();
                 if window.is_window_active() {
+                    // Reduce motion may have changed while we were away.
+                    crate::motion::sync_reduce_motion(cx);
                     if let Some(tab) = this.tabs.get(this.active) {
                         tab.view.update(cx, |rv, cx| rv.on_window_activated(cx));
                     }
@@ -1293,7 +1295,7 @@ impl Workspace {
 
     // ------------------------------------------------------------- render
 
-    fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_tabs(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.entity().downgrade();
         let items = tab_groups::bar_items(&self.tabs, &self.groups, self.active);
         // (id, name, colour) of every group, for the "Move to Group" menu.
@@ -1307,7 +1309,7 @@ impl Workspace {
             .iter()
             .map(|item| match *item {
                 BarItem::Chip(gid) => self.render_group_chip(gid, &weak, cx),
-                BarItem::Tab(ix) => self.render_tab(ix, &weak, &group_list, cx),
+                BarItem::Tab(ix) => self.render_tab(ix, &weak, &group_list, window, cx),
             })
             .collect();
         let clones = self.render_clones(cx);
@@ -1365,9 +1367,21 @@ impl Workspace {
         ix: usize,
         weak: &WeakEntity<Self>,
         group_list: &Rc<Vec<(GroupId, String, usize)>>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
         let tab = &self.tabs[ix];
+        let fade = {
+            let active = ix == self.active;
+            let (bg, hover) = (cx.theme().background, cx.theme().list_hover);
+            crate::motion::fade(
+                ("repo-tab-bg", ix),
+                active.then_some(bg),
+                (!active).then_some(hover),
+                window,
+                cx,
+            )
+        };
         let rv = tab.view.read(cx);
         let label: SharedString = rv.title().into();
         let branch: Option<SharedString> = rv.model().refs.as_ref().map(|r| match &r.head {
@@ -1386,7 +1400,6 @@ impl Workspace {
         let active = ix == self.active;
         let theme = cx.theme();
         let (fg, muted) = (theme.foreground, theme.muted_foreground);
-        let hover_bg = theme.list_hover;
         let group_name: SharedString = format!("repo-tab-{ix}").into();
 
         let close = {
@@ -1428,8 +1441,7 @@ impl Workspace {
         let menu_weak = weak.clone();
         let menu_group = tab.group;
         let menu_groups = group_list.clone();
-        h_flex()
-            .id(("repo-tab", ix))
+        fade.apply(h_flex().id(("repo-tab", ix)))
             .group(group_name.clone())
             .relative()
             .h_full()
@@ -1442,10 +1454,8 @@ impl Workspace {
             .text_sm()
             .border_r_1()
             .border_color(theme::hairline(cx))
-            .when(active, |d| d.bg(theme.background).text_color(fg))
-            .when(!active, |d| {
-                d.text_color(muted).hover(move |s| s.bg(hover_bg))
-            })
+            .when(active, |d| d.text_color(fg))
+            .when(!active, |d| d.text_color(muted))
             .child(if busy {
                 gpui_kit::component::spinner::Spinner::new()
                     .xsmall()
@@ -1741,7 +1751,7 @@ impl Render for Workspace {
         let body = match self.tabs.get(self.active) {
             Some(tab) => v_flex()
                 .size_full()
-                .child(self.render_tabs(cx))
+                .child(self.render_tabs(window, cx))
                 .child(div().flex_1().min_h_0().child(tab.view.clone()))
                 .into_any_element(),
             None => v_flex()

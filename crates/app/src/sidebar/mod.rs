@@ -291,10 +291,20 @@ impl Sidebar {
         });
     }
 
-    fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_row(&self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let row = &self.rows[ix];
-        let theme = cx.theme();
         let selected = self.selected.as_deref() == Some(row.key.as_str());
+        let fade = {
+            let (active, hover) = (cx.theme().list_active, cx.theme().list_hover);
+            crate::motion::fade(
+                SharedString::from(format!("sb-bg-{}", row.key)),
+                selected.then_some(active),
+                (!selected).then_some(hover),
+                window,
+                cx,
+            )
+        };
+        let theme = cx.theme();
         let muted = theme.muted_foreground;
         let fg = theme.sidebar_foreground;
         let accent = theme::accent(cx);
@@ -455,8 +465,6 @@ impl Sidebar {
             }),
             _ => None,
         };
-        let hover = theme.list_hover;
-        let active = theme.list_active;
         let dnd = row_drag(row);
         // While a branch is dragged, mark every row it could go to.
         let candidate = match (&dnd, drag::active(cx)) {
@@ -472,9 +480,10 @@ impl Sidebar {
         }
         let group = SharedString::from(format!("sb-{}", row.key));
         let eye = vis.map(|v| self.eye_button(v, group.clone(), cx));
-        h_flex()
+        let base = h_flex()
             .id(SharedString::from(row.key.clone()))
-            .group(group)
+            .group(group);
+        fade.apply(base)
             .relative()
             .h(theme::ROW_H)
             .w_full()
@@ -488,7 +497,7 @@ impl Sidebar {
                     .border_color(theme::hairline(cx).opacity(0.6))
             })
             .when(selected, |d| {
-                d.bg(active).child(
+                d.child(
                     div()
                         .absolute()
                         .left_0()
@@ -498,7 +507,6 @@ impl Sidebar {
                         .bg(accent),
                 )
             })
-            .when(!selected, |d| d.hover(move |s| s.bg(hover)))
             .when(candidate, |d| d.border_1().border_color(ring.opacity(0.5)))
             .when_some(dnd, |d, (value, target)| {
                 d.on_drag(value, drag::drag_chip)
@@ -659,8 +667,8 @@ impl Render for Sidebar {
                             uniform_list(
                                 "sidebar-rows",
                                 self.rows.len(),
-                                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                                    range.map(|ix| this.render_row(ix, cx)).collect::<Vec<_>>()
+                                cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
+                                    range.map(|ix| this.render_row(ix, window, cx)).collect::<Vec<_>>()
                                 }),
                             )
                             .size_full()
