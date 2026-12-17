@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/git-core", "crates/forge", "crates/updater", "crates/app"]
+members = ["crates/git-core", "crates/forge", "crates/updater", "crates/app", "crates/tui"]
 
 [workspace.package]
 edition = "2024"

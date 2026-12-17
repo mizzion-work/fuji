@@ -1,0 +1,20 @@
+[package]
+name = "fuji-tui"
+description = "fuji in the terminal: the same git engine as the fuji app, drawn with ratatui."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "fuji-tui"
+path = "src/main.rs"
+
+[dependencies]
+git-core.workspace = true
+anyhow.workspace = true
+ratatui = "0.30"
+unicode-width = "0.2"
+unicode-segmentation = "1"
+
+[dev-dependencies]
+tempfile = "3"

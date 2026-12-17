@@ -89,13 +89,26 @@ fuji uninstall          # คืนค่า diff.tool / merge.tool เดิม
 
 ถ้าแอป panic จะเขียน `crash-<เวลา>.log` (message, ตำแหน่ง, thread, backtrace, version, OS) ไว้ที่ `~/Library/Application Support/fuji/logs/` (Linux `~/.config/fuji/logs/`, Windows `%APPDATA%\fuji\logs\`) ส่วน error ที่ไม่ทำให้แอปปิด (git operation ที่ fail, `log::error!`) ไปอยู่ใน `errors.log` ในโฟลเดอร์เดียวกัน (token ใน URL ถูกซ่อน) เปิดครั้งถัดไปหลังปิดผิดปกติจะขึ้นหน้าต่างแสดง report พร้อมปุ่ม Open Logs Folder และ Copy Report ไม่มีการส่งอะไรออกไปเอง
 
+## fuji-tui (terminal)
+
+fuji เวอร์ชัน terminal ใช้ engine `git-core` ตัวเดียวกัน ไม่ต้องใช้ GPUI
+
+```sh
+cargo run -p fuji-tui -- ~/path/to/repo
+cargo install --path crates/tui   # ติดตั้ง binary fuji-tui
+```
+
+แท็บ `1` Log (graph, commit details, checkout/branch/tag/merge/rebase/revert/cherry-pick) `2` Status (stage/unstage ทั้งไฟล์, ทีละ hunk, ทีละบรรทัด, commit/amend, conflict ours/theirs) `3` Branches `4` Stash `5` Worktrees, `f`/`p`/`P` fetch/pull/push, `z`/`Z` undo/redo, `?` ดู key ทั้งหมด สถานะใช้ตัวอักษรและสัญลักษณ์ (`M A D ?`, `+ -`, `↑↓`) ไม่ใช่แค่สีแดง/เขียว, `NO_COLOR=1` ปิดสี
+
 ## Test
 
 ```sh
 cargo test -p git-core
+cargo test -p fuji-tui
 ```
 
 ## โครงสร้าง
 
 - `crates/git-core` engine เรียก `git` CLI: refs, log, graph, status, diff, staging ระดับบรรทัด, commit/amend/reword, branch, merge/rebase, interactive rebase, conflict, stash, remote, worktree, undo/redo, askpass, signed-commit verification, Git LFS
 - `crates/app` แอป GPUI (binary `fuji`)
+- `crates/tui` แอป terminal ratatui (binary `fuji-tui`)
