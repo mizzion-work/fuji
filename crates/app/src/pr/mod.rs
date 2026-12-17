@@ -36,15 +36,15 @@ use forge::{
     ChecksState, Comment, Forge, MergeMethod, PrState, PullRequest, PullRequestDetail, RemoteRepo,
     ReviewEvent, ReviewThread, User,
 };
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -57,6 +57,7 @@ use gpui_kit::{
 use crate::actions::CommandEntry;
 use crate::diff_view::lines::LineRef;
 use crate::diff_view::{DiffSource, DiffView};
+use crate::icons::IconName;
 use crate::repo_view::{CenterMode, GitOp, RefreshScope, RepoEvent, RepoView};
 use crate::theme;
 use git_ops::PrRefs;
@@ -1356,6 +1357,45 @@ fn verdict_color(v: forge::ReviewVerdict, cx: &App) -> Hsla {
     }
 }
 
+fn state_icon(pr: &PullRequest) -> IconName {
+    match pr.state {
+        PrState::Open if pr.draft => IconName::GitPullRequestDraft,
+        PrState::Open => IconName::GitPullRequest,
+        PrState::Merged => IconName::GitMerge,
+        PrState::Closed => IconName::GitPullRequestClosed,
+    }
+}
+
+/// Short label for the segmented filter control (full label in the tooltip).
+fn filter_short_label(f: ListFilter) -> &'static str {
+    match f {
+        ListFilter::ReviewRequested => "Review",
+        other => other.label(),
+    }
+}
+
+/// A branch name chip: branch icon + name, muted, truncated.
+fn branch_chip(name: &str, cx: &App) -> Div {
+    h_flex()
+        .min_w_0()
+        .max_w(px(130.))
+        .h(px(18.))
+        .px_1p5()
+        .gap_1()
+        .items_center()
+        .rounded(theme::CHIP_RADIUS)
+        .bg(theme::surface_raised(cx))
+        .text_xs()
+        .text_color(cx.theme().foreground.opacity(0.85))
+        .child(
+            Icon::new(IconName::GitBranch)
+                .size(px(11.))
+                .flex_none()
+                .text_color(cx.theme().muted_foreground),
+        )
+        .child(div().min_w_0().truncate().child(name.to_string()))
+}
+
 fn state_color(pr: &PullRequest, cx: &App) -> Hsla {
     match pr.state {
         PrState::Open if pr.draft => cx.theme().muted_foreground,
@@ -1374,64 +1414,69 @@ impl Focusable for PullRequestsPane {
 }
 
 impl PullRequestsPane {
-    fn message(&self, text: impl Into<SharedString>, cx: &App) -> Div {
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .p_4()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(text.into())
-    }
-
     fn render_phase(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match &self.phase {
-            Phase::Idle | Phase::Detecting => self
-                .message("Looking for a pull request host in the remotes…", cx)
-                .into_any_element(),
-            Phase::NoForge => self
-                .message(
+            Phase::Idle | Phase::Detecting => crate::ui::empty_state(
+                IconName::GitPullRequest,
+                "Looking for a pull request host…",
+                Some("Checking this repository's remotes.".into()),
+                cx,
+            )
+            .into_any_element(),
+            Phase::NoForge => crate::ui::empty_state(
+                IconName::GitPullRequest,
+                "No pull request host found",
+                Some(
                     "No remote points at GitHub, GitLab, Bitbucket or Azure DevOps. \
                      For a self-hosted server, add a git config section like \
-                     [forge \"git.example.com\"] type = gitlab, then refresh.",
-                    cx,
-                )
-                .child(
+                     [forge \"git.example.com\"] type = gitlab, then look again."
+                        .into(),
+                ),
+                cx,
+            )
+            .child(
+                div().pt_2().child(
                     Button::new("pr-detect-again")
                         .small()
+                        .outline()
+                        .icon(IconName::RefreshCw)
                         .label("Look Again")
                         .on_click(cx.listener(|this, _, _, cx| this.start_detect(cx))),
-                )
-                .into_any_element(),
+                ),
+            )
+            .into_any_element(),
             Phase::Choose => {
                 let rows = self.remotes.iter().enumerate().map(|(i, r)| {
                     let r2 = r.clone();
                     Button::new(("pr-remote", i))
+                        .outline()
+                        .small()
+                        .w_full()
+                        .icon(IconName::Cloud)
                         .label(logic::remote_label(r))
                         .on_click(
                             cx.listener(move |this, _, _, cx| this.connect(r2.clone(), None, cx)),
                         )
                 });
-                self.message(
-                    "Several remotes host this repository. Which one has the pull requests?",
-                    cx,
-                )
-                .child(v_flex().gap_1().children(rows))
-                .into_any_element()
-            }
-            Phase::Connecting(r) => self
-                .message(
-                    format!(
-                        "Connecting to {} ({}/{})…",
-                        logic::provider_name(r.kind),
-                        r.owner,
-                        r.name
+                crate::ui::empty_state(
+                    IconName::Cloud,
+                    "Choose a remote",
+                    Some(
+                        "Several remotes host this repository. Which one has the pull requests?"
+                            .into(),
                     ),
                     cx,
                 )
-                .into_any_element(),
+                .child(v_flex().pt_2().w(px(380.)).gap_1().children(rows))
+                .into_any_element()
+            }
+            Phase::Connecting(r) => crate::ui::empty_state(
+                IconName::GitPullRequest,
+                format!("Connecting to {}…", logic::provider_name(r.kind)),
+                Some(format!("{}/{}", r.owner, r.name).into()),
+                cx,
+            )
+            .into_any_element(),
             Phase::SignIn { repo, error } => {
                 let (repo, error) = (repo.clone(), error.clone());
                 self.render_sign_in(&repo, error, window, cx)
@@ -1448,6 +1493,7 @@ impl PullRequestsPane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = cx.theme();
+        let muted = t.muted_foreground;
         let env = forge::auth::env_vars(repo.kind).join(" or ");
         v_flex()
             .size_full()
@@ -1456,42 +1502,84 @@ impl PullRequestsPane {
             .p_4()
             .child(
                 v_flex()
-                    .w(px(460.))
+                    .w(px(480.))
                     .gap_3()
-                    .p_4()
+                    .p_5()
                     .rounded_lg()
                     .border_1()
-                    .border_color(t.border)
-                    .bg(t.background)
+                    .border_color(theme::hairline(cx))
+                    .bg(theme::surface_side(cx))
                     .text_sm()
                     .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("Sign in to {}", logic::provider_name(repo.kind))),
-                    )
-                    .child(
-                        div()
-                            .text_color(t.muted_foreground)
-                            .child(format!("{} · {}/{} (remote {})", repo.host, repo.owner, repo.name, repo.remote)),
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .child(
+                                div()
+                                    .size(px(36.))
+                                    .flex_none()
+                                    .rounded_full()
+                                    .bg(t.muted)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        Icon::new(IconName::KeyRound)
+                                            .size(px(18.))
+                                            .text_color(muted),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(format!(
+                                                "Sign in to {}",
+                                                logic::provider_name(repo.kind)
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(muted)
+                                            .truncate()
+                                            .child(format!(
+                                                "{} · {}/{} · remote {}",
+                                                repo.host, repo.owner, repo.name, repo.remote
+                                            )),
+                                    ),
+                            ),
                     )
                     .child(div().child(logic::token_help(repo)))
-                    .child(div().text_xs().text_color(t.muted_foreground).child(format!(
-                        "The token is kept in {}. Fuji also uses {env} or git's credential helper when they hold a token.",
-                        token_store::storage_name()
-                    )))
                     .when_some(error, |d, e| {
+                        let warn = theme::removed(cx);
                         d.child(
-                            div()
+                            h_flex()
+                                .gap_2()
                                 .px_2()
-                                .py_1()
-                                .rounded_sm()
+                                .py_1p5()
+                                .rounded(theme::CHIP_RADIUS)
                                 .border_1()
-                                .border_color(theme::removed(cx))
-                                .child(format!("✗ {e}")),
+                                .border_color(warn.opacity(0.6))
+                                .bg(warn.opacity(0.08))
+                                .text_xs()
+                                .child(
+                                    Icon::new(IconName::TriangleAlert)
+                                        .size(px(14.))
+                                        .flex_none()
+                                        .text_color(warn),
+                                )
+                                .child(div().min_w_0().child(e)),
                         )
                     })
                     .child(Input::new(&self.inputs.token).mask_toggle())
+                    .child(div().text_xs().text_color(muted).child(format!(
+                        "The token is kept in {}. Fuji also uses {env} or git's credential helper when they hold a token.",
+                        token_store::storage_name()
+                    )))
                     .child(
                         h_flex()
                             .gap_2()
@@ -1532,8 +1620,9 @@ impl PullRequestsPane {
                     .flex_none()
                     .w(px(LIST_W))
                     .h_full()
+                    .bg(theme::surface_side(cx))
                     .border_r_1()
-                    .border_color(cx.theme().border)
+                    .border_color(theme::hairline(cx))
                     .child(list),
             )
             .child(div().flex_1().min_w_0().h_full().child(detail))
@@ -1543,87 +1632,137 @@ impl PullRequestsPane {
     fn render_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.theme().clone();
         let session = self.session().expect("ready");
-        let who = format!(
-            "{} · {}/{} · @{}",
-            logic::provider_name(session.forge.kind()),
+        let repo_name = format!(
+            "{}/{}",
             session.forge.repo().owner,
-            session.forge.repo().name,
+            session.forge.repo().name
+        );
+        let who = format!(
+            "{} · @{}",
+            logic::provider_name(session.forge.kind()),
             session.user.login
         );
-        let chips = h_flex()
-            .gap_1()
-            .flex_wrap()
-            .children(ListFilter::ALL.into_iter().map(|f| {
+        let current = ListFilter::ALL
+            .iter()
+            .position(|f| *f == self.filter)
+            .unwrap_or(0);
+        let filters = ButtonGroup::new("pr-filters")
+            .outline()
+            .xsmall()
+            .w_full()
+            .children(ListFilter::ALL.into_iter().enumerate().map(|(i, f)| {
                 Button::new(SharedString::from(format!("pr-filter-{}", f.label())))
-                    .xsmall()
-                    .ghost()
-                    .label(f.label())
-                    .selected(self.filter == f)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_filter(f, cx)))
+                    .flex_1()
+                    .label(filter_short_label(f))
+                    .tooltip(f.label())
+                    // The check marks the chosen segment, not colour alone.
+                    .when(i == current, |b| {
+                        b.icon(Icon::new(IconName::Check).size(px(12.)))
+                    })
+                    .selected(i == current)
+            }))
+            .on_click(cx.listener(|this, on: &Vec<usize>, _, cx| {
+                if let Some(f) = on.first().and_then(|&i| ListFilter::ALL.get(i)) {
+                    this.set_filter(*f, cx);
+                }
             }));
         let header = v_flex()
             .flex_none()
-            .gap_1()
-            .p_2()
+            .gap_2()
+            .px(theme::PAD_X)
+            .pb_2()
             .border_b_1()
-            .border_color(t.border)
+            .border_color(theme::hairline(cx))
             .child(
                 h_flex()
+                    .h(theme::HEADER_H)
                     .gap_1()
+                    .items_center()
                     .child(
-                        div()
+                        v_flex()
                             .flex_1()
                             .min_w_0()
-                            .text_xs()
-                            .text_color(t.muted_foreground)
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(who),
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .truncate()
+                                    .child(repo_name),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(t.muted_foreground)
+                                    .truncate()
+                                    .child(who),
+                            ),
                     )
                     .child(
                         Button::new("pr-refresh")
                             .xsmall()
                             .ghost()
-                            .label(if self.list.loading {
-                                "Refreshing…"
-                            } else {
-                                "↻ Refresh"
-                            })
+                            .icon(IconName::RefreshCw)
+                            .loading(self.list.loading)
+                            .tooltip("Refresh")
                             .disabled(self.list.loading)
                             .on_click(cx.listener(|this, _, window, cx| this.refresh(window, cx))),
                     )
                     .child(
                         Button::new("pr-new")
                             .xsmall()
-                            .label("+ New")
+                            .outline()
+                            .icon(IconName::Plus)
+                            .label("New")
                             .tooltip("Create Pull Request… (⌘⌥N)")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_create(window, cx)),
                             ),
                     ),
             )
-            .child(chips)
-            .child(Input::new(&self.inputs.search).small().cleanable(true));
+            .child(filters)
+            .child(
+                Input::new(&self.inputs.search)
+                    .small()
+                    .cleanable(true)
+                    .prefix(
+                        Icon::new(IconName::Search)
+                            .size(px(14.))
+                            .text_color(t.muted_foreground),
+                    ),
+            );
 
         let visible = self.visible_rows(cx);
         let now = Utc::now();
         let body: AnyElement = if let Some(e) = &self.list.error
             && self.list.prs.is_empty()
         {
-            self.message(format!("✗ {e}"), cx).into_any_element()
-        } else if !self.list.loaded {
-            self.message("Loading…", cx).into_any_element()
-        } else if visible.is_empty() {
-            self.message(
-                if self.list.prs.is_empty() {
-                    "No pull requests here."
-                } else {
-                    "Nothing matches the search."
-                },
+            crate::ui::empty_state(
+                IconName::TriangleAlert,
+                "Couldn't load pull requests",
+                Some(e.clone()),
                 cx,
             )
             .into_any_element()
+        } else if !self.list.loaded {
+            crate::ui::empty_state(IconName::GitPullRequest, "Loading…", None, cx)
+                .into_any_element()
+        } else if visible.is_empty() {
+            let (title, hint) = if self.list.prs.is_empty() {
+                (
+                    format!(
+                        "No {} pull requests",
+                        filter_short_label(self.filter).to_lowercase()
+                    ),
+                    "Create one from the current branch with New.",
+                )
+            } else {
+                (
+                    "Nothing matches".to_string(),
+                    "Try other words in the search.",
+                )
+            };
+            crate::ui::empty_state(IconName::GitPullRequest, title, Some(hint.into()), cx)
+                .into_any_element()
         } else {
             let rows: Vec<AnyElement> = visible
                 .iter()
@@ -1655,91 +1794,110 @@ impl PullRequestsPane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = cx.theme();
+        let muted = t.muted_foreground;
         let selected = self.selected == Some(pr.number);
         let n = pr.number;
-        let mut meta = vec![
-            pr.author.login.clone(),
-            format!("{} → {}", pr.head_ref, pr.base_ref),
-            logic::age_text(pr.updated_at, now),
-        ];
-        if let Some(c) = pr.comments_count.filter(|c| *c > 0) {
-            meta.push(format!("{c} comment{}", if c == 1 { "" } else { "s" }));
-        }
+        let state = state_color(pr, cx);
+        let login = pr.author.login.clone();
+        let initials = crate::commit_details::initials(
+            pr.author.display_name.as_deref().unwrap_or(&login),
+            "",
+        );
+        let slot = crate::commit_details::avatar_slot("", &login);
         let checks = pr.checks.map(|s| {
             let (glyph, word) = logic::checks_badge(s);
-            div()
+            h_flex()
                 .flex_none()
+                .gap_1()
                 .text_color(checks_color(s, cx))
-                .child(format!("{glyph} {word}"))
+                .child(glyph)
+                .child(word)
         });
+        let comments = pr.comments_count.filter(|c| *c > 0);
+        let hover = t.list_hover;
         v_flex()
             .id(("pr-row", n as usize))
-            .px_2()
-            .py_1p5()
-            .gap_0p5()
+            .relative()
+            .px(theme::PAD_X)
+            .py_2()
+            .gap_1()
             .border_b_1()
-            .border_color(t.border.opacity(0.5))
+            .border_color(theme::hairline(cx).opacity(0.6))
             .cursor_pointer()
-            .when(selected, |d| d.bg(t.selection))
-            .when(!selected, |d| d.hover(|d| d.bg(t.muted.opacity(0.5))))
+            .when(selected, |d| {
+                d.bg(t.list_active)
+                    .child(crate::ui::graph_selection_bar(cx))
+            })
+            .when(!selected, |d| d.hover(move |d| d.bg(hover)))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 window.focus(&this.focus_handle, cx);
                 this.select_pr(n, cx)
             }))
             .child(
                 h_flex()
-                    .gap_1()
+                    .gap_2()
+                    .items_center()
                     .text_sm()
                     .child(
-                        div()
+                        Icon::new(state_icon(pr))
+                            .size(px(15.))
                             .flex_none()
-                            .text_color(state_color(pr, cx))
-                            .child(logic::state_glyph(pr)),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_color(t.muted_foreground)
-                            .child(format!("#{n}")),
+                            .text_color(state),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
+                            .truncate()
                             .font_weight(FontWeight::MEDIUM)
                             .child(pr.title.clone()),
                     )
-                    .when(pr.draft, |d| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .px_1()
-                                .rounded_sm()
-                                .border_1()
-                                .border_color(t.border)
-                                .text_xs()
-                                .text_color(t.muted_foreground)
-                                .child("Draft"),
-                        )
-                    }),
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(format!("#{n}")),
+                    ),
             )
             .child(
                 h_flex()
-                    .gap_2()
+                    .pl(px(23.))
+                    .gap_1p5()
+                    .items_center()
                     .text_xs()
-                    .text_color(t.muted_foreground)
+                    .text_color(muted)
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(meta.join(" · ")),
+                            .flex_none()
+                            .text_color(state)
+                            .child(logic::state_label(pr)),
                     )
+                    .child(branch_chip(&pr.head_ref, cx))
+                    .child(Icon::new(IconName::ArrowRight).size(px(11.)).flex_none())
+                    .child(branch_chip(&pr.base_ref, cx)),
+            )
+            .child(
+                h_flex()
+                    .pl(px(23.))
+                    .gap_2()
+                    .items_center()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(crate::ui::graph_avatar(initials, slot, px(16.), cx))
+                    .child(div().min_w_0().truncate().child(login))
+                    .child(div().flex_none().child(logic::age_text(pr.updated_at, now)))
+                    .child(div().flex_1())
+                    .when_some(comments, |d, c| {
+                        d.child(
+                            h_flex()
+                                .flex_none()
+                                .gap_0p5()
+                                .items_center()
+                                .child(Icon::new(IconName::MessageSquare).size(px(12.)))
+                                .child(c.to_string()),
+                        )
+                    })
                     .children(checks),
             )
             .into_any_element()
@@ -1747,66 +1905,70 @@ impl PullRequestsPane {
 
     fn render_detail(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(d) = &self.detail else {
-            return self
-                .message(
-                    "Select a pull request, or create one from the current branch.",
-                    cx,
-                )
-                .into_any_element();
+            return crate::ui::empty_state(
+                IconName::GitPullRequest,
+                "No pull request selected",
+                Some("Select one in the list, or create one from the current branch.".into()),
+                cx,
+            )
+            .into_any_element();
         };
         let Some(detail) = d.detail.clone() else {
-            let text = match &d.error {
-                Some(e) => format!("✗ {e}"),
-                None => "Loading…".into(),
-            };
-            return self.message(text, cx).into_any_element();
+            return match &d.error {
+                Some(e) => crate::ui::empty_state(
+                    IconName::TriangleAlert,
+                    "Couldn't load the pull request",
+                    Some(e.clone().into()),
+                    cx,
+                ),
+                None => crate::ui::empty_state(IconName::GitPullRequest, "Loading…", None, cx),
+            }
+            .into_any_element();
         };
         let header = self.render_detail_header(&detail, cx);
         let tab = self.tab;
+        let muted = cx.theme().muted_foreground;
         let tabs = h_flex()
+            .h(theme::HEADER_H)
             .flex_none()
-            .gap_1()
-            .px_3()
-            .py_1()
+            .gap_2()
+            .px(theme::PAD_X)
+            .items_center()
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(theme::hairline(cx))
             .child(
-                Button::new("pr-tab-conversation")
+                ButtonGroup::new("pr-tabs")
+                    .outline()
                     .xsmall()
-                    .ghost()
-                    .label("Conversation")
-                    .selected(tab == Tab::Conversation)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.tab = Tab::Conversation;
-                        cx.notify();
+                    .child(
+                        Button::new("pr-tab-conversation")
+                            .icon(IconName::MessageSquare)
+                            .label("Conversation")
+                            .selected(tab == Tab::Conversation),
+                    )
+                    .child(
+                        Button::new("pr-tab-files")
+                            .icon(IconName::FileDiff)
+                            .label(match detail.changed_files {
+                                Some(n) => format!("Files changed ({n})"),
+                                None => "Files changed".into(),
+                            })
+                            .selected(tab == Tab::Files),
+                    )
+                    .on_click(cx.listener(|this, on: &Vec<usize>, window, cx| {
+                        if on.contains(&1) {
+                            this.open_files(window, cx);
+                        } else {
+                            this.tab = Tab::Conversation;
+                            cx.notify();
+                        }
                     })),
             )
-            .child(
-                Button::new("pr-tab-files")
-                    .xsmall()
-                    .ghost()
-                    .label(match detail.changed_files {
-                        Some(n) => format!("Files changed ({n})"),
-                        None => "Files changed".into(),
-                    })
-                    .selected(tab == Tab::Files)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_files(window, cx))),
-            )
             .when(d.loading, |el| {
-                el.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("Updating…"),
-                )
+                el.child(div().text_xs().text_color(muted).child("Updating…"))
             })
             .when_some(self.busy.clone(), |el, b| {
-                el.child(
-                    div()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(b),
-                )
+                el.child(div().text_xs().text_color(muted).child(b))
             });
         let body = match tab {
             Tab::Conversation => self.render_conversation(&detail, cx),
@@ -1833,59 +1995,120 @@ impl PullRequestsPane {
             (Some(a), Some(r)) => Some((a, r)),
             _ => None,
         };
+        let state = state_color(pr, cx);
+        let name = pr
+            .author
+            .display_name
+            .clone()
+            .unwrap_or_else(|| pr.author.login.clone());
+        let initials = crate::commit_details::initials(&name, "");
+        let slot = crate::commit_details::avatar_slot("", &pr.author.login);
         v_flex()
             .flex_none()
-            .gap_1()
-            .px_3()
-            .py_2()
+            .gap_2()
+            .px(theme::PAD_X)
+            .pt_3()
+            .pb_3()
             .border_b_1()
-            .border_color(t.border)
+            .border_color(theme::hairline(cx))
             .child(
-                h_flex().gap_2().child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_lg()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("{} #{}", pr.title, pr.number)),
-                ),
+                h_flex()
+                    .gap_2()
+                    .items_start()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_base()
+                            .line_height(px(22.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(pr.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .pt(px(2.))
+                            .text_sm()
+                            .text_color(t.muted_foreground)
+                            .child(format!("#{}", pr.number)),
+                    ),
             )
             .child(
                 h_flex()
                     .gap_2()
                     .flex_wrap()
+                    .items_center()
                     .text_sm()
                     .child(
-                        div()
-                            .px_1()
-                            .rounded_sm()
+                        h_flex()
+                            .flex_none()
+                            .h(px(22.))
+                            .px_2()
+                            .gap_1()
+                            .items_center()
+                            .rounded(px(11.))
                             .border_1()
-                            .border_color(state_color(pr, cx))
-                            .text_color(state_color(pr, cx))
-                            .child(format!(
-                                "{} {}",
-                                logic::state_glyph(pr),
-                                logic::state_label(pr)
-                            )),
+                            .border_color(state.opacity(0.7))
+                            .bg(state.opacity(0.10))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(state)
+                            .child(Icon::new(state_icon(pr)).size(px(13.)))
+                            .child(logic::state_label(pr)),
                     )
-                    .child(div().child(format!(
-                        "{} wants to merge {} into {}",
-                        pr.author.display_name.as_deref().unwrap_or(&pr.author.login),
-                        pr.head_ref,
-                        pr.base_ref
-                    )))
-                    .when_some(stats, |d, (a, r)| {
-                        d.child(div().text_color(theme::added(cx)).child(format!("+{a}")))
-                            .child(div().text_color(theme::removed(cx)).child(format!("−{r}")))
-                    }),
+                    .child(crate::ui::graph_avatar(initials, slot, px(20.), cx))
+                    .child(div().font_weight(FontWeight::MEDIUM).child(name))
+                    .child(div().text_color(t.muted_foreground).child("wants to merge"))
+                    .child(branch_chip(&pr.head_ref, cx))
+                    .child(
+                        // "into <base> +n −m" wraps as one piece.
+                        h_flex()
+                            .flex_none()
+                            .gap_1p5()
+                            .items_center()
+                            .child(div().text_color(t.muted_foreground).child("into"))
+                            .child(branch_chip(&pr.base_ref, cx))
+                            .when_some(stats, |d, (a, r)| {
+                                d.child(
+                                    h_flex()
+                                        .gap_1()
+                                        .text_xs()
+                                        .font_family(t.mono_font_family.clone())
+                                        .child(
+                                            div()
+                                                .text_color(theme::added(cx))
+                                                .child(format!("+{a}")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_color(theme::removed(cx))
+                                                .child(format!("−{r}")),
+                                        ),
+                                )
+                            }),
+                    ),
             )
             .child(
                 h_flex()
-                    .gap_1()
+                    .pt_1()
+                    .gap_1p5()
                     .flex_wrap()
+                    .child(
+                        Button::new("pr-merge")
+                            .small()
+                            .primary()
+                            .icon(IconName::GitMerge)
+                            .label("Merge…")
+                            .disabled(!open || self.busy.is_some())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_merge_dialog(window, cx)
+                            })),
+                    )
                     .child(
                         Button::new("pr-checkout")
                             .small()
+                            .outline()
+                            .icon(IconName::GitBranch)
                             .label("Check Out Branch")
                             .tooltip(format!("Fetch and check out as branch pr/{}", pr.number))
                             .on_click(
@@ -1895,25 +2118,18 @@ impl PullRequestsPane {
                     .child(
                         Button::new("pr-worktree")
                             .small()
+                            .outline()
+                            .icon(IconName::FolderGit2)
                             .label("Check Out in Worktree…")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.checkout(true, window, cx)),
                             ),
                     )
                     .child(
-                        Button::new("pr-merge")
-                            .small()
-                            .primary()
-                            .label("Merge…")
-                            .disabled(!open || self.busy.is_some())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_merge_dialog(window, cx)
-                            })),
-                    )
-                    .child(
                         Button::new("pr-open-browser")
                             .small()
                             .ghost()
+                            .icon(IconName::ExternalLink)
                             .label("Open in Browser")
                             .on_click(move |_, _, cx| cx.open_url(&url)),
                     ),
@@ -1928,9 +2144,14 @@ impl PullRequestsPane {
     ) -> AnyElement {
         let t = cx.theme().clone();
         let d = self.detail.as_ref().expect("detail");
+        let hairline = theme::hairline(cx);
         let section = |title: String| {
             div()
-                .pt_2()
+                .mt_3()
+                .pt_3()
+                .pb_1()
+                .border_t_1()
+                .border_color(hairline)
                 .text_xs()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.muted_foreground)
@@ -1960,16 +2181,27 @@ impl PullRequestsPane {
             .text_sm()
             .children(detail.reviewers.iter().map(|r| {
                 let (glyph, word) = logic::verdict_badge(r.verdict);
+                let login = r.user.login.clone();
                 h_flex()
+                    .h(px(26.))
                     .gap_2()
+                    .items_center()
+                    .child(crate::ui::graph_avatar(
+                        crate::commit_details::initials(&login, ""),
+                        crate::commit_details::avatar_slot("", &login),
+                        px(18.),
+                        cx,
+                    ))
+                    .child(div().flex_1().min_w_0().truncate().child(login))
                     .child(
-                        div()
-                            .w(px(14.))
+                        h_flex()
+                            .flex_none()
+                            .gap_1()
+                            .text_xs()
                             .text_color(verdict_color(r.verdict, cx))
-                            .child(glyph),
+                            .child(glyph)
+                            .child(word),
                     )
-                    .child(div().child(r.user.login.clone()))
-                    .child(div().text_color(t.muted_foreground).child(word))
             }));
         let checks = v_flex().gap_0p5().text_sm().children(
             logic::sorted_checks(&detail.checks)
@@ -1980,7 +2212,9 @@ impl PullRequestsPane {
                     let url = c.url.clone();
                     h_flex()
                         .id(("pr-check", i))
+                        .h(px(26.))
                         .gap_2()
+                        .items_center()
                         .when_some(url, |d, url| {
                             d.cursor_pointer()
                                 .on_click(move |_, _, cx| cx.open_url(&url))
@@ -1989,6 +2223,7 @@ impl PullRequestsPane {
                             div()
                                 .flex_none()
                                 .w(px(80.))
+                                .text_xs()
                                 .text_color(checks_color(c.state, cx))
                                 .child(format!("{glyph} {word}")),
                         )
@@ -2009,15 +2244,24 @@ impl PullRequestsPane {
         let now = Utc::now();
         let comments = v_flex().gap_2().children(d.comments.iter().map(|c| {
             v_flex()
-                .gap_1()
-                .p_2()
+                .gap_1p5()
+                .px_3()
+                .py_2()
                 .rounded_md()
                 .border_1()
-                .border_color(t.border)
+                .border_color(hairline)
+                .bg(theme::surface_side(cx))
                 .child(
                     h_flex()
                         .gap_2()
+                        .items_center()
                         .text_xs()
+                        .child(crate::ui::graph_avatar(
+                            crate::commit_details::initials(&c.author.login, ""),
+                            crate::commit_details::avatar_slot("", &c.author.login),
+                            px(18.),
+                            cx,
+                        ))
                         .child(
                             div()
                                 .font_weight(FontWeight::SEMIBOLD)
@@ -2054,7 +2298,9 @@ impl PullRequestsPane {
             .child(
                 v_flex()
                     .gap_1()
-                    .p_3()
+                    .px(theme::PAD_X)
+                    .py_3()
+                    .max_w(px(860.))
                     .child(body)
                     .child(section(format!("Reviewers ({})", detail.reviewers.len())))
                     .when(detail.reviewers.is_empty(), |el| {
@@ -2077,11 +2323,17 @@ impl PullRequestsPane {
                     })
                     .child(section(format!("Comments ({})", d.comments.len())))
                     .child(comments)
-                    .child(Textarea::new(&self.inputs.comment).small())
                     .child(
-                        h_flex().justify_end().child(
+                        div()
+                            .pt_2()
+                            .child(Textarea::new(&self.inputs.comment).small()),
+                    )
+                    .child(
+                        h_flex().pt_1().justify_end().child(
                             Button::new("pr-add-comment")
                                 .small()
+                                .primary()
+                                .icon(IconName::MessageSquare)
                                 .label("Comment")
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.add_comment(window, cx)),
@@ -2095,22 +2347,30 @@ impl PullRequestsPane {
     fn render_files(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match &self.files {
             Files::Idle | Files::Fetching => {
-                return self
-                    .message("Fetching the pull request's commits…", cx)
-                    .into_any_element();
+                return crate::ui::empty_state(
+                    IconName::CloudDownload,
+                    "Fetching the pull request's commits…",
+                    None,
+                    cx,
+                )
+                .into_any_element();
             }
             Files::Failed => {
-                return self
-                    .message("Couldn't fetch the pull request's commits.", cx)
-                    .child(
-                        Button::new("pr-fetch-again")
-                            .small()
-                            .label("Try Again")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.fetch_files(window, cx)),
-                            ),
-                    )
-                    .into_any_element();
+                return crate::ui::empty_state(
+                    IconName::TriangleAlert,
+                    "Couldn't fetch the pull request's commits",
+                    None,
+                    cx,
+                )
+                .child(
+                    Button::new("pr-fetch-again")
+                        .small()
+                        .outline()
+                        .icon(IconName::RefreshCw)
+                        .label("Try Again")
+                        .on_click(cx.listener(|this, _, window, cx| this.fetch_files(window, cx))),
+                )
+                .into_any_element();
             }
             Files::Ready(_) => {}
         }
@@ -2124,7 +2384,8 @@ impl PullRequestsPane {
                     .flex_none()
                     .h(px(300.))
                     .border_t_1()
-                    .border_color(cx.theme().border)
+                    .border_color(theme::hairline(cx))
+                    .bg(theme::surface_side(cx))
                     .overflow_y_scrollbar()
                     .child(review),
             )
@@ -2148,13 +2409,16 @@ impl PullRequestsPane {
         let resolved = thread.resolved;
         v_flex()
             .gap_1()
-            .p_2()
+            .px_3()
+            .py_2()
             .rounded_md()
             .border_1()
-            .border_color(t.border)
+            .border_color(theme::hairline(cx))
+            .bg(theme::surface_side(cx))
             .child(
                 h_flex()
                     .gap_2()
+                    .items_center()
                     .text_xs()
                     .child(
                         div()
@@ -2358,8 +2622,9 @@ impl PullRequestsPane {
             );
         let show_outdated = self.show_outdated;
         v_flex()
-            .gap_1()
-            .p_2()
+            .gap_1p5()
+            .px(theme::PAD_X)
+            .py_2()
             .child(composer)
             .child(section(format!("Threads in this diff ({})", inline.len())))
             .children(
@@ -2457,12 +2722,24 @@ impl PullRequestsPane {
             .child(
                 v_flex()
                     .gap_2()
-                    .p_3()
+                    .px(theme::PAD_X)
+                    .py_3()
+                    .max_w(px(720.))
                     .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("New Pull Request"),
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                Icon::new(IconName::GitPullRequestArrow)
+                                    .size(px(18.))
+                                    .text_color(theme::accent(cx)),
+                            )
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("New Pull Request"),
+                            ),
                     )
                     .child(div().text_sm().child(format!(
                         "From branch {} (pushed first if it has no upstream).",

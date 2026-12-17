@@ -204,16 +204,6 @@ pub fn state_label(pr: &PullRequest) -> &'static str {
     }
 }
 
-/// Glyph for a PR state (paired with [`state_label`]).
-pub fn state_glyph(pr: &PullRequest) -> &'static str {
-    match pr.state {
-        PrState::Open if pr.draft => "◌",
-        PrState::Open => "○",
-        PrState::Merged => "⇄",
-        PrState::Closed => "⊘",
-    }
-}
-
 /// Error text for the user; rate limits say when they lift.
 pub fn forge_error_text(e: &forge::Error, now: DateTime<Utc>) -> String {
     match e {

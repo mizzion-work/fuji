@@ -34,16 +34,19 @@ use git_core::log::{
     ChangeStatus, ChangedFile, Commit, CommitDetails as CoreDetails, RefKind, RefLabel,
 };
 use git_core::{Oid, Repo};
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::resizable::{ResizableState, resizable_panel, v_resizable};
+use gpui_kit::component::resizable::{
+    ResizablePanelEvent, ResizableState, resizable_panel, v_resizable,
+};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, Selectable as _, Sizable as _, WindowExt as _, h_flex,
-    v_flex,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -54,13 +57,16 @@ use gpui_kit::{
 };
 
 use crate::diff_view::{DiffSource, DiffView};
+use crate::icons::IconName;
 use crate::model::DetailKind;
 use crate::repo_view::{FileOrigin, GitOp, RefreshScope, RepoEvent, RepoView, Selection};
 use crate::{blame_view, dialogs, file_history, theme};
 
 /// The object id of git's empty tree (diffs against "nothing").
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-const FILE_ROW_HEIGHT: f32 = 24.;
+const FILE_ROW_HEIGHT: f32 = 26.;
+/// The commit header scrolls beyond this height.
+const HEADER_MAX_H: f32 = 300.;
 const TREE_INDENT: f32 = 14.;
 
 // ===========================================================================
@@ -428,17 +434,33 @@ impl FileEntry {
     pub fn is_deleted(&self) -> bool {
         self.status == ChangeStatus::Deleted
     }
+}
 
-    /// `+12 −3`, `binary`, or empty for pure renames.
-    pub fn stats_label(&self) -> String {
-        if self.binary {
-            "binary".into()
-        } else if self.additions == 0 && self.deletions == 0 {
-            String::new()
-        } else {
-            format!("+{} −{}", self.additions, self.deletions)
-        }
+/// `2026-12-17 02:32` from an absolute time label (`2026-12-17 02:32:10 +0700`
+/// or `2026-12-17 02:32 +00:00`): date and minutes only.
+pub fn short_date(absolute: &str) -> String {
+    let mut parts = absolute.split_whitespace();
+    match (parts.next(), parts.next()) {
+        (Some(d), Some(t)) => format!("{d} {}", t.get(..5).unwrap_or(t)),
+        _ => absolute.to_string(),
     }
+}
+
+/// The folder part of a path (`src/ui` for `src/ui/main.rs`), empty at the
+/// top level.
+pub fn parent_dir(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
+/// Height of the details pane's top half (header + changed files) that
+/// shows the whole header and every file, but at most 60% of the pane (at
+/// least 240px of it) so the diff keeps room.
+pub fn fit_top_height(header: f32, file_rows: usize, container: f32) -> f32 {
+    // Title strip, filter field, bottom padding.
+    let chrome = 32.0 + if file_rows > 1 { 34.0 } else { 0.0 } + 6.0;
+    let want = header + chrome + file_rows.max(1) as f32 * FILE_ROW_HEIGHT;
+    let cap = (container * 0.6).max(240.0_f32.min(container - 120.0));
+    want.min(cap).max(140.0)
 }
 
 /// Indices of `files` matching every whitespace-separated term of `query`
@@ -784,9 +806,10 @@ pub fn branches_containing(repo: &Repo, oid: &Oid) -> git_core::Result<Vec<Strin
         if let Some(b) = line.strip_prefix("refs/heads/") {
             locals.push(b.to_string());
         } else if let Some(r) = line.strip_prefix("refs/remotes/")
-            && !r.ends_with("/HEAD") {
-                remotes.push(r.to_string());
-            }
+            && !r.ends_with("/HEAD")
+        {
+            remotes.push(r.to_string());
+        }
     }
     locals.sort();
     remotes.sort();
@@ -1031,6 +1054,14 @@ pub struct CommitDetails {
     /// File selected in multi-commit mode (index into the files).
     multi_file: Option<usize>,
     contains: Contains,
+    /// Measured height of the header (set while painting).
+    header_h: std::rc::Rc<std::cell::Cell<f32>>,
+    /// The split follows the content until the user drags it.
+    auto_split: bool,
+    /// What the split was last fitted to: (load key, header px, rows) and
+    /// the size it got.
+    fitted: Option<(Option<LoadKey>, i32, usize)>,
+    fitted_size: Option<f32>,
     _load: Option<Task<()>>,
     _contains_task: Option<Task<()>>,
     _subs: Vec<Subscription>,
@@ -1075,10 +1106,23 @@ impl CommitDetails {
                 }
             }),
         ];
+        let split = cx.new(|_| ResizableState::default());
+        let mut subs = subs;
+        subs.push(
+            cx.subscribe(&split, |this, split, _: &ResizablePanelEvent, cx| {
+                // A size we did not set ourselves: the user dragged the divider.
+                let now = split.read(cx).sizes().first().map(|s| f32::from(*s));
+                if let (Some(now), Some(fit)) = (now, this.fitted_size)
+                    && (now - fit).abs() > 1.5
+                {
+                    this.auto_split = false;
+                }
+            }),
+        );
         Self {
             repo,
             diff,
-            split: cx.new(|_| ResizableState::default()),
+            split,
             filter,
             filter_text: String::new(),
             focus: cx.focus_handle(),
@@ -1090,6 +1134,10 @@ impl CommitDetails {
             rows: Vec::new(),
             multi_file: None,
             contains: Contains::NotLoaded,
+            header_h: Default::default(),
+            auto_split: true,
+            fitted: None,
+            fitted_size: None,
             _load: None,
             _contains_task: None,
             _subs: subs,
@@ -1429,67 +1477,76 @@ impl CommitDetails {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let mono = theme.mono_font_family.clone();
-        let link = theme.link;
-        let border = theme.border;
-        let bg = theme.background;
+        let link = theme::accent(cx);
+        let fg = theme.foreground;
+        let (lane, refs) = {
+            let model = self.repo.read(cx).model();
+            let lane = model
+                .commit_row(&h.oid)
+                .and_then(|r| model.graph.rows.get(r))
+                .map_or(0, |g| g.color);
+            let refs = model
+                .commit(&h.oid)
+                .map(|c| ref_pills(&c.refs))
+                .unwrap_or_default();
+            (lane, refs)
+        };
+        let lane = theme::lane(lane, cx);
 
-        let avatar = |p: &Person, size: f32, cx: &App| {
-            div()
-                .flex_none()
-                .size(px(size))
-                .rounded_full()
-                .bg(theme::lane(p.slot, cx))
-                .text_color(bg)
-                .text_xs()
-                .font_weight(gpui_kit::FontWeight::BOLD)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(p.initials.clone())
-        };
-        let person = |p: &Person, cx: &App| {
-            h_flex().gap_2().child(avatar(p, 30., cx)).child(
-                v_flex()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .child(p.name.clone()),
-                    )
-                    .child(div().text_xs().text_color(muted).child(p.email.clone())),
-            )
-        };
-        let date_line = |label: &str, t: &TimeLabel| {
+        let kv = |label: &str, cx: &App| {
             h_flex()
-                .gap_1()
+                .min_h(px(22.))
+                .gap_2()
+                .items_center()
+                .child(crate::ui::graph_kv_label(label.to_string(), cx))
+        };
+        let date_value = |t: &TimeLabel| {
+            h_flex()
+                .min_w_0()
+                .gap_1p5()
                 .text_xs()
-                .child(div().w(px(70.)).text_color(muted).child(label.to_string()))
-                .child(div().child(t.relative.clone()))
-                .child(div().text_color(muted).child(format!("· {}", t.absolute)))
+                .child(div().flex_none().text_color(fg).child(t.relative.clone()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(muted)
+                        .child(t.absolute.clone()),
+                )
         };
 
-        let mut col = v_flex().gap_2().p_3();
+        let mut col = v_flex().gap_3().px(theme::PAD_X).pt_3().pb_3();
 
         if let Some(s) = stash {
             col = col.child(
                 h_flex()
                     .gap_2()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(format!("stash@{{{}}}", s.index))
-                    .when_some(s.branch.clone(), |d, b| d.child(format!("on {b}"))),
+                    .items_center()
+                    .child(crate::ui::graph_ref_chip(
+                        IconName::Archive,
+                        format!("stash@{{{}}}", s.index),
+                        lane,
+                        crate::ui::GraphChipFill::Neutral,
+                        true,
+                        cx,
+                    ))
+                    .when_some(s.branch.clone(), |d, b| {
+                        d.child(div().text_xs().text_color(muted).child(format!("on {b}")))
+                    }),
             );
         }
+        // Summary: wraps, semibold.
         col = col.child(
             div()
-                .text_lg()
+                .text_base()
+                .line_height(px(22.))
                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(fg)
                 .child(h.subject.clone()),
         );
         if !h.body.trim().is_empty() {
             col = col.child(
-                div().text_sm().child(
+                div().text_sm().text_color(fg.opacity(0.9)).child(
                     TextView::markdown(
                         SharedString::from(format!("body-{}", h.oid)),
                         h.body_markdown.clone(),
@@ -1498,53 +1555,130 @@ impl CommitDetails {
                 ),
             );
         }
+        // Author: avatar, name, email, relative date.
+        let authored_abs = h.authored.absolute.clone();
+        col = col.child(
+            h_flex()
+                .gap_2p5()
+                .items_center()
+                .child(crate::ui::graph_avatar(
+                    h.author.initials.clone(),
+                    h.author.slot,
+                    px(32.),
+                    cx,
+                ))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .truncate()
+                                .child(h.author.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(muted)
+                                .truncate()
+                                .child(h.author.email.clone()),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .id("authored")
+                        .flex_none()
+                        .items_end()
+                        .text_xs()
+                        .child(div().text_color(fg).child(h.authored.relative.clone()))
+                        .child(
+                            div()
+                                .text_color(muted)
+                                .child(short_date(&h.authored.absolute)),
+                        )
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(format!("Authored {authored_abs}")).build(window, cx)
+                        }),
+                ),
+        );
         if let Some(s) = stash {
             let index = s.index;
             col = col.child(
                 h_flex()
-                    .gap_2()
-                    .child(self.stash_button("stash-apply", "Apply", index, StashOp::Apply, cx))
-                    .child(self.stash_button("stash-pop", "Pop", index, StashOp::Pop, cx))
-                    .child(self.stash_button("stash-branch", "Branch…", index, StashOp::Branch, cx))
-                    .child(self.stash_button("stash-drop", "Drop…", index, StashOp::Drop, cx)),
+                    .gap_1()
+                    .flex_wrap()
+                    .child(
+                        self.stash_button("stash-apply", "Apply", index, StashOp::Apply, cx)
+                            .icon(IconName::ArchiveRestore)
+                            .primary(),
+                    )
+                    .child(
+                        self.stash_button("stash-pop", "Pop", index, StashOp::Pop, cx)
+                            .outline(),
+                    )
+                    .child(
+                        self.stash_button("stash-branch", "Branch…", index, StashOp::Branch, cx)
+                            .icon(IconName::GitBranchPlus)
+                            .outline(),
+                    )
+                    .child(
+                        self.stash_button("stash-drop", "Drop…", index, StashOp::Drop, cx)
+                            .ghost(),
+                    ),
             );
         }
-        col = col
-            .child(person(&h.author, cx))
-            .child(date_line("Authored", &h.authored));
+
+        // Key / value grid.
+        let mut grid = v_flex()
+            .gap_0p5()
+            .pt_2()
+            .border_t_1()
+            .border_color(theme::hairline(cx));
         if let Some(c) = &h.committer {
-            col = col.child(
-                h_flex()
-                    .gap_1()
-                    .text_xs()
-                    .child(div().w(px(70.)).text_color(muted).child("Committer"))
-                    .child(avatar(c, 18., cx))
-                    .child(div().child(c.name.clone()))
-                    .child(div().text_color(muted).child(format!("<{}>", c.email))),
+            grid = grid.child(
+                kv("Committer", cx)
+                    .child(crate::ui::graph_avatar(
+                        c.initials.clone(),
+                        c.slot,
+                        px(18.),
+                        cx,
+                    ))
+                    .child(div().text_xs().flex_none().child(c.name.clone()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(muted)
+                            .child(c.email.clone()),
+                    ),
             );
         }
         if let Some(t) = &h.committed {
-            col = col.child(date_line("Committed", t));
+            grid = grid.child(kv("Committed", cx).child(date_value(t)));
         }
 
         // SHA + copy.
         let sha = h.oid.to_string();
-        col = col.child(
-            h_flex()
-                .gap_1()
-                .text_xs()
+        grid = grid.child(
+            kv(if stash.is_some() { "Stash" } else { "Commit" }, cx)
                 .child(
                     div()
-                        .w(px(70.))
-                        .text_color(muted)
-                        .child(if stash.is_some() { "Stash" } else { "Commit" }),
+                        .min_w_0()
+                        .truncate()
+                        .text_xs()
+                        .font_family(mono.clone())
+                        .text_color(fg)
+                        .child(sha.clone()),
                 )
-                .child(div().font_family(mono.clone()).child(sha.clone()))
                 .child(
                     Button::new("copy-sha")
-                        .label("Copy")
+                        .icon(IconName::Copy)
                         .xsmall()
                         .ghost()
+                        .tooltip("Copy SHA")
                         .on_click(move |_, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(sha.clone()))
                         }),
@@ -1554,100 +1688,112 @@ impl CommitDetails {
         // Parents.
         if !h.parents.is_empty() {
             let repo = self.repo.clone();
-            col = col.child(
-                h_flex()
-                    .gap_2()
-                    .text_xs()
-                    .child(
-                        div()
-                            .w(px(70.))
-                            .text_color(muted)
-                            .child(if h.parents.len() > 1 {
-                                "Parents"
-                            } else {
-                                "Parent"
-                            }),
-                    )
-                    .children(h.parents.iter().enumerate().map(|(i, p)| {
-                        let repo = repo.clone();
-                        let oid = p.clone();
-                        div()
-                            .id(("parent", i))
-                            .font_family(mono.clone())
-                            .text_color(link)
-                            .cursor_pointer()
-                            .hover(|s| s.underline())
-                            .child(p.short().to_string())
-                            .on_click(move |_, _, cx| {
-                                let oid = oid.clone();
-                                repo.update(cx, |rv, cx| rv.reveal(oid, cx));
-                            })
-                    })),
+            grid = grid.child(
+                kv(
+                    if h.parents.len() > 1 {
+                        "Parents"
+                    } else {
+                        "Parent"
+                    },
+                    cx,
+                )
+                .children(h.parents.iter().enumerate().map(|(i, p)| {
+                    let repo = repo.clone();
+                    let oid = p.clone();
+                    h_flex()
+                        .id(("parent", i))
+                        .gap_1()
+                        .items_center()
+                        .text_xs()
+                        .font_family(mono.clone())
+                        .text_color(link)
+                        .cursor_pointer()
+                        .hover(|s| s.underline())
+                        .child(Icon::new(IconName::GitCommitHorizontal).size(px(12.)))
+                        .child(p.short().to_string())
+                        .tooltip(|window, cx| Tooltip::new("Show this commit").build(window, cx))
+                        .on_click(move |_, _, cx| {
+                            let oid = oid.clone();
+                            repo.update(cx, |rv, cx| rv.reveal(oid, cx));
+                        })
+                })),
             );
         }
 
         // Refs pointing here.
-        let refs = self
-            .repo
-            .read(cx)
-            .model()
-            .commit(&h.oid)
-            .map(|c| ref_pills(&c.refs))
-            .unwrap_or_default();
+        let on_branch = refs
+            .iter()
+            .any(|r| r.kind == RefKind::LocalBranch && r.is_head);
+        let refs: Vec<&RefPill> = refs
+            .iter()
+            .filter(|r| !(on_branch && r.kind == RefKind::Head))
+            .collect();
         if !refs.is_empty() {
-            col = col.child(
-                h_flex()
-                    .gap_1()
-                    .flex_wrap()
-                    .text_xs()
-                    .child(div().w(px(70.)).text_color(muted).child("Refs"))
-                    .children(refs.iter().map(|r| ref_pill(r, border, cx))),
+            grid = grid.child(
+                kv("Refs", cx).py_0p5().child(
+                    h_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .flex_wrap()
+                        .children(refs.iter().map(|r| ref_pill(r, lane, cx))),
+                ),
             );
         }
 
         // Contained in (lazy).
         if stash.is_none() {
-            let row = h_flex()
-                .gap_1()
-                .flex_wrap()
-                .text_xs()
-                .child(div().w(px(70.)).text_color(muted).child("Branches"));
-            let row = match &self.contains {
-                Contains::NotLoaded => row.child(
-                    Button::new("contains")
-                        .label("Show branches containing")
-                        .xsmall()
-                        .outline()
-                        .on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.load_contains(cx)),
-                        ),
-                ),
-                Contains::Loading => row.child(div().text_color(muted).child("Searching…")),
-                Contains::Failed(e) => {
-                    row.child(div().text_color(theme::conflict(cx)).child(e.clone()))
-                }
-                Contains::Loaded(b) if b.is_empty() => {
-                    row.child(div().text_color(muted).child("Not on any branch"))
-                }
-                Contains::Loaded(b) => row.children(b.iter().map(|name| {
-                    let kind = if name.contains('/') && !self.is_local_branch(name, cx) {
-                        RefKind::RemoteBranch
-                    } else {
-                        RefKind::LocalBranch
-                    };
-                    ref_pill(
-                        &RefPill {
-                            kind,
-                            name: name.clone(),
-                            is_head: false,
-                        },
-                        border,
-                        cx,
-                    )
-                })),
+            let value: AnyElement = match &self.contains {
+                Contains::NotLoaded => Button::new("contains")
+                    .label("Show Branches")
+                    .icon(IconName::GitBranch)
+                    .xsmall()
+                    .outline()
+                    .tooltip("Find the branches that contain this commit")
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.load_contains(cx)))
+                    .into_any_element(),
+                Contains::Loading => div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child("Searching…")
+                    .into_any_element(),
+                Contains::Failed(e) => div()
+                    .text_xs()
+                    .text_color(theme::conflict(cx))
+                    .child(e.clone())
+                    .into_any_element(),
+                Contains::Loaded(b) if b.is_empty() => div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child("Not on any branch")
+                    .into_any_element(),
+                Contains::Loaded(b) => h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .flex_wrap()
+                    .children(b.iter().map(|name| {
+                        let kind = if name.contains('/') && !self.is_local_branch(name, cx) {
+                            RefKind::RemoteBranch
+                        } else {
+                            RefKind::LocalBranch
+                        };
+                        ref_pill(
+                            &RefPill {
+                                kind,
+                                name: name.clone(),
+                                is_head: false,
+                            },
+                            lane,
+                            cx,
+                        )
+                    }))
+                    .into_any_element(),
             };
-            col = col.child(row);
+            grid = grid.child(kv("Branches", cx).py_0p5().child(value));
         }
+        col = col.child(grid);
+
         col.into_any_element()
     }
 
@@ -1684,9 +1830,9 @@ impl CommitDetails {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let mono = theme.mono_font_family.clone();
-        let mut col = v_flex().gap_2().p_3().child(
+        let mut col = v_flex().gap_2().px(theme::PAD_X).py_3().child(
             div()
-                .text_lg()
+                .text_base()
                 .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                 .child(format!("{} commits selected", s.count)),
         );
@@ -1696,7 +1842,7 @@ impl CommitDetails {
                 h_flex()
                     .gap_2()
                     .text_xs()
-                    .child(div().w(px(70.)).text_color(muted).child("Range"))
+                    .child(crate::ui::graph_kv_label("Range", cx))
                     .child(div().font_family(mono).child(range)),
             );
         }
@@ -1706,7 +1852,7 @@ impl CommitDetails {
                 h_flex()
                     .gap_2()
                     .text_xs()
-                    .child(div().w(px(70.)).text_color(muted).child("Dates"))
+                    .child(crate::ui::graph_kv_label("Dates", cx))
                     .child(format!(
                         "{} – {}",
                         relative_time(from, now),
@@ -1719,7 +1865,7 @@ impl CommitDetails {
                 .gap_2()
                 .flex_wrap()
                 .text_xs()
-                .child(div().w(px(70.)).text_color(muted).child("Authors"))
+                .child(crate::ui::graph_kv_label("Authors", cx))
                 .children(s.authors.iter().map(|(name, n)| {
                     div().child(if *n == 1 {
                         name.clone()
@@ -1757,8 +1903,9 @@ impl CommitDetails {
         let Some(row) = self.rows.get(row_ix) else {
             return div().into_any_element();
         };
-        let indent = px(8. + row.depth as f32 * TREE_INDENT);
+        let indent = theme::PAD_X + px(row.depth as f32 * TREE_INDENT);
         let hover = theme.list_hover;
+        let muted = theme.muted_foreground;
         match &row.kind {
             FileRowKind::Dir {
                 path,
@@ -1769,24 +1916,34 @@ impl CommitDetails {
                 let p = path.clone();
                 h_flex()
                     .id(("dir-row", row_ix))
+                    .w_full()
                     .h(px(FILE_ROW_HEIGHT))
                     .pl(indent)
-                    .pr_2()
-                    .gap_1()
+                    .pr(theme::PAD_X)
+                    .gap_1p5()
+                    .items_center()
                     .text_sm()
-                    .text_color(theme.muted_foreground)
+                    .text_color(muted)
                     .hover(move |s| s.bg(hover))
-                    .child(div().w(px(12.)).child(if *collapsed { "▸" } else { "▾" }))
+                    .child(
+                        Icon::new(if *collapsed {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .size(px(14.))
+                        .flex_none(),
+                    )
+                    .child(Icon::new(IconName::Folder).size(px(14.)).flex_none())
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(format!("{label}/")),
+                            .truncate()
+                            .text_color(theme.foreground)
+                            .child(label.clone()),
                     )
-                    .child(div().text_xs().child(files.to_string()))
+                    .child(crate::ui::chip(files.to_string(), cx).flex_none())
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if !this.collapsed.remove(&p) {
                             this.collapsed.insert(p.clone());
@@ -1803,36 +1960,40 @@ impl CommitDetails {
                 };
                 let is_sel = selected == Some(ix);
                 let color = theme::change_status(f.status, cx);
-                let name = if self.tree {
-                    f.file_name().to_string()
-                } else {
-                    f.path.clone()
-                };
-                let rename = f.old_path.as_ref().map(|o| {
-                    if self.tree {
-                        format!("← {o}")
-                    } else {
-                        format!("{o} → ")
-                    }
-                });
-                let stats = f.stats_label();
+                let name = f.file_name().to_string();
+                // List mode: the folder follows the name, muted.
+                let dir = (!self.tree)
+                    .then(|| parent_dir(&f.path).to_string())
+                    .filter(|d| !d.is_empty());
+                let rename = f.old_path.as_ref().map(|o| format!("← {o}"));
                 let (added, removed) = (theme::added(cx), theme::removed(cx));
                 let target = self.file_target(ix);
                 let repo = self.repo.clone();
                 let active = theme.list_active;
                 h_flex()
                     .id(("file-row", ix))
+                    .relative()
+                    .w_full()
                     .h(px(FILE_ROW_HEIGHT))
                     .pl(indent)
-                    .pr_2()
+                    .pr(theme::PAD_X)
                     .gap_2()
+                    .items_center()
                     .text_sm()
-                    .when(is_sel, |d| d.bg(active))
+                    .when(is_sel, |d| {
+                        d.bg(active).child(crate::ui::graph_selection_bar(cx))
+                    })
                     .when(!is_sel, |d| d.hover(move |s| s.bg(hover)))
                     .child(
                         div()
-                            .w(px(16.))
+                            .w(px(18.))
+                            .h(px(18.))
                             .flex_none()
+                            .rounded(px(4.))
+                            .bg(color.opacity(0.14))
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .text_xs()
                             .font_weight(gpui_kit::FontWeight::BOLD)
                             .text_color(color)
@@ -1842,53 +2003,68 @@ impl CommitDetails {
                         h_flex()
                             .flex_1()
                             .min_w_0()
+                            .gap_1p5()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .when_some(rename.clone().filter(|_| !self.tree), |d, r| {
-                                d.child(div().text_color(theme.muted_foreground).child(r))
-                            })
-                            .child(div().overflow_hidden().text_ellipsis().child(name))
-                            .when_some(rename.filter(|_| self.tree), |d, r| {
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .max_w_full()
+                                    .truncate()
+                                    .when(f.is_deleted(), |d| d.line_through())
+                                    .child(name),
+                            )
+                            .when_some(dir, |d, dir| {
                                 d.child(
                                     div()
-                                        .pl_1()
+                                        .min_w_0()
+                                        .truncate()
                                         .text_xs()
-                                        .text_color(theme.muted_foreground)
+                                        .text_color(muted)
+                                        .child(dir),
+                                )
+                            })
+                            .when_some(rename, |d, r| {
+                                d.child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_xs()
+                                        .text_color(muted)
                                         .child(r),
                                 )
                             })
                             .when(f.untracked, |d| {
+                                d.child(crate::ui::chip("untracked", cx).flex_none())
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .gap_1()
+                            .justify_end()
+                            .text_xs()
+                            .font_family(theme.mono_font_family.clone())
+                            .when(f.binary, |d| d.text_color(muted).child("binary"))
+                            .when(!f.binary && (f.additions > 0 || f.deletions > 0), |d| {
                                 d.child(
                                     div()
-                                        .pl_1()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child("untracked"),
+                                        .min_w(px(30.))
+                                        .flex()
+                                        .justify_end()
+                                        .text_color(if f.additions > 0 { added } else { muted })
+                                        .child(format!("+{}", f.additions)),
+                                )
+                                .child(
+                                    div()
+                                        .min_w(px(30.))
+                                        .flex()
+                                        .justify_end()
+                                        .text_color(if f.deletions > 0 { removed } else { muted })
+                                        .child(format!("−{}", f.deletions)),
                                 )
                             }),
                     )
-                    .when(!stats.is_empty(), |d| {
-                        let binary = f.binary;
-                        d.child(
-                            h_flex()
-                                .flex_none()
-                                .gap_1()
-                                .text_xs()
-                                .when(binary, |d| {
-                                    d.text_color(theme.muted_foreground).child(stats.clone())
-                                })
-                                .when(!binary, |d| {
-                                    d.child(
-                                        div().text_color(added).child(format!("+{}", f.additions)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_color(removed)
-                                            .child(format!("−{}", f.deletions)),
-                                    )
-                                }),
-                        )
-                    })
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         window.focus(&this.focus, cx);
                         this.select_file(ix, cx);
@@ -1904,6 +2080,7 @@ impl CommitDetails {
 
     fn render_files(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        let muted = theme.muted_foreground;
         let count = self.files().len();
         let shown = self
             .rows
@@ -1911,61 +2088,82 @@ impl CommitDetails {
             .filter(|r| matches!(r.kind, FileRowKind::File(_)))
             .count();
         let label = if shown == count {
-            format!("{count} file{}", if count == 1 { "" } else { "s" })
+            count.to_string()
         } else {
             format!("{shown} of {count}")
         };
-        let toolbar = h_flex()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .border_t_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex_1()
-                    .child(Input::new(&self.filter).small().cleanable(true)),
-            )
+        let (adds, dels) = self.files().iter().fold((0u64, 0u64), |(a, d), f| {
+            (a + f.additions as u64, d + f.deletions as u64)
+        });
+        let mode = ButtonGroup::new("files-mode")
+            .outline()
+            .xsmall()
             .child(
                 Button::new("files-list")
-                    .label("List")
-                    .xsmall()
-                    .ghost()
-                    .selected(!self.tree)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.tree = false;
-                        this.rebuild_rows();
-                        cx.notify();
-                    })),
+                    .icon(IconName::Rows2)
+                    .tooltip("List")
+                    .selected(!self.tree),
             )
             .child(
                 Button::new("files-tree")
-                    .label("Tree")
-                    .xsmall()
-                    .ghost()
-                    .selected(self.tree)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.tree = true;
-                        this.rebuild_rows();
-                        cx.notify();
-                    })),
+                    .icon(IconName::ListTree)
+                    .tooltip("Tree")
+                    .selected(self.tree),
             )
+            .on_click(cx.listener(|this, on: &Vec<usize>, _, cx| {
+                this.tree = on.contains(&1);
+                this.rebuild_rows();
+                cx.notify();
+            }));
+        let title = h_flex()
+            .h(px(32.))
+            .flex_none()
+            .px(theme::PAD_X)
+            .gap_2()
+            .items_center()
+            .border_t_1()
+            .border_color(theme::hairline(cx))
             .child(
                 div()
                     .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(label),
-            );
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child("Changed files"),
+            )
+            .child(crate::ui::chip(label, cx))
+            .when(adds + dels > 0, |d| {
+                d.child(
+                    h_flex()
+                        .gap_1()
+                        .text_xs()
+                        .font_family(theme.mono_font_family.clone())
+                        .child(div().text_color(theme::added(cx)).child(format!("+{adds}")))
+                        .child(
+                            div()
+                                .text_color(theme::removed(cx))
+                                .child(format!("−{dels}")),
+                        ),
+                )
+            })
+            .child(div().flex_1())
+            .child(mode);
+        let filter = div().flex_none().px(theme::PAD_X).pb_1p5().child(
+            Input::new(&self.filter)
+                .small()
+                .cleanable(true)
+                .prefix(Icon::new(IconName::Search).size(px(14.)).text_color(muted)),
+        );
         let rows = self.rows.len();
         let list = if rows == 0 {
             div()
-                .p_3()
+                .px(theme::PAD_X)
+                .py_3()
                 .text_sm()
-                .text_color(theme.muted_foreground)
+                .text_color(muted)
                 .child(if count == 0 {
                     "No changed files"
                 } else {
-                    "No matches"
+                    "No files match the filter"
                 })
                 .into_any_element()
         } else {
@@ -1985,12 +2183,14 @@ impl CommitDetails {
         };
         v_flex()
             .size_full()
-            .child(toolbar)
+            .child(title)
+            .when(count > 1, |d| d.child(filter))
             .child(
                 div()
                     .id("commit-files-box")
                     .flex_1()
                     .min_h_0()
+                    .pb_1()
                     .track_focus(&self.focus)
                     .on_key_down(cx.listener(Self::on_key))
                     .child(list),
@@ -1999,28 +2199,17 @@ impl CommitDetails {
     }
 }
 
-fn ref_pill(r: &RefPill, border: Hsla, cx: &App) -> AnyElement {
-    let (prefix, color) = match r.kind {
-        RefKind::Head => ("", theme::modified(cx)),
-        RefKind::LocalBranch => ("", theme::added(cx)),
-        RefKind::RemoteBranch => ("", theme::lane(2, cx)),
-        RefKind::Tag => ("tag ", theme::lane(3, cx)),
-        RefKind::Stash => ("", cx.theme().muted_foreground),
+fn ref_pill(r: &RefPill, lane: Hsla, cx: &App) -> AnyElement {
+    use crate::ui::GraphChipFill as Fill;
+    let (icon, fill, dashed) = match r.kind {
+        RefKind::Head => (IconName::CircleDot, Fill::Solid, false),
+        RefKind::LocalBranch if r.is_head => (IconName::GitBranch, Fill::Solid, false),
+        RefKind::LocalBranch => (IconName::GitBranch, Fill::Lane, false),
+        RefKind::RemoteBranch => (IconName::Cloud, Fill::Lane, true),
+        RefKind::Tag => (IconName::Tag, Fill::Neutral, false),
+        RefKind::Stash => (IconName::Archive, Fill::Neutral, true),
     };
-    let text = if r.is_head {
-        format!("● {}", r.name)
-    } else {
-        format!("{prefix}{}", r.name)
-    };
-    div()
-        .px_1p5()
-        .rounded_md()
-        .border_1()
-        .border_color(border)
-        .bg(color.opacity(0.15))
-        .text_xs()
-        .child(text)
-        .into_any_element()
+    crate::ui::graph_ref_chip(icon, r.name.clone(), lane, fill, dashed, cx).into_any_element()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2097,39 +2286,97 @@ fn stash_op(repo: Entity<RepoView>, index: usize, op: StashOp, window: &mut Wind
     }
 }
 
+impl CommitDetails {
+    /// Fits the top half to the header and the file list, until the user
+    /// drags the divider.
+    fn fit_split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.auto_split || !matches!(self.state, LoadState::Loaded(_)) {
+            return;
+        }
+        let header = self.header_h.get().min(HEADER_MAX_H);
+        let container = f32::from(self.split.read(cx).container_size());
+        if header <= 0.0 || container <= 0.0 || self.split.read(cx).is_resizing() {
+            return;
+        }
+        let rows = self.files().len();
+        let key = (self.key.clone(), header.round() as i32, rows);
+        if self.fitted.as_ref() == Some(&key) {
+            return;
+        }
+        self.fitted = Some(key);
+        let want = fit_top_height(header, rows, container);
+        let current = self.split.read(cx).sizes().first().map(|s| f32::from(*s));
+        if current.is_some_and(|c| (c - want).abs() <= 1.0) {
+            self.fitted_size = current;
+            return;
+        }
+        self.split
+            .update(cx, |s, cx| s.resize_panel(0, px(want), window, cx));
+        self.fitted_size = self.split.read(cx).sizes().first().map(|s| f32::from(*s));
+    }
+}
+
 impl Render for CommitDetails {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.fit_split(window, cx);
         let header = self.render_header(cx);
         let files = self.render_files(cx);
         let theme = cx.theme();
+        let side = theme::surface_side(cx);
         // Contiguous commits show their combined diff; others can't.
         let is_multi = matches!(
             &self.state,
             LoadState::Loaded(Content::Multi { summary, .. }) if !summary.contiguous
         );
         let bottom: AnyElement = if is_multi {
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p_3()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child("Select one commit, or several adjacent ones, to see a diff.")
-                .into_any_element()
+            crate::ui::empty_state(
+                IconName::GitCompare,
+                "No combined diff",
+                Some("Select one commit, or several adjacent ones, to see a diff.".into()),
+                cx,
+            )
+            .into_any_element()
         } else {
             self.diff.clone().into_any_element()
         };
+        let measured = self.header_h.clone();
+        let header_h = measured.get();
+        let this = cx.entity().downgrade();
         let top = v_flex()
             .size_full()
+            .bg(side)
             .child(
                 div()
                     .id("commit-header")
                     .flex_none()
-                    .max_h(px(280.))
+                    // The scroll container fills its max height, so give it
+                    // the measured content height (capped) once known.
+                    .map(|d| match header_h {
+                        h if h > 0.0 => d.h(px(h.min(HEADER_MAX_H))),
+                        _ => d.max_h(px(HEADER_MAX_H)),
+                    })
                     .overflow_y_scrollbar()
-                    .child(header),
+                    .child(
+                        div().relative().child(header).child(
+                            gpui_kit::canvas(
+                                move |bounds, _, cx| {
+                                    let h = f32::from(bounds.size.height);
+                                    if (measured.get() - h).abs() > 0.5 {
+                                        measured.set(h);
+                                        // Drawing ignores notifications:
+                                        // re-render once this frame is done.
+                                        let this = this.clone();
+                                        cx.defer(move |cx| {
+                                            this.update(cx, |_, cx| cx.notify()).ok();
+                                        });
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        ),
+                    ),
             )
             .child(div().flex_1().min_h_0().child(files));
         v_flex().size_full().bg(theme.background).child(
@@ -2159,6 +2406,32 @@ mod tests {
     use git_core::types::Signature;
 
     const DAY: i64 = 86_400;
+
+    #[test]
+    fn short_dates() {
+        assert_eq!(short_date("2026-12-17 02:32 +00:00"), "2026-12-17 02:32");
+        assert_eq!(short_date("2026-12-17 02:32:10 +0700"), "2026-12-17 02:32");
+        assert_eq!(short_date("x"), "x");
+    }
+
+    #[test]
+    fn parent_dirs() {
+        assert_eq!(parent_dir("src/ui/main.rs"), "src/ui");
+        assert_eq!(parent_dir("README.md"), "");
+    }
+
+    #[test]
+    fn top_half_fits_content_but_leaves_the_diff_room() {
+        // Small commit: everything fits, nothing wasted.
+        let h = fit_top_height(200.0, 3, 900.0);
+        assert!(h >= 200.0 + 3.0 * FILE_ROW_HEIGHT && h < 400.0, "{h}");
+        // Many files: capped at 60% of the pane.
+        assert_eq!(fit_top_height(200.0, 500, 900.0), 540.0);
+        // More files never shrink it.
+        assert!(fit_top_height(200.0, 6, 900.0) > fit_top_height(200.0, 5, 900.0));
+        // Tiny pane: still a usable minimum.
+        assert!(fit_top_height(200.0, 5, 200.0) >= 140.0);
+    }
 
     #[test]
     fn relative_times() {
@@ -2444,10 +2717,12 @@ mod tests {
     #[test]
     fn multi_summary_contiguous_and_not() {
         // Graph order: d (row 0) -> c -> b -> a (root).
-        let commits = [commit('d', Some('c'), "Ann", 40),
+        let commits = [
+            commit('d', Some('c'), "Ann", 40),
             commit('c', Some('b'), "Bob", 30),
             commit('b', Some('a'), "Ann", 20),
-            commit('a', None, "Cid", 10)];
+            commit('a', None, "Cid", 10),
+        ];
         let lookup = |o: &Oid| {
             commits
                 .iter()

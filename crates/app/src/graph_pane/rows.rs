@@ -94,7 +94,9 @@ pub struct Pill {
 }
 
 impl Pill {
-    /// Glyph drawn before the name.
+    /// Text glyph for the kind (the pane draws icons; kept for plain-text
+    /// uses and tests).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn glyph(&self) -> &'static str {
         match &self.kind {
             PillKind::DetachedHead => "◉",
@@ -106,7 +108,9 @@ impl Pill {
         }
     }
 
-    /// Marker drawn after the name (combined remote branches).
+    /// Text marker for combined remote branches (the pane draws a cloud
+    /// icon and the count).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn suffix(&self) -> Option<String> {
         match &self.kind {
             PillKind::Branch { remotes, .. } if remotes.len() == 1 => Some("☁".into()),
