@@ -1,5 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { downloadHref, hasDownload, site, type PlatformId } from "../site.config";
+import { useEffect, useId, useState, type ReactNode } from "react";
+import { downloadHref, hasDownload, platformOrder, site, type PlatformId } from "../site.config";
 
 /* ── Theme ─────────────────────────────────────────────────────────────── */
 
@@ -83,86 +83,178 @@ const links = [
 ];
 
 export function Nav() {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    addEventListener("keydown", close);
+    return () => removeEventListener("keydown", close);
+  }, [open]);
   return (
-    <header className="fixed inset-x-0 top-0 z-50">
-      <div className="mx-auto mt-3 flex max-w-6xl items-center gap-4 rounded-2xl border border-line/70 bg-bg/70 px-3 py-2 backdrop-blur-xl sm:px-4">
-        <a href="/" className="flex items-center gap-2.5 font-display text-[17px] font-semibold tracking-tight">
-          <Logo className="size-8 -my-1" />
-          fuji
-        </a>
-        <nav className="ml-4 hidden items-center gap-1 text-sm text-muted md:flex">
-          {links.map((l) => (
-            <a key={l.href} href={l.href} className="rounded-lg px-3 py-1.5 transition hover:bg-paper hover:text-ink">
-              {l.label}
-            </a>
-          ))}
-        </nav>
-        <div className="ml-auto flex items-center gap-3">
-          <Altimeter />
-          <ThemeToggle />
-          <a
-            href="/download"
-            className="hidden rounded-full bg-navy px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-navy-deep sm:inline-flex dark:bg-snow dark:text-navy-deep dark:hover:bg-white"
-          >
-            Download
+    <header className="fixed inset-x-0 top-0 z-50 px-3 sm:px-4">
+      <div className="mx-auto mt-3 max-w-6xl rounded-2xl border border-line/70 bg-bg/80 backdrop-blur-xl">
+        <div className="flex items-center gap-4 px-3 py-2 sm:px-4">
+          <a href="/" className="flex items-center gap-2.5 font-display text-[17px] font-semibold tracking-tight">
+            <Logo className="size-8 -my-1" />
+            fuji
           </a>
+          <nav className="ml-4 hidden items-center gap-1 text-sm text-muted md:flex">
+            {links.map((l) => (
+              <a key={l.href} href={l.href} className="rounded-lg px-3 py-1.5 transition hover:bg-paper hover:text-ink">
+                {l.label}
+              </a>
+            ))}
+          </nav>
+          <div className="ml-auto flex items-center gap-2 sm:gap-3">
+            <Altimeter />
+            <ThemeToggle />
+            <a
+              href="/download"
+              className="hidden rounded-full bg-navy px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-navy-deep sm:inline-flex dark:bg-snow dark:text-navy-deep dark:hover:bg-white"
+            >
+              Download
+            </a>
+            <button
+              type="button"
+              onClick={() => setOpen(!open)}
+              className="grid size-9 place-items-center rounded-full border border-line bg-card/70 md:hidden"
+              aria-label={open ? "Close menu" : "Open menu"}
+              aria-expanded={open}
+              aria-controls="mobile-menu"
+            >
+              <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" aria-hidden="true">
+                {open ? <path d="M6 6l12 12M18 6 6 18" /> : <path d="M4 7h16M4 12h16M4 17h16" />}
+              </svg>
+            </button>
+          </div>
         </div>
+        {open && (
+          <nav id="mobile-menu" className="grid gap-1 border-t border-line/70 p-2 text-[15px] md:hidden">
+            {links.map((l) => (
+              <a key={l.href} href={l.href} onClick={() => setOpen(false)} className="rounded-xl px-3 py-2.5 transition hover:bg-paper">
+                {l.label}
+              </a>
+            ))}
+          </nav>
+        )}
       </div>
     </header>
   );
 }
 
 /**
- * The visitor's platform, guessed from the browser after the page loads.
- * Prerendered HTML (and browsers that don't say) get macOS.
+ * The visitor's desktop platform, guessed from the browser after the page
+ * loads. null = no guess: the prerendered HTML, and phones and tablets,
+ * which can't run fuji themselves.
  */
-export function usePlatform(): PlatformId {
-  const [p, setP] = useState<PlatformId>("macos");
+export function usePlatform(): PlatformId | null {
+  const [p, setP] = useState<PlatformId | null>(null);
   useEffect(() => {
-    const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+    const nav = navigator as Navigator & { userAgentData?: { platform?: string; mobile?: boolean } };
     const hint = `${nav.userAgentData?.platform ?? ""} ${navigator.platform} ${navigator.userAgent}`.toLowerCase();
-    if (hint.includes("win")) setP("windows");
-    else if (hint.includes("android") || hint.includes("iphone") || hint.includes("ipad")) setP("macos");
+    const touchMac = hint.includes("mac") && navigator.maxTouchPoints > 1; // iPadOS says "Macintosh"
+    if (nav.userAgentData?.mobile || /android|iphone|ipad|ipod|mobile/.test(hint) || touchMac) setP(null);
+    else if (hint.includes("win")) setP("windows");
+    else if (hint.includes("mac")) setP("macos");
     else if (hint.includes("linux") || hint.includes("x11") || hint.includes("cros")) setP("linux");
   }, []);
   return p;
 }
 
-/** The key fuji uses for shortcuts on this visitor's platform: ⌘ on a Mac, Ctrl elsewhere. */
+/** The key fuji uses for shortcuts on this visitor's platform: Ctrl on Windows and Linux, ⌘ otherwise. */
 export function useMod(): string {
-  return usePlatform() === "macos" ? "⌘" : "Ctrl";
+  const p = usePlatform();
+  return p === "windows" || p === "linux" ? "Ctrl" : "⌘";
 }
 
-export function DownloadButton({ big = false, platform }: { big?: boolean; platform?: PlatformId }) {
-  const guessed = usePlatform();
-  const id = platform ?? guessed;
-  const p = site.platforms[id];
+/** Each platform's own mark, drawn in the current text colour. */
+export function PlatformIcon({ id, className = "size-4" }: { id: PlatformId; className?: string }) {
+  const mask = useId();
+  if (id === "macos")
+    return (
+      <svg viewBox="0 0 24 24" className={className} fill="currentColor" aria-hidden="true">
+        <path d="M16.6 12.7c0-2.4 2-3.5 2.1-3.6-1.1-1.7-2.9-1.9-3.5-1.9-1.5-.2-2.9.9-3.7.9-.8 0-1.9-.9-3.2-.8-1.6 0-3.1 1-4 2.4-1.7 2.9-.4 7.3 1.2 9.7.8 1.2 1.8 2.5 3 2.4 1.2 0 1.7-.8 3.1-.8 1.5 0 1.9.8 3.2.8 1.3 0 2.2-1.2 3-2.4.9-1.4 1.3-2.7 1.3-2.8 0 0-2.5-1-2.5-3.9ZM14.2 5.7c.7-.8 1.1-1.9 1-3-1 0-2.1.7-2.8 1.5-.6.7-1.2 1.8-1 2.9 1.1.1 2.1-.6 2.8-1.4Z" />
+      </svg>
+    );
+  if (id === "windows")
+    return (
+      <svg viewBox="0 0 24 24" className={className} fill="currentColor" aria-hidden="true">
+        <path d="M3 5.6 10.4 4.6v6.9H3ZM11.4 4.4 21 3v8.5h-9.6ZM3 12.5h7.4v6.9L3 18.4ZM11.4 12.5H21V21l-9.6-1.4Z" />
+      </svg>
+    );
   return (
-    <div className="flex flex-col items-start gap-2">
-      <a
-        href={downloadHref(id)}
-        className={`group inline-flex items-center gap-3 rounded-full bg-navy font-medium text-white shadow-lg shadow-navy/25 transition hover:-translate-y-0.5 hover:bg-navy-deep dark:bg-snow dark:text-navy-deep dark:shadow-black/40 dark:hover:bg-white ${
-          big ? "px-7 py-4 text-lg" : "px-6 py-3"
-        }`}
-      >
-        <DownloadMark className={big ? "size-5" : "size-4"} />
-        Download for {p.name}
-        <span aria-hidden="true" className="transition group-hover:translate-x-0.5">
-          →
+    <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+      <defs>
+        <mask id={mask}>
+          <rect width="24" height="24" fill="white" />
+          <ellipse cx="12" cy="15.4" rx="3.6" ry="5" fill="black" />
+          <circle cx="10.4" cy="6.8" r="1" fill="black" />
+          <circle cx="13.6" cy="6.8" r="1" fill="black" />
+        </mask>
+      </defs>
+      <path
+        mask={`url(#${mask})`}
+        fill="currentColor"
+        d="M12 2c-2.8 0-4.3 2.3-4.3 5 0 1.4-.6 2.6-1.6 4-1.2 1.6-2.2 3.6-2.2 6 0 1.5.6 2.7 1.6 3.4L6.4 21h11.2l.9-.6c1-.7 1.6-1.9 1.6-3.4 0-2.4-1-4.4-2.2-6-1-1.4-1.6-2.6-1.6-4C16.3 4.3 14.8 2 12 2Z"
+      />
+      <path fill="var(--color-sun-soft)" d="M10.6 8.4h2.8L12 10.2ZM5.4 20.2c.8-.8 2.7-.9 3.8 0 .3.9-.6 1.6-2 1.6s-2.4-.6-1.8-1.6ZM18.6 20.2c-.8-.8-2.7-.9-3.8 0-.3.9.6 1.6 2 1.6s2.4-.6 1.8-1.6Z" />
+    </svg>
+  );
+}
+
+/** macOS, Windows and Linux in a row, each with its mark. */
+export function PlatformList({ className = "" }: { className?: string }) {
+  return (
+    <span className={`inline-flex flex-wrap items-center gap-x-3 gap-y-1 ${className}`}>
+      {platformOrder.map((id) => (
+        <span key={id} className="inline-flex items-center gap-1.5">
+          <PlatformIcon id={id} className="size-3.5" />
+          {site.platforms[id].name}
         </span>
-      </a>
+      ))}
+    </span>
+  );
+}
+
+const primary =
+  "group inline-flex items-center justify-center gap-3 rounded-full bg-navy font-medium text-white shadow-lg shadow-navy/25 transition hover:-translate-y-0.5 hover:bg-navy-deep dark:bg-snow dark:text-navy-deep dark:shadow-black/40 dark:hover:bg-white";
+const secondary =
+  "inline-flex items-center justify-center gap-2 rounded-full border border-line bg-card/80 font-medium backdrop-blur transition hover:border-accent/50";
+
+/**
+ * The main download: one big button for the visitor's computer and a button
+ * for each other platform. With no guess (phones, tablets, the prerendered
+ * page) the three platforms get equal buttons.
+ */
+export function DownloadButton({ big = false, center = false }: { big?: boolean; center?: boolean }) {
+  const guessed = usePlatform();
+  const others = platformOrder.filter((id) => id !== guessed);
+  const size = big ? "px-5 py-3 text-[15px]" : "px-4 py-2.5 text-sm";
+  return (
+    <div className={`flex w-full max-w-xl flex-col gap-3 ${center ? "items-center" : "items-start"}`}>
+      {guessed && (
+        <a href={downloadHref(guessed)} className={`${primary} ${big ? "px-7 py-4 text-lg" : "px-6 py-3"} max-sm:w-full`}>
+          <PlatformIcon id={guessed} className={big ? "size-5" : "size-4"} />
+          Download for {site.platforms[guessed].name}
+          <span aria-hidden="true" className="transition group-hover:translate-x-0.5">
+            →
+          </span>
+        </a>
+      )}
+      <div className={`grid w-full gap-2 sm:flex sm:w-auto sm:flex-wrap ${center ? "sm:justify-center" : ""} ${guessed ? "grid-cols-2" : "grid-cols-1"}`}>
+        {others.map((id) => (
+          <a key={id} href={downloadHref(id)} className={guessed ? `${secondary} ${size}` : `${primary} ${size}`}>
+            <PlatformIcon id={id} className="size-4" />
+            {guessed ? site.platforms[id].name : `Download for ${site.platforms[id].name}`}
+          </a>
+        ))}
+      </div>
       <span className="pl-1 font-mono text-xs text-muted">
-        {hasDownload(id)
-          ? `v${site.version} · ${p.requirement}${p.downloadSize ? ` · ${p.downloadSize}` : ""}`
-          : "Build it from source"}
-        {platform === undefined && (
-          <>
-            {" · "}
-            <a href="/download#platforms" className="underline decoration-line underline-offset-4 transition hover:text-ink">
-              Other platforms
-            </a>
-          </>
-        )}
+        {platformOrder.some(hasDownload) ? `v${site.version} · free` : "Build it from source"}
+        {" · "}
+        <a href="/download#platforms" className="underline decoration-line underline-offset-4 transition hover:text-ink">
+          Requirements and other files
+        </a>
       </span>
     </div>
   );
@@ -179,8 +271,8 @@ export function DownloadMark({ className = "size-4" }: { className?: string }) {
 export function Footer() {
   return (
     <footer className="relative border-t border-line bg-paper">
-      <div className="mx-auto grid max-w-6xl gap-10 px-6 py-14 sm:grid-cols-[1.4fr_1fr_1fr]">
-        <div>
+      <div className="mx-auto grid max-w-6xl grid-cols-2 gap-10 px-6 py-14 sm:grid-cols-[1.4fr_1fr_1fr]">
+        <div className="col-span-2 sm:col-span-1">
           <a href="/" className="flex items-center gap-2.5 font-display text-lg font-semibold">
             <Logo className="size-9" />
             fuji
@@ -188,6 +280,7 @@ export function Footer() {
           <p className="mt-3 max-w-xs text-sm leading-relaxed text-muted">
             A Git client for macOS, Linux and Windows, written in Rust on GPUI. Made for reviewing what your agents built.
           </p>
+          <PlatformList className="mt-4 text-sm text-muted" />
         </div>
         <FooterCol
           title="Product"
@@ -287,7 +380,7 @@ export function useReveal() {
 
 export function Code({ children }: { children: string }) {
   return (
-    <pre className="overflow-x-auto rounded-xl border border-line bg-navy-deep p-5 font-mono text-[13px] leading-relaxed text-snow dark:bg-[#0a1119]">
+    <pre className="overflow-x-auto rounded-xl border border-line bg-navy-deep p-4 font-mono text-[12px] sm:p-5 sm:text-[13px] leading-relaxed text-snow dark:bg-[#0a1119]">
       <code>{children}</code>
     </pre>
   );

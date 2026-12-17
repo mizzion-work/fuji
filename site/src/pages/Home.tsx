@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { Mountain } from "../components/Mountain";
 import { AgentTrails, MiniDiff, MiniPRs, Summit } from "../components/Scenes";
-import { Code, DownloadButton, Footer, Kbd, Nav, Reveal, Shot, Station, useMod, useReveal } from "../components/ui";
+import { Code, DownloadButton, Footer, Kbd, Nav, PlatformList, Reveal, Shot, Station, useMod, useReveal } from "../components/ui";
 import { site } from "../site.config";
 
 export function Home() {
@@ -33,11 +33,12 @@ function Hero() {
       <div className="sky hero-sky relative h-[max(640px,min(92vh,880px))] overflow-hidden">
         <div className="grid-paper pointer-events-none absolute inset-0 [mask-image:linear-gradient(to_bottom,black,transparent_75%)]" />
         <Mountain className="hero-mountain" />
-        <div className="relative mx-auto max-w-6xl px-6 pt-32 sm:pt-40">
+        <div className="relative mx-auto max-w-6xl px-5 pt-28 sm:px-6 sm:pt-40">
           <div className="rise max-w-2xl">
-            <p className="inline-flex items-center gap-2 rounded-full border border-line bg-card/70 px-3 py-1 font-mono text-xs text-muted backdrop-blur">
+            <p className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 rounded-2xl border border-line bg-card/70 px-3 py-1 font-mono text-xs text-muted backdrop-blur sm:rounded-full">
               <span className="size-1.5 rounded-full bg-sun" />
-              v{site.version} · Rust + GPUI · macOS, Linux, Windows
+              v{site.version} · Rust + GPUI ·
+              <PlatformList className="gap-x-2.5" />
             </p>
             <h1 className="mt-6 font-display text-[clamp(2.6rem,6vw,4.6rem)] font-semibold leading-[1.02] tracking-[-0.035em]">
               See every branch
@@ -48,7 +49,7 @@ function Hero() {
               fuji is a native Git client for macOS, Linux and Windows. Give each coding agent its own worktree, then
               review, stage and merge what they built, in one calm window.
             </p>
-            <div className="mt-8 flex flex-wrap items-start gap-4">
+            <div className="mt-8 flex flex-col items-start gap-4">
               <DownloadButton />
               <a
                 href="#graph"
@@ -79,7 +80,7 @@ function Hero() {
 
 function Section({ id, children, className = "" }: { id?: string; children: ReactNode; className?: string }) {
   return (
-    <section id={id} className={`relative mx-auto max-w-6xl px-6 py-24 sm:py-32 ${className}`}>
+    <section id={id} className={`relative mx-auto max-w-6xl px-5 py-20 sm:px-6 sm:py-32 ${className}`}>
       {children}
     </section>
   );
@@ -292,7 +293,7 @@ function Everything() {
         </Reveal>
         <div className="mt-12 grid gap-px overflow-hidden rounded-2xl border border-line bg-line sm:grid-cols-2 lg:grid-cols-3">
           {items.map(([t, d]) => (
-            <div key={t} className="group bg-card p-6 transition hover:bg-bg">
+            <div key={t} className="group bg-card p-5 transition hover:bg-bg sm:p-6">
               <div className="flex items-center gap-2">
                 <span className="size-1.5 rounded-full bg-navy transition group-hover:bg-sun dark:bg-[#8fb2d9]" />
                 <h3 className="font-medium">{t}</h3>
@@ -356,7 +357,7 @@ $ git mergetool       # resolve, then Mark Resolved
 # open a repo from the terminal
 # (macOS, Linux: Settings ▸ General ▸ Install Command Line Tool first)
 $ fuji ~/code/my-project`}</Code>
-          <div className="grid grid-cols-2 gap-3 text-sm">
+          <div className="grid gap-3 text-sm sm:grid-cols-2">
             {keys.map(([k, d]) => (
               <div key={k} className="flex items-center justify-between rounded-xl border border-line bg-card px-4 py-3">
                 <span className="text-muted">{d}</span>

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { Code, DownloadButton, Footer, Nav, Reveal, useReveal } from "../components/ui";
+import { Code, DownloadButton, Footer, Nav, PlatformIcon, PlatformList, Reveal, useReveal } from "../components/ui";
+import type { PlatformId } from "../site.config";
 import { downloadHref, hasDownload, platformOrder, site } from "../site.config";
 
 export function Download() {
@@ -13,14 +14,14 @@ export function Download() {
         <section className="sky relative overflow-hidden">
           <div className="grid-paper pointer-events-none absolute inset-0 [mask-image:linear-gradient(to_bottom,black,transparent)]" />
           <div className="sun-glow breathe pointer-events-none absolute -right-40 -top-40 size-[640px]" />
-          <div className="pointer-events-none absolute right-[8%] top-24 size-40 rounded-full bg-sun sm:size-56" />
-          <div className="relative mx-auto max-w-6xl px-6 pb-20 pt-36 sm:pt-44">
+          <div className="pointer-events-none absolute -right-12 top-20 size-28 rounded-full bg-sun sm:right-[8%] sm:top-24 sm:size-56" />
+          <div className="relative mx-auto max-w-6xl px-5 pb-16 pt-28 sm:px-6 sm:pb-20 sm:pt-44">
             <p className="font-mono text-xs uppercase tracking-[0.3em] text-muted">Base camp</p>
             <h1 className="mt-4 max-w-2xl font-display text-[clamp(2.4rem,5vw,4rem)] font-semibold leading-[1.04] tracking-[-0.035em]">
               Download fuji
             </h1>
             <p className="mt-5 max-w-lg text-lg text-muted">
-              For macOS, Linux and Windows.
+              <PlatformList className="mr-2 align-middle" />
               {anyDownload ? ` Version ${v}.` : " You can build it from source."}
             </p>
             <div className="mt-9">
@@ -29,7 +30,7 @@ export function Download() {
           </div>
         </section>
 
-        <div className="mx-auto grid max-w-6xl gap-16 px-6 py-20 lg:grid-cols-[220px_1fr]">
+        <div className="mx-auto grid max-w-6xl gap-16 px-5 py-16 sm:px-6 sm:py-20 lg:grid-cols-[220px_1fr]">
           <aside className="hidden lg:block">
             <nav className="sticky top-28 space-y-1 border-l border-line text-sm">
               {[
@@ -48,14 +49,17 @@ export function Download() {
             </nav>
           </aside>
 
-          <div className="max-w-2xl space-y-20">
+          <div className="min-w-0 max-w-2xl space-y-16 sm:space-y-20">
             <Block id="platforms" title="Platforms">
               <div className="grid gap-3 sm:grid-cols-3">
                 {platformOrder.map((id) => {
                   const p = site.platforms[id];
                   return (
                     <div key={id} className="flex flex-col rounded-xl border border-line bg-card p-5">
-                      <span className="font-medium">{p.name}</span>
+                      <span className="flex items-center gap-2 font-medium">
+                        <PlatformIcon id={id} className="size-5" />
+                        {p.name}
+                      </span>
                       <p className="mt-2 flex-1 text-sm text-muted">{p.requirement}</p>
                       <a
                         href={downloadHref(id)}
@@ -233,7 +237,7 @@ $ cargo run --release -p fuji -- ~/path/to/repo`}</Code>
                   ["git", "Installed and on PATH (fuji runs it for every operation)"],
                   ["Optional", "difftastic for Syntax diffs, Git LFS for large files"],
                 ].map(([k, d]) => (
-                  <div key={k} className="grid grid-cols-[120px_1fr] gap-4 px-5 py-3.5">
+                  <div key={k} className="grid gap-1 px-5 py-3.5 sm:grid-cols-[120px_1fr] sm:gap-4">
                     <dt className="text-muted">{k}</dt>
                     <dd>{d}</dd>
                   </div>
@@ -248,10 +252,16 @@ $ cargo run --release -p fuji -- ~/path/to/repo`}</Code>
   );
 }
 
+const subIcon: Record<string, PlatformId> = { macOS: "macos", Linux: "linux", Windows: "windows" };
+
 function Sub({ title, children }: { title: string; children: ReactNode }) {
+  const icon = subIcon[title];
   return (
-    <div>
-      <h3 className="mb-3 font-medium">{title}</h3>
+    <div className="min-w-0">
+      <h3 className="mb-3 flex items-center gap-2 font-medium">
+        {icon && <PlatformIcon id={icon} className="size-4 text-muted" />}
+        {title}
+      </h3>
       {children}
     </div>
   );
@@ -281,5 +291,5 @@ function Card({ title, note, children }: { title: string; note: string; children
 }
 
 function Mono({ children }: { children: ReactNode }) {
-  return <code className="rounded bg-paper px-1.5 py-0.5 font-mono text-[0.88em] text-ink">{children}</code>;
+  return <code className="rounded bg-paper px-1.5 py-0.5 font-mono text-[0.88em] text-ink [overflow-wrap:anywhere]">{children}</code>;
 }

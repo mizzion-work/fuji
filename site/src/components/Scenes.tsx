@@ -34,7 +34,8 @@ export function MiniDiff() {
         <span>@@ -12,4 +12,6 @@</span>
         <span className="font-sans">2 of 3 lines staged</span>
       </div>
-      <div className="py-1">
+      <div className="overflow-x-auto py-1">
+        <div className="w-max min-w-full">
         {ROWS.map((r, i) => {
           const tone =
             r.k === "+" ? "bg-add/10 dark:bg-add/15" : r.k === "-" ? "bg-del/10 dark:bg-del/15" : "";
@@ -60,6 +61,7 @@ export function MiniDiff() {
             </div>
           );
         })}
+        </div>
       </div>
       <div className="flex items-center gap-3 border-t border-line px-4 py-2.5 font-sans text-[12px] text-muted">
         <span className="flex items-center gap-1.5">
@@ -222,7 +224,7 @@ export function Summit() {
         />
         <path d="M0,560 L0,530 C400,520 1200,520 1600,530 L1600,560 Z" style={{ fill: "var(--paper)" }} />
       </svg>
-      <div className="relative mx-auto flex max-w-3xl flex-col items-center px-6 pb-80 pt-28 text-center sm:pb-96 sm:pt-36">
+      <div className="relative mx-auto flex max-w-3xl flex-col items-center px-5 pb-[23rem] pt-24 text-center sm:px-6 sm:pb-96 sm:pt-36">
         <p className="font-mono text-xs uppercase tracking-[0.3em] text-muted">Summit · 3,776 m</p>
         <h2 className="mt-5 font-display text-[clamp(2.2rem,5vw,3.8rem)] font-semibold leading-[1.05] tracking-[-0.035em]">
           The view is better from here.
@@ -230,8 +232,8 @@ export function Summit() {
         <p className="mt-5 max-w-lg text-lg text-muted">
           fuji for macOS, Linux and Windows. Checked downloads, updated in place.
         </p>
-        <div className="mt-9">
-          <DownloadButton big />
+        <div className="mt-9 flex w-full justify-center">
+          <DownloadButton big center />
         </div>
         <a href="/download" className="mt-6 text-sm text-muted underline decoration-line underline-offset-4 transition hover:text-ink">
           Install notes, update channels and building from source
