@@ -293,3 +293,68 @@ fn merge_conflict_take_ours_and_continue() {
     });
     drop(s);
 }
+
+#[test]
+fn board_review_plan_and_land() {
+    let dir = repo();
+    let p = dir.path();
+    let wts = tempfile::tempdir().unwrap();
+    let wt = wts.path().join("agent-a");
+    git(
+        p,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "agent-a",
+            wt.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(wt.join("b.txt"), "from the agent\n").unwrap();
+    git(&wt, &["add", "."]);
+    git(&wt, &["commit", "-q", "-m", "Agent adds b"]);
+
+    let mut h = Harness::new(p);
+    h.wait_for("log", |s| s.contains("Add four"));
+    h.key(KeyCode::Char('6'));
+    assert_eq!(h.app.tab, Tab::Board);
+    let s = h.wait_for("board row", |s| {
+        s.contains("In review") && s.contains("Agent adds b")
+    });
+    assert!(s.contains("No cycle running"), "cycle line:\n{s}");
+    h.wait_for("diff of the branch", |s| s.contains("+from the agent"));
+
+    h.key(KeyCode::Char('a'));
+    h.wait_for("approved", |s| s.contains("✓ Approved"));
+    h.key(KeyCode::Char('e'));
+    h.key(KeyCode::Char('e'));
+    h.key(KeyCode::Char('W'));
+    h.key(KeyCode::Char('y'));
+    let s = h.wait_for("planned", |s| {
+        s.contains("Cycle 1") && s.contains("(AL)") && s.contains(" 2p ")
+    });
+    assert!(s.contains("0/2 pts landed"), "cycle progress:\n{s}");
+    let data = git_core::board_store::load(&h.app.repo.common_dir).unwrap();
+    let item = data.item("agent-a").unwrap();
+    assert_eq!(item.estimate, Some(2));
+    assert_eq!(item.assignee.as_deref(), Some("Ada Lovelace"));
+    assert_eq!(item.cycle, Some(1));
+
+    // Land by rebase, then remove the worktree and branch.
+    h.key(KeyCode::Char('m'));
+    h.key(KeyCode::Char('r'));
+    h.key(KeyCode::Char('d'));
+    let s = h.wait_for("landed", |s| s.contains("⬤ Landed"));
+    assert!(
+        s.contains("2/2 pts landed"),
+        "cycle counts the landing:\n{s}"
+    );
+    assert!(!wt.exists(), "worktree folder removed");
+    let log = Command::new("git")
+        .args(["log", "--format=%s", "main"])
+        .current_dir(p)
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&log.stdout).contains("Agent adds b"));
+}

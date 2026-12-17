@@ -19,6 +19,7 @@ use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind,
 };
 
+use crate::board::BoardState;
 use crate::diff::DiffView;
 use crate::graph::{Cell, NodeKind, render_row};
 use crate::input::{Edit, LineInput, TextArea};
@@ -33,15 +34,17 @@ pub enum Tab {
     Branches,
     Stash,
     Worktrees,
+    Board,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [
+    pub const ALL: [Tab; 6] = [
         Tab::Log,
         Tab::Status,
         Tab::Branches,
         Tab::Stash,
         Tab::Worktrees,
+        Tab::Board,
     ];
     pub fn title(self) -> &'static str {
         match self {
@@ -50,6 +53,7 @@ impl Tab {
             Tab::Branches => "Branches",
             Tab::Stash => "Stash",
             Tab::Worktrees => "Worktrees",
+            Tab::Board => "Board",
         }
     }
     fn has_diff(self) -> bool {
@@ -217,6 +221,8 @@ pub struct App {
     pub worktree_nav: Nav,
     worktrees_loading: bool,
 
+    pub board: BoardState,
+
     pub modal: Option<Modal>,
     pub prompts: std::collections::VecDeque<jobs::Prompt>,
     pub running: Option<Running>,
@@ -277,6 +283,7 @@ impl App {
             worktrees: Vec::new(),
             worktree_nav: Nav::default(),
             worktrees_loading: false,
+            board: BoardState::default(),
             modal: None,
             prompts: Default::default(),
             running: None,
@@ -316,6 +323,7 @@ impl App {
         self.stash_nav = Nav::default();
         self.stash_key = None;
         self.commit_draft = None;
+        self.board = BoardState::default();
         self.tab = Tab::Log;
         self.focus = Focus::List;
         self.toast(format!("Opened {}", self.repo.workdir.display()));
@@ -356,6 +364,9 @@ impl App {
         self.reload_log();
         if self.tab == Tab::Worktrees {
             self.reload_worktrees();
+        }
+        if self.tab == Tab::Board {
+            self.reload_board();
         }
     }
 
@@ -425,6 +436,9 @@ impl App {
         }
         if self.running.is_none() && self.last_refresh.elapsed() > AUTO_REFRESH {
             self.reload_snapshot();
+        }
+        if self.tab == Tab::Board && self.running.is_none() {
+            self.board_tick();
         }
     }
 
@@ -518,6 +532,7 @@ impl App {
                     DiffPane::Status => (&mut self.status_diff, self.status_gen),
                     DiffPane::Stash => (&mut self.stash_diff, self.stash_gen),
                     DiffPane::Branch => (&mut self.branch_info, self.branch_gen),
+                    DiffPane::Board => (&mut self.board.diff, self.board.diff_gen),
                 };
                 if seq != cur {
                     return;
@@ -540,6 +555,8 @@ impl App {
                     Err(e) => self.toast_warn(e),
                 }
             }
+            Msg::Board(r) => self.on_board_loaded(r),
+            Msg::BoardData(r) => self.on_board_data(r),
             Msg::Progress(p) => {
                 if let Some(r) = &mut self.running {
                     r.progress = Some(p);
@@ -1135,6 +1152,7 @@ impl App {
             Tab::Branches => Some(&mut self.branch_info),
             Tab::Stash => Some(&mut self.stash_diff),
             Tab::Worktrees => None,
+            Tab::Board => Some(&mut self.board.diff),
         }
     }
 
@@ -1168,7 +1186,7 @@ impl App {
         match key.code {
             KeyCode::Char('q') => self.quit = true,
             KeyCode::Char('?') => self.modal = Some(Modal::Help { scroll: 0 }),
-            KeyCode::Char(c @ '1'..='5') => {
+            KeyCode::Char(c @ '1'..='6') => {
                 let t = Tab::ALL[(c as u8 - b'1') as usize];
                 self.set_tab(t);
             }
@@ -1209,6 +1227,9 @@ impl App {
         }
         if t == Tab::Worktrees {
             self.reload_worktrees();
+        }
+        if t == Tab::Board {
+            self.reload_board();
         }
     }
 
@@ -1289,6 +1310,7 @@ impl App {
             Tab::Branches => self.branch_rows.len(),
             Tab::Stash => self.stashes().len(),
             Tab::Worktrees => self.worktrees.len(),
+            Tab::Board => self.board.lines.len(),
         }
     }
 
@@ -1329,6 +1351,10 @@ impl App {
                         .clamp(0, n as isize - 1)
                         as usize;
                 }
+            }
+            Tab::Board => {
+                self.board.move_by(delta);
+                self.update_board_diff(false);
             }
         }
     }
@@ -1407,6 +1433,7 @@ impl App {
                     Tab::Branches => self.branches_key(key),
                     Tab::Stash => self.stash_key(key),
                     Tab::Worktrees => self.worktrees_key(key),
+                    Tab::Board => self.board_key(key),
                 };
             }
         }

@@ -7,6 +7,10 @@
 //! reads and writes the same file. Writes go through [`update`]: a lock
 //! file, read, change, write to a temporary file, rename.
 //!
+//! Planning data lives here too: cycles (time boxes), estimates in points
+//! and assignees (people and agents), shared by the GUI board, fuji-tui and
+//! `fuji mcp`.
+//!
 //! [`derive_status`] decides which group a worktree is in; the board and
 //! the MCP server both use it, so they always agree.
 
@@ -172,6 +176,9 @@ pub struct AgentReport {
     #[serde(default)]
     pub head: String,
     pub at: i64,
+    /// The agent's name, when it gave one.
+    #[serde(default)]
+    pub agent: String,
 }
 
 /// Which file version a comment's line number counts in.
@@ -243,6 +250,15 @@ pub struct ItemMeta {
     pub comments: Vec<LineComment>,
     #[serde(default)]
     pub activity: Vec<Activity>,
+    /// Estimate in points (see [`ESTIMATES`]).
+    #[serde(default)]
+    pub estimate: Option<u8>,
+    /// Who owns the work: a person or an agent (a [`Member`] name).
+    #[serde(default)]
+    pub assignee: Option<String>,
+    /// The [`Cycle`] the work is planned in.
+    #[serde(default)]
+    pub cycle: Option<u32>,
 }
 
 /// At most this many activity entries per worktree are kept.
@@ -294,6 +310,77 @@ pub struct LandedRecord {
     pub title: String,
     #[serde(default)]
     pub commits: usize,
+    #[serde(default)]
+    pub estimate: Option<u8>,
+    #[serde(default)]
+    pub assignee: Option<String>,
+    #[serde(default)]
+    pub cycle: Option<u32>,
+}
+
+/// Point values an estimate can take (Fibonacci, as most teams use).
+pub const ESTIMATES: [u8; 5] = [1, 2, 3, 5, 8];
+
+/// The estimate after `cur` (none → 1 → 2 → 3 → 5 → 8 → none).
+pub fn next_estimate(cur: Option<u8>) -> Option<u8> {
+    match cur {
+        None => Some(ESTIMATES[0]),
+        Some(v) => ESTIMATES.iter().copied().find(|&e| e > v),
+    }
+}
+
+/// A time box of work, like a sprint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cycle {
+    pub id: u32,
+    pub name: String,
+    /// Unix seconds, inclusive.
+    pub start: i64,
+    /// Unix seconds, exclusive.
+    pub end: i64,
+}
+
+impl Cycle {
+    pub fn contains(&self, t: i64) -> bool {
+        self.start <= t && t < self.end
+    }
+    pub fn ended(&self, now: i64) -> bool {
+        now >= self.end
+    }
+}
+
+/// Default cycle length in days.
+pub const DEFAULT_CYCLE_DAYS: u32 = 7;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemberKind {
+    #[default]
+    Person,
+    Agent,
+}
+
+/// Someone work can be assigned to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    pub name: String,
+    #[serde(default)]
+    pub kind: MemberKind,
+}
+
+/// Two letters for an avatar: "Ada Lovelace" → "AL", "claude-2" → "C2".
+pub fn initials(name: &str) -> String {
+    let parts: Vec<&str> = name
+        .split(|c: char| c.is_whitespace() || c == '-' || c == '_' || c == '.' || c == '@')
+        .filter(|p| !p.is_empty())
+        .collect();
+    let mut out: String = match parts.as_slice() {
+        [] => String::new(),
+        [one] => one.chars().take(2).collect(),
+        [first, .., last] => first.chars().take(1).chain(last.chars().take(1)).collect(),
+    };
+    out = out.to_uppercase();
+    if out.is_empty() { "?".into() } else { out }
 }
 
 /// A saved filter.
@@ -328,6 +415,13 @@ pub struct BoardData {
     pub views: Vec<SavedView>,
     #[serde(default)]
     pub next_id: u64,
+    #[serde(default)]
+    pub cycles: Vec<Cycle>,
+    #[serde(default)]
+    pub members: Vec<Member>,
+    /// Length of new cycles in days (None = [`DEFAULT_CYCLE_DAYS`]).
+    #[serde(default)]
+    pub cycle_days: Option<u32>,
 }
 
 /// At most this many landed records are kept.
@@ -365,6 +459,127 @@ impl BoardData {
         out.sort_by_key(|l| l.to_lowercase());
         out.dedup();
         out
+    }
+
+    pub fn cycle(&self, id: u32) -> Option<&Cycle> {
+        self.cycles.iter().find(|c| c.id == id)
+    }
+
+    /// The cycle running at `now`.
+    pub fn current_cycle(&self, now: i64) -> Option<&Cycle> {
+        self.cycles.iter().find(|c| c.contains(now))
+    }
+
+    /// The first cycle that starts after `now`.
+    pub fn next_cycle(&self, now: i64) -> Option<&Cycle> {
+        self.cycles
+            .iter()
+            .filter(|c| c.start > now)
+            .min_by_key(|c| c.start)
+    }
+
+    /// Adds a cycle of `days` days (default [`DEFAULT_CYCLE_DAYS`]) after
+    /// the last one, or from `now` when none is running or planned.
+    /// Returns its id.
+    pub fn plan_cycle(&mut self, now: i64, days: Option<u32>) -> u32 {
+        let days = days
+            .or(self.cycle_days)
+            .unwrap_or(DEFAULT_CYCLE_DAYS)
+            .clamp(1, 90);
+        self.cycle_days = Some(days);
+        let start = self
+            .cycles
+            .iter()
+            .map(|c| c.end)
+            .max()
+            .unwrap_or(0)
+            .max(now);
+        let id = self.cycles.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+        self.cycles.push(Cycle {
+            id,
+            name: format!("Cycle {id}"),
+            start,
+            end: start + i64::from(days) * 86_400,
+        });
+        id
+    }
+
+    /// Ends the running cycle now (the next planned one starts now too)
+    /// and carries its unfinished work over. Returns how many moved.
+    pub fn end_cycle(&mut self, now: i64) -> usize {
+        let Some(cur) = self.current_cycle(now).map(|c| c.id) else {
+            return 0;
+        };
+        if let Some(c) = self.cycles.iter_mut().find(|c| c.id == cur) {
+            c.end = now;
+        }
+        if let Some(next) = self.next_cycle(now - 1).map(|c| c.id)
+            && let Some(c) = self.cycles.iter_mut().find(|c| c.id == next)
+            && c.start > now
+        {
+            let len = c.end - c.start;
+            c.start = now;
+            c.end = now + len;
+        }
+        self.roll_over(now)
+    }
+
+    /// Whether [`Self::roll_over`] would move anything.
+    pub fn needs_roll_over(&self, now: i64) -> bool {
+        self.current_cycle(now).is_some()
+            && self.items.values().any(|i| {
+                i.cycle
+                    .and_then(|c| self.cycle(c))
+                    .is_some_and(|c| c.ended(now))
+            })
+    }
+
+    /// Moves live work planned in a cycle that has ended into the running
+    /// cycle, like a team carrying over unfinished issues. Returns how many
+    /// items moved.
+    pub fn roll_over(&mut self, now: i64) -> usize {
+        let Some(cur) = self.current_cycle(now).map(|c| (c.id, c.name.clone())) else {
+            return 0;
+        };
+        let ended: Vec<u32> = self
+            .cycles
+            .iter()
+            .filter(|c| c.ended(now))
+            .map(|c| c.id)
+            .collect();
+        let mut moved = 0;
+        for item in self.items.values_mut() {
+            if item.cycle.is_some_and(|c| ended.contains(&c)) {
+                item.cycle = Some(cur.0);
+                item.log(Actor::You, format!("Carried over to {}", cur.1));
+                moved += 1;
+            }
+        }
+        moved
+    }
+
+    /// Adds `name` to the members (matched without case); returns the
+    /// stored spelling.
+    pub fn add_member(&mut self, name: &str, kind: MemberKind) -> String {
+        let name = name.trim();
+        if let Some(m) = self
+            .members
+            .iter()
+            .find(|m| m.name.eq_ignore_ascii_case(name))
+        {
+            return m.name.clone();
+        }
+        self.members.push(Member {
+            name: name.to_string(),
+            kind,
+        });
+        name.to_string()
+    }
+
+    pub fn member(&self, name: &str) -> Option<&Member> {
+        self.members
+            .iter()
+            .find(|m| m.name.eq_ignore_ascii_case(name))
     }
 
     /// Drops data of branches that no longer have a worktree, keeping
@@ -538,6 +753,32 @@ fn lock(common_dir: &Path) -> Result<Lock> {
     ))
 }
 
+/// Records a branch landed from the board: a landed record that keeps the
+/// item's estimate, assignee and cycle (so cycle progress counts it), and
+/// then either forgets the item (`gone`: its worktree was removed) or
+/// clears its review and logs the landing.
+pub fn record_landed(common_dir: &Path, record: LandedRecord, gone: bool) -> Result<()> {
+    update(common_dir, move |d| {
+        let mut record = record;
+        let key = record.branch.clone();
+        if let Some(m) = d.item(&key) {
+            record.estimate = m.estimate;
+            record.assignee = m.assignee.clone();
+            record.cycle = m.cycle;
+        }
+        let base = record.base.clone();
+        d.push_landed(record);
+        if gone {
+            d.items.remove(&key);
+        } else {
+            let item = d.item_mut(&key);
+            item.review = None;
+            item.log(Actor::You, format!("Landed on {base}"));
+        }
+    })
+    .map(|_| ())
+}
+
 /// Reads, changes with `f` and writes the board data, holding the lock.
 /// Returns `f`'s result and the data as written.
 pub fn update<T>(common_dir: &Path, f: impl FnOnce(&mut BoardData) -> T) -> Result<(T, BoardData)> {
@@ -615,6 +856,7 @@ mod tests {
             summary: String::new(),
             head: "a".into(),
             at: 20,
+            agent: String::new(),
         });
         assert_eq!(derive_status(&entry("a", 2, 0), Some(&m)), Status::InReview);
         m.agent.as_mut().unwrap().state = AgentState::Blocked;
@@ -644,6 +886,7 @@ mod tests {
             summary: String::new(),
             head: "a".into(),
             at: 5,
+            agent: String::new(),
         });
         m.seen_report_at = Some(4);
         assert!(m.unread(Some("a")));
@@ -700,5 +943,75 @@ mod tests {
         assert_eq!(AgentState::parse("blocked"), Some(AgentState::Blocked));
         assert_eq!(Priority::parse("HIGH"), Some(Priority::High));
         assert_eq!(Priority::from_key("1"), Some(Priority::Urgent));
+    }
+
+    #[test]
+    fn estimates_cycle_through_fibonacci() {
+        let mut e = None;
+        let mut seen = vec![];
+        for _ in 0..6 {
+            e = next_estimate(e);
+            seen.push(e);
+        }
+        assert_eq!(
+            seen,
+            vec![Some(1), Some(2), Some(3), Some(5), Some(8), None]
+        );
+        assert_eq!(next_estimate(Some(4)), Some(5));
+    }
+
+    #[test]
+    fn initials_for_people_and_agents() {
+        assert_eq!(initials("Ada Lovelace"), "AL");
+        assert_eq!(initials("claude-2"), "C2");
+        assert_eq!(initials("mee"), "ME");
+        assert_eq!(initials("  "), "?");
+    }
+
+    #[test]
+    fn members_dedupe_without_case() {
+        let mut d = BoardData::default();
+        assert_eq!(d.add_member("Claude-1", MemberKind::Agent), "Claude-1");
+        assert_eq!(d.add_member("claude-1", MemberKind::Person), "Claude-1");
+        assert_eq!(d.members.len(), 1);
+        assert_eq!(d.member("CLAUDE-1").unwrap().kind, MemberKind::Agent);
+    }
+
+    #[test]
+    fn cycles_plan_end_and_carry_over() {
+        let day = 86_400;
+        let mut d = BoardData::default();
+        let c1 = d.plan_cycle(1000, Some(7));
+        let c2 = d.plan_cycle(1000, None);
+        assert_eq!(d.cycle(c2).unwrap().start, 1000 + 7 * day);
+        assert_eq!(d.current_cycle(1000).unwrap().id, c1);
+        assert_eq!(d.next_cycle(1000).unwrap().id, c2);
+        d.item_mut("a").cycle = Some(c1);
+        d.item_mut("b").cycle = Some(c2);
+        d.item_mut("c");
+        // Ending early pulls the next cycle forward and carries work over.
+        let now = 1000 + 2 * day;
+        assert_eq!(d.end_cycle(now), 1);
+        let cur = d.current_cycle(now).unwrap();
+        assert_eq!(cur.id, c2);
+        assert_eq!(cur.end - cur.start, 7 * day);
+        assert_eq!(d.item("a").unwrap().cycle, Some(c2));
+        assert!(
+            d.item("a")
+                .unwrap()
+                .activity
+                .last()
+                .unwrap()
+                .text
+                .contains("Carried over")
+        );
+        assert_eq!(d.item("c").unwrap().cycle, None);
+        // Nothing running: nothing to carry.
+        assert_eq!(d.roll_over(now + 30 * day), 0);
+        // A cycle planned after a gap starts now, not in the past.
+        let c3 = d.plan_cycle(now + 30 * day, None);
+        assert_eq!(d.cycle(c3).unwrap().start, now + 30 * day);
+        assert_eq!(d.roll_over(now + 30 * day), 2);
+        assert_eq!(d.item("a").unwrap().cycle, Some(c3));
     }
 }

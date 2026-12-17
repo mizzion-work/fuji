@@ -18,9 +18,19 @@ Rows are grouped by state, most urgent first:
 | `○` | No changes | Nothing ahead of the base |
 | `⬤` | Landed | Landed from the board (kept as a record) |
 
-Each row also shows priority (bars, `!` for urgent), up to two labels, the branch, `⚠ n` files that would conflict with the base, `✎ n` uncommitted files, open comments, CI (`✓` passed, `✕` failed, `●` running, from GitHub checks once the branch is pushed; hover for the name), `+added −removed`, `↑ahead ↓behind`, the age of the last commit or report, and a dot when there's something you haven't seen. States use glyphs and letters, not only colour.
+Each row also shows priority (bars, `!` for urgent), the estimate in points, who it's assigned to (a round avatar for a person, a square one for an agent), up to two labels, the branch, `⚠ n` files that would conflict with the base, `✎ n` uncommitted files, open comments, CI (`✓` passed, `✕` failed, `●` running, from GitHub checks once the branch is pushed; hover for the name), `+added −removed`, `↑ahead ↓behind`, the age of the last commit or report, and a dot when there's something you haven't seen. States use glyphs and letters, not only colour.
 
 **V** switches between the list and columns (one column per state). **Space** or a click opens the side panel with the agent's last report, properties, notes, commits and the activity log.
+
+## Plan: assignees, estimates and cycles
+
+The board assumes many agents and people working at once, so each worktree can be owned, sized and planned like an issue.
+
+- **Assignee**: **W** (or **Assign…** in the panel) assigns a worktree to a person or an agent; type `me` for yourself (your git `user.name`) or leave it empty to unassign. An agent that reports through the MCP server with its `agent` name is added as a member and takes unassigned work it reports on. **My work** shows what's assigned to you.
+- **Estimate**: **P** steps through 1, 2, 3, 5 and 8 points and back to none. Group and column headers add up the points.
+- **Cycle**: a time box like a sprint (7 days unless you choose otherwise). **Y** puts the worktree in the running cycle or takes it out; with no cycle running it starts one. The bar right of the tabs shows the cycle's dates, days left and how many points (or items, when nothing is estimated) have landed, with buttons to plan the next cycle and to end this one. When a cycle ends, its unfinished work moves to the running cycle by itself. The tab named after the running cycle (like **Cycle 3**) shows only its work; work an agent reports on joins it.
+
+All three show in the side panel, can be set for several selected rows at once, and are kept on landed records, so a cycle's progress counts what landed in it.
 
 ## Review
 
@@ -46,16 +56,40 @@ Select several rows with **X** (or the checkboxes) to approve, label, land or re
 
 - **Inbox** (**I**): items with something you haven't seen. **U** marks one read or unread.
 - **Ready to land**: approved items.
+- **My work**: assigned to you. The running cycle's tab: work planned in it.
 - **0–4** set priority (0 none, 1 urgent … 4 low). **L** edits labels.
-- **/** focuses the filter. It matches title, branch and labels, and understands `label:auth`, `p:urgent` (or `priority:high`), `is:in_review`, `is:approved`, `is:needs_input`, `is:landed`, `is:unread`.
-- **+** next to the filter saves the current filter as a view tab.
+- **/** focuses the filter. It matches title, branch and labels, and understands `label:auth`, `p:urgent` (or `priority:high`), `is:in_review`, `is:approved`, `is:needs_input`, `is:landed`, `is:unread`, `@ada` or `assignee:ada` (also `assignee:me`, `assignee:none`), `cycle:current`, `cycle:next`, `cycle:none` or a cycle number.
+- **+** next to the filter saves the current filter, search words included, as a view tab.
 - **vs main** changes the base branch.
 - **O** opens the worktree in a new fuji tab, **E** in your editor, **T** in a terminal.
 - The command palette (⌘K or ⌘⇧P) has all of these under **Worktrees**.
 
+## In the terminal
+
+fuji-tui has the same board on tab **6**, reading and writing the same `board.json`, so the app, the terminal and the agents all see the same state. Keys:
+
+| Key | |
+|---|---|
+| `enter` | Read the diff (marks the worktree read); `tab` / `esc` move between list and diff |
+| `a` `r` | Approve · request changes (again clears) |
+| `R` | Copy the open comments for the agent (OSC 52) |
+| `m` | Land: pick rebase, merge or squash, then land and remove the worktree and branch, or land and keep it. `esc` cancels; nothing changes before that last choice |
+| `d` | Remove the worktree and its branch, after a confirmation |
+| `w` `W` | Assign to someone · assign to me (again unassigns) |
+| `e` | Estimate: 1, 2, 3, 5, 8 points, then none |
+| `y` `Y` | In or out of the running cycle · start, plan or end a cycle |
+| `!` | Priority |
+| `u` | Mark read or unread |
+| `v` `/` | View (all, inbox, ready to land, my work, current cycle, saved views) · search with the words above |
+| `o` `B` | Open that worktree in fuji-tui · change the base branch |
+
+The line above the list shows the running cycle and its progress. Line comments are written in the app; the terminal shows how many are open.
+
 ## Where the data lives
 
-Git facts (branches, diffs, conflicts) are read from git each time. Everything else (status, priority, labels, notes, comments, approvals, activity, landed records) is in `.git/fuji/board.json` in the main repo, shared by every worktree. It isn't committed or pushed. The board reloads when the file changes, so agents' reports show up within a few seconds.
+Git facts (branches, diffs, conflicts) are read from git each time. Everything else (status, priority, labels, estimates, assignees, cycles, notes, comments, approvals, activity, landed records) is in `.git/fuji/board.json` in the main repo, shared by every worktree. It isn't committed or pushed. The board reloads when the file changes, so agents' reports show up within a few seconds. Writes take a lock, so several agents and people can change it at the same time.
+
+That file belongs to one clone: people on other machines see their own board, not yours. Assignees and cycles are shared by everyone and every agent working in the same clone.
 
 ## MCP server for agents
 
@@ -73,14 +107,14 @@ Tools:
 
 | Tool | What it does |
 |---|---|
-| `board_status` | This worktree as the board shows it: ahead/behind, diff stat, conflicts with the base, review status, open comments, priority, labels |
-| `report_status` | `status` = `working`, `blocked` (question in `summary`) or `ready_for_review`, plus `title` and `summary` |
+| `board_status` | This worktree as the board shows it: ahead/behind, diff stat, conflicts with the base, review status, open comments, priority, labels, assignee, estimate, cycle |
+| `report_status` | `status` = `working`, `blocked` (question in `summary`) or `ready_for_review`, plus `title`, `summary` and the agent's `agent` name. The first agent to report on an unassigned worktree becomes its assignee, and the worktree joins the running cycle |
 | `get_review_comments` | Your line comments, with file, line, code, replies and whether they're outdated |
 | `reply_to_comment` | Answer a comment, optionally marking it resolved |
 | `get_diff` | The agent's committed changes against the base, optionally for one path |
 
-Agents can't merge, rebase the base, approve, or delete worktrees or branches through it. Those stay in the app, behind a confirmation.
+Agents can't merge, rebase the base, approve, or delete worktrees or branches through it. Those stay in the app and fuji-tui, behind a confirmation.
 
 A line like this in the agent's instructions works well:
 
-> When you finish, commit, then call `report_status` with `ready_for_review`. If you need a decision, call it with `blocked` and your question. Before starting again, read `get_review_comments` and reply to each one.
+> Call `report_status` with your name as `agent`. When you finish, commit, then call `report_status` with `ready_for_review`. If you need a decision, call it with `blocked` and your question. Before starting again, read `get_review_comments` and reply to each one.

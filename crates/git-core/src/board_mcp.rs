@@ -174,13 +174,14 @@ fn tool_list() -> Value {
         },
         {
             "name": "report_status",
-            "description": "Tell the reviewer what you're doing. status: working, blocked (put your question in summary) or ready_for_review (commit first). title: a short name for the work, shown on the board. summary: what changed or what you need.",
+            "description": "Tell the reviewer what you're doing. status: working, blocked (put your question in summary) or ready_for_review (commit first). title: a short name for the work, shown on the board. summary: what changed or what you need. agent: your name; the first agent to report on an unassigned worktree becomes its assignee.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "status": { "type": "string", "enum": ["working", "blocked", "ready_for_review"] },
                     "title": { "type": "string" },
                     "summary": { "type": "string" },
+                    "agent": { "type": "string", "description": "Your name, shown as the assignee (e.g. claude-1, codex-ui). Optional." },
                     "worktree": worktree
                 },
                 "required": ["status"],
@@ -329,6 +330,15 @@ impl Here {
             if !m.labels.is_empty() {
                 out += &format!("Labels: {}\n", m.labels.join(", "));
             }
+            if let Some(a) = &m.assignee {
+                out += &format!("Assignee: {a}\n");
+            }
+            if let Some(e) = m.estimate {
+                out += &format!("Estimate: {e} pts\n");
+            }
+            if let Some(c) = m.cycle.and_then(|id| data.cycle(id)) {
+                out += &format!("Cycle: {}\n", c.name);
+            }
             if let Some(a) = &m.agent {
                 out += &format!("Your last report: {}", a.state.label());
                 if !a.title.is_empty() {
@@ -359,10 +369,30 @@ impl Here {
                 self.base
             ));
         }
+        let agent = text_arg(args, "agent", 40)
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty());
         let head = self.head();
         let key = self.key.clone();
         board_store::update(&self.repo.common_dir, |d| {
+            let now = board_store::now();
+            let agent_name = agent
+                .as_deref()
+                .map(|a| d.add_member(a, board_store::MemberKind::Agent));
+            let current = d.current_cycle(now).map(|c| (c.id, c.name.clone()));
             let item = d.item_mut(&key);
+            if let Some(name) = &agent_name
+                && item.assignee.is_none()
+            {
+                item.assignee = Some(name.clone());
+                item.log(Actor::Agent, format!("Assigned to {name}"));
+            }
+            if item.cycle.is_none()
+                && let Some((id, cname)) = current
+            {
+                item.cycle = Some(id);
+                item.log(Actor::Agent, format!("Added to {cname}"));
+            }
             let previous = item.agent.take();
             let title = title
                 .clone()
@@ -379,7 +409,8 @@ impl Here {
                 title,
                 summary: summary.clone().unwrap_or_default(),
                 head: head.clone(),
-                at: board_store::now(),
+                at: now,
+                agent: agent_name.clone().unwrap_or_default(),
             });
         })
         .map_err(|e| e.to_string())?;

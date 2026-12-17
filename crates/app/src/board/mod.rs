@@ -12,7 +12,8 @@
 //!
 //! Data: git facts come from `git_core::board` (computed on each refresh);
 //! what the person and the agents add (priority, labels, notes, reviews,
-//! comments, agent reports, activity, saved views) lives in
+//! comments, agent reports, activity, saved views, estimates, assignees,
+//! cycles and members) lives in
 //! `<git common dir>/fuji/board.json` (`git_core::board_store`), which
 //! `fuji mcp` writes too. The pane polls that file's mtime while shown.
 //! CI comes from the forge (`Forge::commit_checks`) when one is set up for
@@ -63,6 +64,14 @@ gpui_kit::actions!(
         SetWorktreeLabels,
         ChangeBoardBase,
         CopyMcpSetup,
+        AssignWorktree,
+        AssignWorktreeToMe,
+        CycleWorktreeEstimate,
+        ToggleWorktreeInCycle,
+        StartBoardCycle,
+        EndBoardCycle,
+        ShowMyWorktrees,
+        ShowCurrentCycle,
     ]
 );
 
@@ -103,6 +112,18 @@ pub fn commands() -> Vec<CommandEntry> {
         e("Worktrees: Copy MCP Setup Command", || {
             Box::new(CopyMcpSetup)
         }),
+        e("Worktrees: Assign…", || Box::new(AssignWorktree)),
+        e("Worktrees: Assign to Me", || Box::new(AssignWorktreeToMe)),
+        e("Worktrees: Change Estimate", || {
+            Box::new(CycleWorktreeEstimate)
+        }),
+        e("Worktrees: Add to / Remove from Current Cycle", || {
+            Box::new(ToggleWorktreeInCycle)
+        }),
+        e("Worktrees: Start Cycle…", || Box::new(StartBoardCycle)),
+        e("Worktrees: End Current Cycle", || Box::new(EndBoardCycle)),
+        e("Worktrees: My Work", || Box::new(ShowMyWorktrees)),
+        e("Worktrees: Current Cycle", || Box::new(ShowCurrentCycle)),
     ]
 }
 
@@ -135,7 +156,18 @@ pub fn bind_actions(el: Div, pane: &Entity<WorktreeBoard>) -> Div {
     let el = on::<ShowBoardInbox>(el, pane, |p, _, cx| p.set_view(ViewSel::Inbox, cx));
     let el = on::<SetWorktreeLabels>(el, pane, |p, w, cx| p.open_labels(w, cx));
     let el = on::<ChangeBoardBase>(el, pane, |p, w, cx| p.open_base(w, cx));
-    on::<CopyMcpSetup>(el, pane, |p, _, cx| p.copy_mcp(cx))
+    let el = on::<CopyMcpSetup>(el, pane, |p, _, cx| p.copy_mcp(cx));
+    let el = on::<AssignWorktree>(el, pane, |p, w, cx| p.open_assign(w, cx));
+    let el = on::<AssignWorktreeToMe>(el, pane, |p, _, cx| {
+        let me = p.me.clone();
+        p.set_assignee(Some(me), cx)
+    });
+    let el = on::<CycleWorktreeEstimate>(el, pane, |p, _, cx| p.cycle_estimate(cx));
+    let el = on::<ToggleWorktreeInCycle>(el, pane, |p, _, cx| p.toggle_cycle(cx));
+    let el = on::<StartBoardCycle>(el, pane, |p, w, cx| p.open_start_cycle(w, cx));
+    let el = on::<EndBoardCycle>(el, pane, |p, _, cx| p.end_cycle(cx));
+    let el = on::<ShowMyWorktrees>(el, pane, |p, _, cx| p.set_view(ViewSel::Mine, cx));
+    on::<ShowCurrentCycle>(el, pane, |p, _, cx| p.set_view(ViewSel::Cycle, cx))
 }
 
 // ---------------------------------------------------------------- state
@@ -203,6 +235,8 @@ pub struct WorktreeBoard {
     base: Option<String>,
     entries: Vec<BoardEntry>,
     data: BoardData,
+    /// The person using the board: git `user.name` ("You" when unset).
+    pub(crate) me: String,
     stamp: Option<SystemTime>,
     loading: bool,
     queued: bool,
@@ -298,6 +332,7 @@ impl WorktreeBoard {
             base: None,
             entries: Vec::new(),
             data: BoardData::default(),
+            me: "You".into(),
             stamp: None,
             loading: false,
             queued: false,
@@ -379,8 +414,12 @@ impl WorktreeBoard {
         self.inputs.search.read(cx).value().to_string()
     }
 
+    pub(crate) fn ctx(&self) -> logic::Ctx {
+        logic::Ctx::new(&self.data, &self.me, board_store::now())
+    }
+
     fn filter(&self, cx: &App) -> logic::Filter {
-        logic::filter_for(self.view, &self.search_text(cx), &self.data.views)
+        logic::filter_for(self.view, &self.search_text(cx), &self.data.views, &self.ctx())
     }
 
     fn selected_row(&self) -> Option<Row> {
@@ -441,24 +480,37 @@ impl WorktreeBoard {
         let path = self.workdir(cx);
         let common = self.common_dir(cx);
         let chosen = self.base.clone();
+        let repo = self.repo_view.read(cx).repo().clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let data = board_store::load(&common)?;
+                    let now = board_store::now();
+                    let mut data = board_store::load(&common)?;
+                    // A cycle ended: carry its unfinished work into the next.
+                    if data.needs_roll_over(now) {
+                        data = board_store::update(&common, |d| d.roll_over(now))?.1;
+                    }
                     let stamp = board_store::stamp(&common);
+                    let me = repo
+                        .config_get("user.name")
+                        .ok()
+                        .flatten()
+                        .filter(|n| !n.trim().is_empty())
+                        .unwrap_or_else(|| "You".into());
                     let base = match chosen.or_else(|| data.base.clone()) {
                         Some(b) => b,
                         None => board::default_base(&path)?,
                     };
                     let entries = board::entries(&path, &base)?;
-                    Ok::<_, git_core::Error>((base, entries, data, stamp))
+                    Ok::<_, git_core::Error>((base, entries, data, stamp, me))
                 })
                 .await;
             this.update(cx, |this, cx| {
                 this.loading = false;
                 this.loaded = true;
                 match result {
-                    Ok((base, entries, data, stamp)) => {
+                    Ok((base, entries, data, stamp, me)) => {
+                        this.me = me;
                         this.base = Some(base);
                         this.entries = entries;
                         this.data = data;
@@ -794,6 +846,9 @@ impl WorktreeBoard {
             "c" => self.copy_review(cx),
             "v" => self.toggle_layout(cx),
             "i" => self.set_view(ViewSel::Inbox, cx),
+            "w" => self.open_assign(window, cx),
+            "p" => self.cycle_estimate(cx),
+            "y" => self.toggle_cycle(cx),
             "o" => self.open_in_tab(cx),
             "e" => self.open_in_editor(window, cx),
             "t" => self.open_in_terminal(window, cx),
@@ -919,6 +974,237 @@ impl WorktreeBoard {
         );
     }
 
+    /// Assign each target to `who` (None = unassigned). People typed in
+    /// join the board's members.
+    pub(crate) fn set_assignee(&mut self, who: Option<String>, cx: &mut Context<Self>) {
+        let keys: Vec<String> = self.targets().into_iter().map(|r| r.key).collect();
+        if keys.is_empty() {
+            return;
+        }
+        self.mutate(
+            move |d| {
+                let who = who
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|w| !w.is_empty())
+                    .map(|w| d.add_member(w, board_store::MemberKind::Person));
+                for k in &keys {
+                    let it = d.item_mut(k);
+                    if it.assignee != who {
+                        it.assignee = who.clone();
+                        it.log(
+                            Actor::You,
+                            match &who {
+                                Some(w) => format!("Assigned to {w}"),
+                                None => "Unassigned".to_string(),
+                            },
+                        );
+                    }
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Asks who to assign the targets to.
+    pub(crate) fn open_assign(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let targets = self.targets();
+        let Some(first) = targets.first() else { return };
+        let title = if targets.len() == 1 {
+            format!("Assign {}", first.key)
+        } else {
+            format!("Assign {} worktrees", targets.len())
+        };
+        let mut known: Vec<String> = vec![self.me.clone()];
+        for m in &self.data.members {
+            if !known.iter().any(|k| k.eq_ignore_ascii_case(&m.name)) {
+                known.push(m.name.clone());
+            }
+        }
+        let pane = cx.entity().downgrade();
+        let me = self.me.clone();
+        crate::dialogs::prompt(
+            window,
+            cx,
+            title,
+            vec![
+                crate::dialogs::Field::new("Person or agent (empty to unassign)")
+                    .initial(first.assignee.clone().unwrap_or_default())
+                    .placeholder(known.join(", ")),
+            ],
+            "Assign",
+            move |values, _, cx| {
+                let v = values.first().cloned().unwrap_or_default();
+                let who = match v.trim() {
+                    "" => None,
+                    w if w.eq_ignore_ascii_case("me") => Some(me.clone()),
+                    w => Some(w.to_string()),
+                };
+                pane.update(cx, |this, cx| this.set_assignee(who, cx)).ok();
+            },
+        );
+    }
+
+    pub(crate) fn set_estimate(&mut self, e: Option<u8>, cx: &mut Context<Self>) {
+        let keys: Vec<String> = self.targets().into_iter().map(|r| r.key).collect();
+        if keys.is_empty() {
+            return;
+        }
+        self.mutate(
+            move |d| {
+                for k in &keys {
+                    let it = d.item_mut(k);
+                    if it.estimate != e {
+                        it.estimate = e;
+                        it.log(
+                            Actor::You,
+                            match e {
+                                Some(v) => format!("Estimate: {v} pts"),
+                                None => "Cleared the estimate".to_string(),
+                            },
+                        );
+                    }
+                }
+            },
+            cx,
+        );
+    }
+
+    /// The next estimate after the first target's (P).
+    pub(crate) fn cycle_estimate(&mut self, cx: &mut Context<Self>) {
+        let Some(first) = self.targets().into_iter().next() else {
+            return;
+        };
+        self.set_estimate(board_store::next_estimate(first.estimate), cx);
+    }
+
+    /// Plans the targets into `cycle` (None = no cycle).
+    pub(crate) fn set_cycle(&mut self, cycle: Option<u32>, cx: &mut Context<Self>) {
+        let keys: Vec<String> = self.targets().into_iter().map(|r| r.key).collect();
+        if keys.is_empty() {
+            return;
+        }
+        self.mutate(
+            move |d| {
+                let name = cycle.and_then(|c| d.cycle(c)).map(|c| c.name.clone());
+                for k in &keys {
+                    let it = d.item_mut(k);
+                    if it.cycle != cycle {
+                        it.cycle = cycle;
+                        it.log(
+                            Actor::You,
+                            match &name {
+                                Some(n) => format!("Added to {n}"),
+                                None => "Removed from the cycle".to_string(),
+                            },
+                        );
+                    }
+                }
+            },
+            cx,
+        );
+    }
+
+    /// Y: into the running cycle (starting one when none runs), or out of
+    /// it when every target is already in.
+    pub(crate) fn toggle_cycle(&mut self, cx: &mut Context<Self>) {
+        let targets = self.targets();
+        if targets.is_empty() {
+            return;
+        }
+        let now = board_store::now();
+        let current = match self.data.current_cycle(now) {
+            Some(c) => c.id,
+            None => {
+                let days = self.data.cycle_days;
+                let id = self.data.plan_cycle(now, days);
+                self.mutate(move |d| {
+                    if d.current_cycle(now).is_none() {
+                        d.plan_cycle(now, days);
+                    }
+                }, cx);
+                id
+            }
+        };
+        let all_in = targets.iter().all(|r| r.cycle == Some(current));
+        self.set_cycle(if all_in { None } else { Some(current) }, cx);
+    }
+
+    /// Asks how long the new cycle runs and starts it (now when none
+    /// runs, else after the last planned one).
+    pub(crate) fn open_start_cycle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let days = self
+            .data
+            .cycle_days
+            .unwrap_or(board_store::DEFAULT_CYCLE_DAYS);
+        let now = board_store::now();
+        let when = if self.data.current_cycle(now).is_some() {
+            "after the current one"
+        } else {
+            "today"
+        };
+        let pane = cx.entity().downgrade();
+        crate::dialogs::prompt(
+            window,
+            cx,
+            format!("Start a cycle {when}"),
+            vec![
+                crate::dialogs::Field::new("Length in days (1–90)")
+                    .initial(days.to_string())
+                    .placeholder("7"),
+            ],
+            "Start Cycle",
+            move |values, _, cx| {
+                let days = values
+                    .first()
+                    .and_then(|v| v.trim().parse::<u32>().ok())
+                    .unwrap_or(days);
+                pane.update(cx, |this, cx| {
+                    this.mutate(
+                        move |d| {
+                            d.plan_cycle(board_store::now(), Some(days));
+                        },
+                        cx,
+                    );
+                })
+                .ok();
+            },
+        );
+    }
+
+    /// Ends the running cycle now and carries unfinished work over.
+    pub(crate) fn end_cycle(&mut self, cx: &mut Context<Self>) {
+        let now = board_store::now();
+        let Some(cur) = self.data.current_cycle(now).cloned() else {
+            self.notify_info("No cycle is running.".into(), cx);
+            return;
+        };
+        let open = self
+            .rows()
+            .iter()
+            .filter(|r| r.cycle == Some(cur.id) && r.entry.is_some())
+            .count();
+        let next = self.data.next_cycle(now).map(|c| c.name.clone());
+        self.mutate(move |d| {
+            d.end_cycle(board_store::now());
+        }, cx);
+        let msg = match (open, next) {
+            (0, _) => format!("Ended {}.", cur.name),
+            (n, Some(next)) => format!(
+                "Ended {}. {n} unfinished worktree{} moved to {next}.",
+                cur.name,
+                if n == 1 { "" } else { "s" }
+            ),
+            (n, None) => format!(
+                "Ended {}. {n} unfinished worktree{} stay{} in it until you start a new cycle.",
+                cur.name,
+                if n == 1 { "" } else { "s" },
+                if n == 1 { "s" } else { "" }
+            ),
+        };
+        self.notify_info(msg, cx);
+    }
+
     pub(crate) fn open_labels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let targets = self.targets();
         let Some(first) = targets.first() else { return };
@@ -1008,7 +1294,11 @@ impl WorktreeBoard {
     }
 
     pub(crate) fn open_save_view(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let filter = self.filter(cx);
+        // The typed words are kept as typed, so `@me` and `cycle:current`
+        // still mean the running cycle when the view is opened later.
+        let mut filter =
+            logic::filter_for(self.view, "", &self.data.views, &self.ctx());
+        filter.search = self.search_text(cx).trim().to_string();
         let pane = cx.entity().downgrade();
         crate::dialogs::prompt(
             window,
@@ -1640,19 +1930,11 @@ fn land_all(
                     at: board_store::now(),
                     title: it.title.clone(),
                     commits: it.commits,
+                    estimate: None,
+                    assignee: None,
+                    cycle: None,
                 };
-                let key = it.key.clone();
-                board_store::update(common, move |d| {
-                    d.push_landed(record.clone());
-                    if gone {
-                        d.items.remove(&key);
-                    } else {
-                        let item = d.item_mut(&key);
-                        item.review = None;
-                        item.log(Actor::You, format!("Landed on {}", record.base));
-                    }
-                })
-                .ok();
+                board_store::record_landed(common, record, gone).ok();
                 out.push(Landed::Done {
                     key: it.key,
                     tip: tip_s,

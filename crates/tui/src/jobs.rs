@@ -32,6 +32,7 @@ pub enum DiffPane {
     Status,
     Stash,
     Branch,
+    Board,
 }
 
 /// A credential prompt from git or ssh, waiting for the user.
@@ -133,6 +134,8 @@ pub enum Msg {
         result: Result<Vec<FileDiff>, String>,
     },
     Worktrees(Result<Vec<Worktree>, String>),
+    Board(Result<crate::board::Loaded, String>),
+    BoardData(Result<(git_core::board_store::BoardData, Option<std::time::SystemTime>), String>),
     Progress(String),
     OpDone {
         label: String,

@@ -126,6 +126,9 @@ fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
                 .map(|s| s.status.entries.len())
                 .filter(|n| *n > 0)
                 .map(|n| format!(" {n}")),
+            Tab::Board => Some(app.board.unread())
+                .filter(|n| *n > 0)
+                .map(|n| format!(" •{n}")),
             Tab::Stash => Some(app.stashes().len())
                 .filter(|n| *n > 0)
                 .map(|n| format!(" {n}")),
@@ -144,6 +147,13 @@ fn draw_tabs(f: &mut Frame, app: &App, area: Rect) {
         && app.tab == Tab::Log
     {
         spans.push(Span::styled(format!(" / {filter} "), theme::accent()));
+        spans.push(Span::styled(" esc clears", theme::dim()));
+    }
+    if app.tab == Tab::Board && !app.board.search.is_empty() {
+        spans.push(Span::styled(
+            format!(" / {} ", app.board.search),
+            theme::accent(),
+        ));
         spans.push(Span::styled(" esc clears", theme::dim()));
     }
     f.render_widget(Paragraph::new(Line::from(spans)), area);
@@ -165,7 +175,7 @@ fn draw_body(f: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
     let pct = match app.tab {
-        Tab::Log => 55,
+        Tab::Log | Tab::Board => 50,
         _ => 38,
     };
     let [left, right] = Layout::horizontal([
@@ -201,13 +211,31 @@ fn draw_list(f: &mut Frame, app: &mut App, area: Rect, focused: bool) {
         Tab::Branches => " Branches ".into(),
         Tab::Stash => " Stashes ".into(),
         Tab::Worktrees => " Worktrees ".into(),
+        Tab::Board => format!(
+            " Board · {} · vs {} ",
+            app.board.view_name(),
+            if app.board.base.is_empty() {
+                "…"
+            } else {
+                app.board.base.as_str()
+            }
+        ),
     };
     let block = pane_block(
         Line::styled(title, if focused { theme::bold() } else { theme::dim() }),
         focused,
     );
-    let inner = block.inner(area);
+    let mut inner = block.inner(area);
     f.render_widget(block, area);
+    if tab_is_board(app) && inner.height > 2 {
+        let [top, rest] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(inner);
+        f.render_widget(
+            Paragraph::new(crate::board::cycle_line(&app.board, top.width as usize)),
+            top,
+        );
+        inner = rest;
+    }
     let height = inner.height as usize;
     let width = inner.width as usize;
     app.list_height = height;
@@ -219,6 +247,7 @@ fn draw_list(f: &mut Frame, app: &mut App, area: Rect, focused: bool) {
         Tab::Branches => &mut app.branch_nav,
         Tab::Stash => &mut app.stash_nav,
         Tab::Worktrees => &mut app.worktree_nav,
+        Tab::Board => &mut app.board.nav,
     };
     nav.scroll_to_cursor(height);
     let (cursor, scroll) = (nav.cursor, nav.scroll);
@@ -231,6 +260,7 @@ fn draw_list(f: &mut Frame, app: &mut App, area: Rect, focused: bool) {
             Tab::Branches => branch_line(app, i),
             Tab::Stash => stash_line(app, i),
             Tab::Worktrees => worktree_line(app, i),
+            Tab::Board => board_line(app, i, width),
         };
         if i == cursor {
             line = pad(line, width).patch_style(if focused {
@@ -250,6 +280,12 @@ fn draw_list(f: &mut Frame, app: &mut App, area: Rect, focused: bool) {
             Tab::Branches => "No branches",
             Tab::Stash => "No stashes · n stashes your changes",
             Tab::Worktrees => "Loading…",
+            Tab::Board if !app.board.loaded => "Loading…",
+            Tab::Board if app.board.error.is_some() => "Couldn't read the board",
+            Tab::Board if app.board.rows.is_empty() => {
+                "No worktrees yet · each agent works in its own (n on tab 5)"
+            }
+            Tab::Board => "Nothing matches · v changes the view · esc clears search",
         };
         lines.push(Line::styled(empty, theme::dim()));
     }
@@ -479,6 +515,10 @@ fn draw_diff(f: &mut Frame, app: &mut App, area: Rect, focused: bool) {
         },
         Tab::Stash => " Stash ".into(),
         Tab::Worktrees => String::new(),
+        Tab::Board => match app.board.selected_row() {
+            Some(r) => format!(" Review {} ", r.key),
+            None => " Review ".into(),
+        },
     };
     let mut title_line = vec![Span::styled(
         title,
@@ -578,6 +618,16 @@ fn hints(app: &App) -> Line<'static> {
             ("g", "pop"),
             ("d", "drop"),
             ("n", "new"),
+        ],
+        (Tab::Board, _) => &[
+            ("enter", "review"),
+            ("a/r", "approve/changes"),
+            ("m", "land"),
+            ("w", "assign"),
+            ("e", "estimate"),
+            ("y", "cycle"),
+            ("!", "priority"),
+            ("v", "view"),
         ],
         (Tab::Worktrees, _) => &[
             ("enter", "open"),
@@ -950,6 +1000,113 @@ pub fn commit_header(d: &CommitDetails) -> Vec<Line<'static>> {
 }
 
 /// Header above the branch comparison.
+pub fn board_header(
+    row: &git_core::board_view::Row,
+    b: &crate::board::BoardState,
+) -> Vec<Line<'static>> {
+    crate::board::header_lines(row, b)
+}
+
+fn tab_is_board(app: &App) -> bool {
+    app.tab == Tab::Board
+}
+
+fn board_line(app: &App, i: usize, width: usize) -> Line<'static> {
+    use crate::board::{BoardLine, assignee_tag, priority_tag, status_style};
+    let b = &app.board;
+    match &b.lines[i] {
+        BoardLine::Header {
+            status,
+            count,
+            points,
+        } => {
+            let mut spans = vec![
+                Span::styled(format!(" {} ", status.glyph()), status_style(*status)),
+                Span::styled(status.label().to_string(), theme::bold()),
+                Span::styled(format!("  {count}"), theme::dim()),
+            ];
+            if *points > 0 {
+                spans.push(Span::styled(format!(" · {points} pts"), theme::dim()));
+            }
+            Line::from(spans)
+        }
+        BoardLine::Item(idx) => {
+            let r = &b.rows[*idx];
+            let mut left = vec![
+                Span::styled(if r.unread { " •" } else { "  " }, theme::accent()),
+                Span::styled(format!(" {} ", r.status.glyph()), status_style(r.status)),
+                Span::styled(
+                    priority_tag(r.priority).to_string(),
+                    if r.priority.rank() <= 1 {
+                        theme::warn()
+                    } else {
+                        theme::dim()
+                    },
+                ),
+                Span::styled(
+                    match r.estimate {
+                        Some(e) => format!(" {e:>1}p "),
+                        None => "    ".into(),
+                    },
+                    theme::dim(),
+                ),
+                Span::styled(assignee_tag(b, r.assignee.as_deref()), theme::accent()),
+                Span::raw(" "),
+            ];
+            let mut right: Vec<Span<'static>> = Vec::new();
+            if let Some(e) = &r.entry {
+                if e.has_conflicts() {
+                    right.push(Span::styled(" ⚠", theme::removed()));
+                }
+                if e.dirty() > 0 {
+                    right.push(Span::styled(format!(" ~{}", e.dirty()), theme::warn()));
+                }
+                right.push(Span::styled(format!(" ↑{}", e.ahead()), theme::dim()));
+                if e.behind() > 0 {
+                    right.push(Span::styled(format!(" ↓{}", e.behind()), theme::dim()));
+                }
+            }
+            if r.open_comments > 0 {
+                right.push(Span::styled(format!(" ✎{}", r.open_comments), theme::dim()));
+            }
+            right.push(Span::raw(" "));
+            let used: usize = left.iter().chain(&right).map(|s| s.width()).sum();
+            let room = width.saturating_sub(used);
+            let title = clip(&r.title, room);
+            let gap = room.saturating_sub(title.width());
+            left.push(Span::styled(
+                title,
+                if r.unread {
+                    theme::bold()
+                } else {
+                    theme::text()
+                },
+            ));
+            left.push(Span::raw(" ".repeat(gap)));
+            left.extend(right);
+            Line::from(left)
+        }
+    }
+}
+
+fn clip(s: &str, room: usize) -> String {
+    use unicode_width::UnicodeWidthChar;
+    let mut out = String::new();
+    let mut w = 0;
+    for ch in s.chars() {
+        let cw = ch.width().unwrap_or(0);
+        if w + cw + 1 > room {
+            if w < s.chars().map(|c| c.width().unwrap_or(0)).sum::<usize>() {
+                out.push('…');
+            }
+            return out;
+        }
+        w += cw;
+        out.push(ch);
+    }
+    out
+}
+
 pub fn branch_header(app: &App) -> Vec<Line<'static>> {
     let Some((row, _, short)) = app.selected_ref() else {
         return Vec::new();

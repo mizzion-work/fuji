@@ -4,6 +4,7 @@
 //! Runs every git call on a worker thread; the UI thread draws and reads keys.
 
 mod app;
+mod board;
 mod diff;
 mod graph;
 mod input;

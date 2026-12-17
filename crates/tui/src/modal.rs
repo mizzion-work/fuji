@@ -136,7 +136,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "Everywhere",
         &[
-            ("1-5", "Log · Status · Branches · Stash · Worktrees"),
+            ("1-6", "Log · Status · Branches · Stash · Worktrees · Board"),
             ("tab", "switch pane (list ⇄ diff)"),
             ("j k ↑ ↓", "move · g G top/bottom · ctrl-d ctrl-u page"),
             ("f", "fetch all remotes"),
@@ -204,6 +204,22 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
         &[
             ("enter", "open worktree"),
             ("n", "new worktree · d remove · x prune"),
+        ],
+    ),
+    (
+        "6 Board (one worktree per agent)",
+        &[
+            ("enter", "review: read the diff (marks it read)"),
+            ("a r", "approve · request changes (again clears)"),
+            ("R", "copy the review comments for the agent"),
+            ("m", "land on the base: rebase · merge · squash"),
+            ("d", "remove the worktree and its branch"),
+            ("w W", "assign to someone · to me (or unassign)"),
+            ("e", "estimate: 1 2 3 5 8 points, then none"),
+            ("y Y", "in/out of the current cycle · start or end a cycle"),
+            ("!", "priority · u mark read/unread"),
+            ("v /", "view: all · inbox · ready · mine · cycle · search"),
+            ("o B", "open the worktree here · change the base branch"),
         ],
     ),
 ];

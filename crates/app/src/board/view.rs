@@ -131,6 +131,61 @@ fn mono(text: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
         .child(text.into())
 }
 
+/// An assignee's initials: a circle for a person, a rounded square for an
+/// agent (shape, not colour, tells them apart).
+fn avatar(name: &str, agent: bool, cx: &App) -> AnyElement {
+    div()
+        .id(SharedString::from(format!("bav-{name}")))
+        .flex_none()
+        .size(px(18.))
+        .when(agent, |d| d.rounded(px(4.)))
+        .when(!agent, |d| d.rounded_full())
+        .border_1()
+        .border_color(theme::hairline(cx))
+        .bg(theme::surface_raised(cx))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(9.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.theme().foreground)
+        .child(logic::initials(name))
+        .tooltip({
+            let tip = if agent {
+                format!("{name} (agent)")
+            } else {
+                name.to_string()
+            };
+            move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+        })
+        .into_any_element()
+}
+
+/// Empty slot the width of an avatar, so columns line up.
+fn no_avatar() -> AnyElement {
+    div().flex_none().w(px(18.)).into_any_element()
+}
+
+/// The estimate in a small box ("3"), or nothing.
+fn estimate_box(e: Option<u8>, cx: &App) -> AnyElement {
+    div()
+        .flex_none()
+        .w(px(20.))
+        .h(px(16.))
+        .when_some(e, |d, e| {
+            d.rounded(px(3.))
+                .border_1()
+                .border_color(theme::hairline(cx))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(10.))
+                .text_color(cx.theme().muted_foreground)
+                .child(e.to_string())
+        })
+        .into_any_element()
+}
+
 fn who(a: Actor) -> &'static str {
     match a {
         Actor::You => "You",
@@ -171,6 +226,103 @@ impl Render for WorktreeBoard {
 }
 
 impl WorktreeBoard {
+    fn assignee_avatar(&self, row: &Row, cx: &App) -> AnyElement {
+        match &row.assignee {
+            Some(a) => {
+                let agent = self
+                    .data
+                    .member(a)
+                    .is_some_and(|m| m.kind == board_store::MemberKind::Agent);
+                avatar(a, agent, cx)
+            }
+            None => no_avatar(),
+        }
+    }
+
+    /// Cycle name, dates, progress and its buttons, on the tab row.
+    fn render_cycle_bar(&self, rows: &[Row], cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.theme().clone();
+        let now = board_store::now();
+        let Some(c) = self.data.current_cycle(now).cloned() else {
+            let next = self.data.next_cycle(now).cloned();
+            return h_flex()
+                .flex_none()
+                .gap_2()
+                .items_center()
+                .text_xs()
+                .text_color(t.muted_foreground)
+                .when_some(next, |d, n| {
+                    d.child(format!("{} {}", n.name, logic::cycle_dates(&n, now)))
+                })
+                .child(
+                    Button::new("bv-cycle-start")
+                        .xsmall()
+                        .ghost()
+                        .icon(IconName::Plus)
+                        .label("Start cycle…")
+                        .tooltip("Time-box the work, like a sprint")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_start_cycle(window, cx)),
+                        ),
+                )
+                .into_any_element();
+        };
+        let stats = logic::cycle_stats(rows, c.id);
+        let (done, total) = stats.progress();
+        let frac = stats.fraction();
+        h_flex()
+            .flex_none()
+            .gap_2()
+            .items_center()
+            .text_xs()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(c.name.clone()),
+            )
+            .child(
+                div()
+                    .text_color(t.muted_foreground)
+                    .child(logic::cycle_dates(&c, now)),
+            )
+            .child(
+                div()
+                    .w(px(72.))
+                    .h(px(6.))
+                    .rounded_full()
+                    .bg(theme::hairline(cx))
+                    .child(
+                        div()
+                            .h_full()
+                            .rounded_full()
+                            .bg(theme::added(cx))
+                            .w(px(72. * frac.clamp(0., 1.))),
+                    ),
+            )
+            .child(
+                div()
+                    .text_color(t.muted_foreground)
+                    .child(format!("{done} / {total} {} landed", stats.unit())),
+            )
+            .child(
+                Button::new("bv-cycle-next")
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::Plus)
+                    .tooltip("Plan the next cycle")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_start_cycle(window, cx))),
+            )
+            .child(
+                Button::new("bv-cycle-end")
+                    .xsmall()
+                    .ghost()
+                    .label("End")
+                    .tooltip("End this cycle now; unfinished work moves to the next")
+                    .on_click(cx.listener(|this, _, _, cx| this.end_cycle(cx))),
+            )
+            .into_any_element()
+    }
+
     // ------------------------------------------------------------- top
 
     fn render_top(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -182,6 +334,20 @@ impl WorktreeBoard {
             .filter(|r| r.entry.is_some() && r.unread)
             .count();
         let ready = rows.iter().filter(|r| r.status == Status::Approved).count();
+        let ctx = self.ctx();
+        let mine = rows
+            .iter()
+            .filter(|r| {
+                r.entry.is_some()
+                    && r.assignee
+                        .as_deref()
+                        .is_some_and(|a| a.eq_ignore_ascii_case(&ctx.me))
+            })
+            .count();
+        let cycle_tab = self
+            .data
+            .current_cycle(board_store::now())
+            .map(|c| (c.name.clone(), rows.iter().filter(|r| r.entry.is_some() && r.cycle == Some(c.id)).count()));
         let tab = |id: SharedString,
                    label: String,
                    count: Option<usize>,
@@ -235,7 +401,18 @@ impl WorktreeBoard {
                 cx,
             )
             .into_any_element(),
+            tab(
+                "bv-mine".into(),
+                "My work".into(),
+                Some(mine),
+                ViewSel::Mine,
+                cx,
+            )
+            .into_any_element(),
         ];
+        if let Some((name, n)) = cycle_tab {
+            tabs.push(tab("bv-cycle".into(), name, Some(n), ViewSel::Cycle, cx).into_any_element());
+        }
         for (i, v) in self.data.views.iter().enumerate() {
             let el = tab(
                 format!("bv-saved-{i}").into(),
@@ -359,7 +536,16 @@ impl WorktreeBoard {
                     .px(theme::PAD_X)
                     .gap_1()
                     .items_center()
-                    .children(tabs),
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .items_center()
+                            .overflow_hidden()
+                            .children(tabs),
+                    )
+                    .child(self.render_cycle_bar(&rows, cx)),
             )
             .into_any_element()
     }
@@ -405,6 +591,29 @@ impl WorktreeBoard {
                     .outline()
                     .label("Labels…")
                     .on_click(cx.listener(|this, _, window, cx| this.open_labels(window, cx))),
+            )
+            .child(
+                Button::new("bulk-assign")
+                    .xsmall()
+                    .outline()
+                    .label("Assign…")
+                    .on_click(cx.listener(|this, _, window, cx| this.open_assign(window, cx))),
+            )
+            .child(
+                Button::new("bulk-estimate")
+                    .xsmall()
+                    .outline()
+                    .label("Estimate")
+                    .tooltip("Next estimate (P)")
+                    .on_click(cx.listener(|this, _, _, cx| this.cycle_estimate(cx))),
+            )
+            .child(
+                Button::new("bulk-cycle")
+                    .xsmall()
+                    .outline()
+                    .label("Cycle")
+                    .tooltip("Add to or remove from the current cycle (Y)")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_cycle(cx))),
             )
             .child(
                 Button::new("bulk-read")
@@ -459,6 +668,9 @@ impl WorktreeBoard {
                 ("x", "select"),
                 ("a / r", "approve / changes"),
                 ("0-4", "priority"),
+                ("w", "assign"),
+                ("p", "estimate"),
+                ("y", "cycle"),
                 ("l", "labels"),
                 ("m", "land"),
                 ("d", "remove"),
@@ -522,6 +734,8 @@ impl WorktreeBoard {
                 IconName::Search,
                 if self.view == ViewSel::Inbox {
                     "Inbox zero"
+                } else if self.view == ViewSel::Cycle {
+                    "Nothing planned in this cycle"
                 } else {
                     "Nothing matches"
                 },
@@ -529,7 +743,7 @@ impl WorktreeBoard {
                     if self.view == ViewSel::Inbox {
                         "Nothing changed since you last looked."
                     } else {
-                        "Filter words also take label:ui, p:urgent, is:approved, is:unread."
+                        "Filter words also take label:ui, p:urgent, is:approved, is:unread, @me, cycle:current."
                     }
                     .into(),
                 ),
@@ -588,6 +802,13 @@ impl WorktreeBoard {
                             .text_color(t.muted_foreground)
                             .child(idx.len().to_string()),
                     )
+                    .when(logic::points(rows, idx) > 0, |d| {
+                        d.child(
+                            div()
+                                .text_color(t.muted_foreground)
+                                .child(format!("· {} pts", logic::points(rows, idx))),
+                        )
+                    })
                     .into_any_element(),
             );
             for &i in idx {
@@ -751,6 +972,8 @@ impl WorktreeBoard {
                         .text_color(muted),
                 )
             })
+            .child(estimate_box(row.estimate, cx))
+            .child(self.assignee_avatar(row, cx))
             .child(
                 div()
                     .flex_none()
@@ -801,7 +1024,14 @@ impl WorktreeBoard {
                             div()
                                 .text_color(t.muted_foreground)
                                 .child(idx.len().to_string()),
-                        ),
+                        )
+                        .when(logic::points(rows, idx) > 0, |d| {
+                            d.child(
+                                div()
+                                    .text_color(t.muted_foreground)
+                                    .child(format!("· {} pts", logic::points(rows, idx))),
+                            )
+                        }),
                 )
                 .children(idx.iter().map(|&i| self.render_card(&rows[i], cx)))
         });
@@ -857,7 +1087,9 @@ impl WorktreeBoard {
                     .text_xs()
                     .text_color(t.muted_foreground)
                     .child(mono(row.key.clone(), cx).flex_1().min_w_0().truncate())
+                    .child(estimate_box(row.estimate, cx))
                     .child(priority_icon(row.priority, cx))
+                    .when(row.assignee.is_some(), |d| d.child(self.assignee_avatar(row, cx)))
                     .when(row.unread, |d| {
                         d.child(div().size(px(6.)).rounded_full().bg(theme::accent(cx)))
                     }),
@@ -1098,7 +1330,15 @@ impl WorktreeBoard {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(logic::agent_line(a.state)),
+                                    .child(if a.agent.is_empty() {
+                                        logic::agent_line(a.state).to_string()
+                                    } else {
+                                        format!(
+                                            "{} · {}",
+                                            a.agent,
+                                            logic::agent_line(a.state)
+                                        )
+                                    }),
                             )
                             .child(div().flex_1())
                             .child(div().text_color(muted).child(logic::age(a.at, now))),
@@ -1161,6 +1401,133 @@ impl WorktreeBoard {
                                 cx.listener(|this, _, window, cx| this.open_labels(window, cx)),
                             ),
                     )
+                    .into_any_element(),
+            ));
+            let me = self.me.clone();
+            let mine = row
+                .assignee
+                .as_deref()
+                .is_some_and(|a| a.eq_ignore_ascii_case(&me));
+            props.push(prop(
+                "Assignee",
+                h_flex()
+                    .gap_1()
+                    .flex_wrap()
+                    .items_center()
+                    .when_some(row.assignee.clone(), |d, a| {
+                        d.child(self.assignee_avatar(row, cx)).child(a)
+                    })
+                    .when(row.assignee.is_none(), |d| {
+                        d.child(div().text_color(muted).child("No one"))
+                    })
+                    .when(!mine, |d| {
+                        d.child(
+                            Button::new("bp-assign-me")
+                                .xsmall()
+                                .ghost()
+                                .label("Me")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_assignee(Some(me.clone()), cx)
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("bp-assign")
+                            .xsmall()
+                            .ghost()
+                            .label("Assign…")
+                            .tooltip("W")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_assign(window, cx)),
+                            ),
+                    )
+                    .when(row.assignee.is_some(), |d| {
+                        d.child(
+                            Button::new("bp-unassign")
+                                .xsmall()
+                                .ghost()
+                                .label("Unassign")
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.set_assignee(None, cx)),
+                                ),
+                        )
+                    })
+                    .into_any_element(),
+            ));
+            let est = row.estimate;
+            props.push(prop(
+                "Estimate",
+                h_flex()
+                    .gap_0p5()
+                    .flex_wrap()
+                    .child(
+                        Button::new("bp-est-none")
+                            .xsmall()
+                            .ghost()
+                            .label("–")
+                            .selected(est.is_none())
+                            .on_click(cx.listener(|this, _, _, cx| this.set_estimate(None, cx))),
+                    )
+                    .children(board_store::ESTIMATES.into_iter().map(|e| {
+                        Button::new(SharedString::from(format!("bp-est-{e}")))
+                            .xsmall()
+                            .ghost()
+                            .label(e.to_string())
+                            .selected(est == Some(e))
+                            .tooltip("P steps through")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.set_estimate(Some(e), cx)
+                            }))
+                    }))
+                    .into_any_element(),
+            ));
+            let now = board_store::now();
+            let mut choices: Vec<(Option<u32>, String)> = vec![(None, "None".into())];
+            if let Some(c) = self.data.current_cycle(now) {
+                choices.push((Some(c.id), format!("{} (now)", c.name)));
+            }
+            if let Some(c) = self.data.next_cycle(now) {
+                choices.push((Some(c.id), format!("{} (next)", c.name)));
+            }
+            if let Some(c) = row
+                .cycle
+                .filter(|id| !choices.iter().any(|(k, _)| *k == Some(*id)))
+                .and_then(|id| self.data.cycle(id))
+            {
+                choices.push((Some(c.id), c.name.clone()));
+            }
+            let cur = row.cycle;
+            let has_cycles = !self.data.cycles.is_empty();
+            props.push(prop(
+                "Cycle",
+                h_flex()
+                    .gap_0p5()
+                    .flex_wrap()
+                    .items_center()
+                    .when(has_cycles, |d| {
+                        d.children(choices.into_iter().map(|(id, label)| {
+                            Button::new(SharedString::from(format!(
+                                "bp-cycle-{}",
+                                id.unwrap_or(0)
+                            )))
+                            .xsmall()
+                            .ghost()
+                            .label(label)
+                            .selected(cur == id)
+                            .on_click(cx.listener(move |this, _, _, cx| this.set_cycle(id, cx)))
+                        }))
+                    })
+                    .when(!has_cycles, |d| {
+                        d.child(
+                            Button::new("bp-cycle-start")
+                                .xsmall()
+                                .ghost()
+                                .label("Start a cycle…")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_start_cycle(window, cx)
+                                })),
+                        )
+                    })
                     .into_any_element(),
             ));
         }
@@ -1254,6 +1621,15 @@ impl WorktreeBoard {
                     ))
                     .into_any_element(),
             ));
+            if let Some(a) = &l.assignee {
+                props.push(prop("Assignee", div().child(a.clone()).into_any_element()));
+            }
+            if let Some(e) = l.estimate {
+                props.push(prop("Estimate", div().child(format!("{e} pts")).into_any_element()));
+            }
+            if let Some(c) = l.cycle.and_then(|id| self.data.cycle(id)) {
+                props.push(prop("Cycle", div().child(c.name.clone()).into_any_element()));
+            }
         }
         body = body.child(v_flex().gap_0p5().children(props));
 

@@ -49,6 +49,7 @@ pub mod worktree;
 pub mod board;
 pub mod board_mcp;
 pub mod board_store;
+pub mod board_view;
 
 #[cfg(test)]
 pub mod testutil;
