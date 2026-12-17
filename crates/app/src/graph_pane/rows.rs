@@ -245,43 +245,10 @@ pub fn commit_stash_index(refs: &[RefLabel]) -> Option<usize> {
 // ---------------------------------------------------------------------------
 // Dates
 
-/// "just now", "5 min ago", "3 hours ago", "yesterday", "4 days ago",
-/// "3 weeks ago", "5 months ago", "2 years ago". Future times (clock skew)
-/// read "just now".
+/// Relative date for the date column; same format as everywhere else
+/// (see [`crate::commit_details::relative_time`]).
 pub fn relative_time(now: i64, t: i64) -> String {
-    let d = now - t;
-    if d < 60 {
-        return "just now".into();
-    }
-    let plural = |n: i64, unit: &str| {
-        if n == 1 {
-            format!("1 {unit} ago")
-        } else {
-            format!("{n} {unit}s ago")
-        }
-    };
-    let min = d / 60;
-    if min < 60 {
-        return format!("{min} min ago");
-    }
-    let hours = min / 60;
-    if hours < 24 {
-        return plural(hours, "hour");
-    }
-    let days = hours / 24;
-    if days == 1 {
-        return "yesterday".into();
-    }
-    if days < 14 {
-        return plural(days, "day");
-    }
-    if days < 60 {
-        return plural(days / 7, "week");
-    }
-    if days < 365 {
-        return plural(days / 30, "month");
-    }
-    plural(days / 365, "year")
+    crate::commit_details::relative_time(t, now)
 }
 
 /// Absolute local date and time for tooltips: `2026-01-01 14:03:59 +0700`.

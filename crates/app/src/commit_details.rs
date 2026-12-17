@@ -80,13 +80,21 @@ pub fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-/// "just now", "5 minutes ago", "yesterday", "3 weeks ago", "2 years ago".
+/// "just now", "5 min ago", "3 hours ago", "yesterday", "4 days ago",
+/// "3 weeks ago", "5 months ago", "2 years ago".
+///
+/// The one relative-date format in the app: the graph, details, blame,
+/// history and rebase views all call this, so one commit never reads
+/// "6 days ago" in one place and "7 days ago" in another. Units are
+/// whole and rounded down, as `git log --date=relative` does.
 pub fn relative_time(then: i64, now: i64) -> String {
     let d = now - then;
     if d < -60 {
         return "in the future".into();
     }
-    let d = d.max(0);
+    if d < 60 {
+        return "just now".into();
+    }
     let plural = |n: i64, unit: &str| {
         if n == 1 {
             format!("1 {unit} ago")
@@ -94,30 +102,28 @@ pub fn relative_time(then: i64, now: i64) -> String {
             format!("{n} {unit}s ago")
         }
     };
-    const MIN: i64 = 60;
-    const HOUR: i64 = 60 * MIN;
-    const DAY: i64 = 24 * HOUR;
-    if d < 45 {
-        "just now".into()
-    } else if d < 90 {
-        plural(1, "minute")
-    } else if d < 45 * MIN {
-        plural((d + MIN / 2) / MIN, "minute")
-    } else if d < 90 * MIN {
-        plural(1, "hour")
-    } else if d < 22 * HOUR {
-        plural((d + HOUR / 2) / HOUR, "hour")
-    } else if d < 36 * HOUR {
-        "yesterday".into()
-    } else if d < 7 * DAY {
-        plural((d + DAY / 2) / DAY, "day")
-    } else if d < 30 * DAY {
-        plural(d / (7 * DAY), "week")
-    } else if d < 365 * DAY {
-        plural((d / (30 * DAY)).max(1), "month")
-    } else {
-        plural(d / (365 * DAY), "year")
+    let min = d / 60;
+    if min < 60 {
+        return format!("{min} min ago");
     }
+    let hours = min / 60;
+    if hours < 24 {
+        return plural(hours, "hour");
+    }
+    let days = hours / 24;
+    if days == 1 {
+        return "yesterday".into();
+    }
+    if days < 14 {
+        return plural(days, "day");
+    }
+    if days < 60 {
+        return plural(days / 7, "week");
+    }
+    if days < 365 {
+        return plural(days / 30, "month");
+    }
+    plural(days / 365, "year")
 }
 
 /// `2026-01-01 09:30 +07:00` in the given time zone.
@@ -2490,16 +2496,17 @@ mod tests {
         assert_eq!(relative_time(now, now), "just now");
         assert_eq!(relative_time(now + 30, now), "just now");
         assert_eq!(relative_time(now + 3600, now), "in the future");
-        assert_eq!(relative_time(now - 60, now), "1 minute ago");
-        assert_eq!(relative_time(now - 5 * 60, now), "5 minutes ago");
+        assert_eq!(relative_time(now - 60, now), "1 min ago");
+        assert_eq!(relative_time(now - 5 * 60, now), "5 min ago");
         assert_eq!(relative_time(now - 3600, now), "1 hour ago");
         assert_eq!(relative_time(now - 5 * 3600, now), "5 hours ago");
         assert_eq!(relative_time(now - 26 * 3600, now), "yesterday");
         assert_eq!(relative_time(now - 3 * DAY, now), "3 days ago");
-        assert_eq!(relative_time(now - 8 * DAY, now), "1 week ago");
+        // 6 days 23 hours is still 6 days, as in the graph's date column.
+        assert_eq!(relative_time(now - 7 * DAY + 3600, now), "6 days ago");
+        assert_eq!(relative_time(now - 8 * DAY, now), "8 days ago");
         assert_eq!(relative_time(now - 21 * DAY, now), "3 weeks ago");
-        assert_eq!(relative_time(now - 40 * DAY, now), "1 month ago");
-        assert_eq!(relative_time(now - 200 * DAY, now), "6 months ago");
+        assert_eq!(relative_time(now - 90 * DAY, now), "3 months ago");
         assert_eq!(relative_time(now - 400 * DAY, now), "1 year ago");
         assert_eq!(relative_time(now - 3 * 365 * DAY, now), "3 years ago");
     }
@@ -2585,7 +2592,7 @@ mod tests {
             &abs,
         );
         assert_eq!(h.committer.as_ref().unwrap().name, "Bot");
-        assert_eq!(h.committed.as_ref().unwrap().relative, "1 minute ago");
+        assert_eq!(h.committed.as_ref().unwrap().relative, "1 min ago");
 
         // Same person, rebased later: only the date differs.
         let h = HeaderModel::build(&details(sig("A", "a@x", 1), sig("A", "a@x", 2)), now, &abs);
