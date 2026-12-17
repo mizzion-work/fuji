@@ -474,7 +474,8 @@ mod tests {
         let mut files = Vec::new();
         // Short enough for Windows' 260-character path limit, numerous
         // enough to pass the command line limit.
-        let dir = "long directory name ".repeat(4);
+        // No trailing space: Windows drops it from folder names.
+        let dir = "long directory name_".repeat(4);
         let n = crate::cli::MAX_PATH_ARG_BYTES / dir.len() + 100;
         for i in 0..n {
             files.push(format!("{dir}/file number {i:04}.txt"));
