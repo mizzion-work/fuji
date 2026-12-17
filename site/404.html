@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Lost in the clouds · fuji</title>
+    <meta name="description" content="This page is not on the mountain." />
+    <meta name="theme-color" content="#fdfdfc" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0c131b" media="(prefers-color-scheme: dark)" />
+    <meta property="og:title" content="Lost in the clouds · fuji" />
+    <meta property="og:description" content="This page is not on the mountain." />
+    <meta property="og:type" content="website" />
+    <!--canonical-->
+    <link rel="icon" type="image/svg+xml" href="/fuji-icon.svg" />
+    <script>
+      // Pick the theme before first paint so the page never flashes the wrong sky.
+      (function () {
+        document.documentElement.classList.add("js");
+        try {
+          var s = localStorage.getItem("fuji-theme");
+          var dark = s ? s === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+          document.documentElement.classList.toggle("dark", dark);
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root" data-page="notFound"><!--app--></div>
+    <script type="module" src="/src/entry-client.tsx"></script>
+  </body>
+</html>
