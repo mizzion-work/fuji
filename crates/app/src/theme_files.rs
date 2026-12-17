@@ -389,12 +389,21 @@ mod tests {
                     assert!(colors.contains_key(key), "{name}: {key} missing");
                 }
             }
+            // Syntax colours use no Gruvbox red or green, so nothing hinges
+            // on red vs green (red-green colour blindness).
+            const RED_GREEN: [&str; 6] = [
+                "#fb4934", "#cc241d", "#9d0006", "#b8bb26", "#98971a", "#79740e",
+            ];
             let syntax = t["highlight"]["syntax"].as_object().unwrap();
             for (key, style) in syntax {
                 if let Some(s) = style["color"].as_str() {
                     assert!(
                         gpui_kit::component::try_parse_color(s).is_ok(),
                         "{name}: syntax {key} = {s} doesn't parse"
+                    );
+                    assert!(
+                        !RED_GREEN.contains(&s.to_lowercase().as_str()),
+                        "{name}: syntax {key} uses red or green ({s})"
                     );
                 }
             }
