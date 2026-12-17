@@ -32,6 +32,7 @@ mod sidebar;
 mod state;
 mod status_bar;
 mod tab_groups;
+mod ui;
 mod terminal;
 mod theme;
 mod watcher;
