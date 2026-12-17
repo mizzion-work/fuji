@@ -1203,6 +1203,15 @@ impl Workspace {
             .bg(theme::surface_chrome(cx))
             .border_b_1()
             .border_color(theme::hairline(cx))
+            .when(crate::chrome::INLINE_TITLEBAR, |d| {
+                d.child(crate::chrome::drag_region(
+                    div()
+                        .id("titlebar-lead")
+                        .flex_none()
+                        .h_full()
+                        .w(crate::chrome::leading_inset()),
+                ))
+            })
             .child(
                 h_flex()
                     .id("repo-tabs")
@@ -1226,7 +1235,9 @@ impl Workspace {
                         }),
                 ),
             )
-            .child(div().flex_1())
+            .child(crate::chrome::drag_region(
+                div().id("titlebar-fill").flex_1().h_full(),
+            ))
             .when_some(clones, |d, c| d.child(c))
     }
 
@@ -1606,7 +1617,15 @@ impl Render for Workspace {
                 .child(self.render_tabs(cx))
                 .child(div().flex_1().min_h_0().child(tab.view.clone()))
                 .into_any_element(),
-            None => self.render_empty(cx).into_any_element(),
+            None => v_flex()
+                .size_full()
+                .when(crate::chrome::INLINE_TITLEBAR, |d| {
+                    d.child(crate::chrome::drag_region(
+                        div().id("titlebar-empty").flex_none().w_full().h(TAB_BAR_H),
+                    ))
+                })
+                .child(div().flex_1().min_h_0().child(self.render_empty(cx)))
+                .into_any_element(),
         };
         div()
             .key_context("Workspace")

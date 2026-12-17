@@ -66,7 +66,7 @@ use crate::{blame_view, dialogs, file_history, theme};
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const FILE_ROW_HEIGHT: f32 = 26.;
 /// The commit header scrolls beyond this height.
-const HEADER_MAX_H: f32 = 300.;
+const HEADER_MAX_H: f32 = 360.;
 const TREE_INDENT: f32 = 14.;
 
 // ===========================================================================
@@ -333,24 +333,31 @@ fn escape_markdown(text: &str, out: &mut String) {
 }
 
 /// Turns a plain commit body into Markdown that renders as the same text:
-/// punctuation escaped, line breaks kept (hard breaks), blank lines kept as
-/// paragraph breaks, leading indentation kept, URLs as clickable autolinks.
+/// punctuation escaped, blank lines kept as paragraph breaks, leading
+/// indentation kept, URLs as clickable autolinks. Prose that was hard-wrapped
+/// (at 72 columns, say) flows as one paragraph so it wraps cleanly in a
+/// narrow pane; list items, indented lines, trailers (`Co-Authored-By:`) and
+/// lines after one ending in `:` keep their own line.
 pub fn body_to_markdown(body: &str) -> String {
     let mut out = String::new();
-    let mut in_para = false;
+    let mut prev: Option<&str> = None;
     for raw in body.lines() {
         let line = raw.trim_end();
         if line.trim().is_empty() {
-            if in_para {
+            if prev.is_some() {
                 out.push_str("\n\n");
-                in_para = false;
+                prev = None;
             }
             continue;
         }
-        if in_para {
-            out.push_str("\\\n");
+        if let Some(p) = prev {
+            if keeps_line_break(p, line) {
+                out.push_str("\\\n");
+            } else {
+                out.push(' ');
+            }
         }
-        in_para = true;
+        prev = Some(line);
         let indent = line.len() - line.trim_start().len();
         for c in line[..indent].chars() {
             // Keep indentation without starting a code block.
@@ -372,6 +379,41 @@ pub fn body_to_markdown(body: &str) -> String {
         escape_markdown(&line[at..], &mut out);
     }
     out
+}
+
+fn is_indented(line: &str) -> bool {
+    line.starts_with(' ') || line.starts_with('\t')
+}
+
+/// `- x`, `* x`, `+ x`, `• x`, `1. x`, `2) x`.
+fn is_list_item(line: &str) -> bool {
+    let t = line.trim_start();
+    if ["- ", "* ", "+ ", "• "].iter().any(|m| t.starts_with(m)) {
+        return true;
+    }
+    let digits = t.bytes().take_while(u8::is_ascii_digit).count();
+    digits > 0 && matches!(&t.as_bytes()[digits..], [b'.' | b')', b' ', ..])
+}
+
+/// A git trailer such as `Signed-off-by: …`, `Co-Authored-By: …`, `Fixes: …`.
+fn is_trailer(line: &str) -> bool {
+    let Some((key, rest)) = line.split_once(": ") else {
+        return false;
+    };
+    let first_upper = key.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+    let word = !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let known = ["Fixes", "Closes", "Resolves", "Refs", "See", "Bug", "Issue"].contains(&key);
+    first_upper && word && (key.contains('-') || known) && !rest.trim().is_empty()
+}
+
+/// Whether the line break between `prev` and `next` (inside one paragraph)
+/// is part of the text's structure rather than hard wrapping.
+pub fn keeps_line_break(prev: &str, next: &str) -> bool {
+    is_indented(prev)
+        || is_indented(next)
+        || is_list_item(next)
+        || is_trailer(next)
+        || prev.ends_with(':')
 }
 
 // ===========================================================================
@@ -1544,17 +1586,6 @@ impl CommitDetails {
                 .text_color(fg)
                 .child(h.subject.clone()),
         );
-        if !h.body.trim().is_empty() {
-            col = col.child(
-                div().text_sm().text_color(fg.opacity(0.9)).child(
-                    TextView::markdown(
-                        SharedString::from(format!("body-{}", h.oid)),
-                        h.body_markdown.clone(),
-                    )
-                    .selectable(true),
-                ),
-            );
-        }
         // Author: avatar, name, email, relative date.
         let authored_abs = h.authored.absolute.clone();
         col = col.child(
@@ -1793,6 +1824,26 @@ impl CommitDetails {
             grid = grid.child(kv("Branches", cx).py_0p5().child(value));
         }
         col = col.child(grid);
+
+        // Body last: a long message scrolls without pushing the author, SHA
+        // and parents out of view.
+        if !h.body.trim().is_empty() {
+            col = col.child(
+                div()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(theme::hairline(cx))
+                    .text_sm()
+                    .text_color(fg.opacity(0.9))
+                    .child(
+                        TextView::markdown(
+                            SharedString::from(format!("body-{}", h.oid)),
+                            h.body_markdown.clone(),
+                        )
+                        .selectable(true),
+                    ),
+            );
+        }
 
         col.into_any_element()
     }
@@ -2523,7 +2574,7 @@ mod tests {
         assert!(h.committer.is_none());
         assert!(h.committed.is_none());
         assert_eq!(h.parents.len(), 2);
-        assert_eq!(h.body_markdown, "Body line\\\nsee <https://x.org/a>\\.");
+        assert_eq!(h.body_markdown, "Body line see <https://x.org/a>\\.");
 
         let h = HeaderModel::build(
             &details(
@@ -2584,6 +2635,22 @@ mod tests {
         );
         assert_eq!(body_to_markdown(""), "");
         assert_eq!(body_to_markdown("a_b <c>"), "a\\_b \\<c\\>");
+    }
+
+    #[test]
+    fn body_markdown_reflows_hard_wrapped_prose() {
+        let body = "Hope main took 0109, so the branch\nrenumbered its four\nmigrations.\n\nChanges:\n- one\n- two\n1. three\n\nCo-Authored-By: A <a@x>\nClaude-Session: s1\nFixes: #3";
+        // Hard breaks shown as ⏎, escapes dropped.
+        let plain = body_to_markdown(body).replace("\\\n", "⏎").replace('\\', "");
+        assert_eq!(
+            plain,
+            "Hope main took 0109, so the branch renumbered its four migrations.\n\n\
+             Changes:⏎- one⏎- two⏎1. three\n\n\
+             Co-Authored-By: A <a@x>⏎Claude-Session: s1⏎Fixes: #3"
+        );
+        // A lowercase "key: value" inside prose is not a trailer.
+        assert!(!keeps_line_break("renumbered its four", "migrations: a -> b,"));
+        assert!(keeps_line_break("x", "Signed-off-by: B <b@x>"));
     }
 
     fn entry(path: &str, status: ChangeStatus) -> FileEntry {

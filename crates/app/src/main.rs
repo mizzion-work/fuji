@@ -20,6 +20,7 @@ mod diff_view;
 mod editor;
 mod file_history;
 mod graph_pane;
+mod chrome;
 mod icons;
 mod instance;
 mod model;
@@ -46,7 +47,7 @@ use std::path::PathBuf;
 
 use futures::StreamExt as _;
 use gpui_kit::{
-    App, AppContext as _, Bounds, Global, TaskExt as _, TitlebarOptions, WindowBounds,
+    App, AppContext as _, Bounds, Global, TaskExt as _, WindowBounds,
     WindowOptions, point, px, size,
 };
 
@@ -201,10 +202,7 @@ pub fn open_workspace_window(
     };
     let options = WindowOptions {
         window_bounds: Some(bounds),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Fuji".into()),
-            ..Default::default()
-        }),
+        titlebar: Some(chrome::titlebar_options()),
         ..Default::default()
     };
     gpui_kit::open_window(options, cx, move |window, cx| {
