@@ -440,7 +440,15 @@ impl TerminalSession {
         let mut out = Vec::new();
         for l in 0..grid.screen_lines() as i32 {
             let row = &grid[Line(l - offset)];
-            let line: String = (0..grid.columns()).map(|c| row[Column(c)].c).collect();
+            let mut line = String::new();
+            for c in 0..grid.columns() {
+                let cell = &row[Column(c)];
+                line.push(cell.c);
+                // Combining marks (Thai vowels and tones) live on the base cell.
+                if let Some(z) = cell.zerowidth() {
+                    line.extend(z);
+                }
+            }
             out.push(line.trim_end().to_string());
         }
         while out.last().is_some_and(|l| l.is_empty()) {
@@ -621,6 +629,49 @@ mod tests {
         wait_for(&s, "exit", |s| s.exit().is_some());
         assert_eq!(s.exit().unwrap().code, 3);
         assert!(!s.exit().unwrap().success());
+    }
+
+    /// Thai typed through the input handler (committed text) reaches the
+    /// child intact, and the echo keeps its combining marks on their base
+    /// cells in the grid.
+    #[test]
+    fn thai_text_round_trips_through_the_pty() {
+        use super::super::cells::Frame;
+        use super::super::ime::ImeState;
+        let dir = tempfile::tempdir().unwrap();
+        let s = TerminalSession::spawn(
+            spec(
+                &[
+                    "/bin/sh",
+                    "-c",
+                    "read x; printf 'got:%s|\\n' \"$x\"; read y",
+                ],
+                dir.path(),
+            ),
+            Palette::dark(),
+            noop(),
+        )
+        .unwrap();
+        let mut ime = ImeState::default();
+        for piece in ["ส", "ว", "ั", "ส", "ด", "ี", " ", "ที่นี่", "\n"] {
+            s.input(ime.commit(None, piece).bytes());
+        }
+        wait_for(&s, "echo", |s| s.screen_text().contains("got:สวัสดี ที่นี่|"));
+        let frame = s.with_term(|t| Frame::build(t, &Palette::dark(), false));
+        let line = (0..frame.rows)
+            .map(|i| frame.line_text(i))
+            .find(|l| l.starts_with("got:"))
+            .unwrap();
+        assert_eq!(line, "got:สวัสดี ที่นี่|");
+        let run = frame
+            .lines
+            .iter()
+            .flatten()
+            .find(|r| r.text.starts_with("got:"))
+            .unwrap();
+        // got: (4) + สวัสดี (4) + space (1) + ที่นี่ (2) + | (1)
+        assert_eq!(run.cells, 12);
+        s.input(b"\r".to_vec());
     }
 
     #[test]

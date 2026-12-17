@@ -4,6 +4,12 @@
 //! [`Run`]s (cells with the same colours and attributes), so the renderer
 //! shapes one string per run instead of one per cell. Plain Rust, unit-tested
 //! by feeding ANSI sequences to a `Term`.
+//!
+//! Combining marks (Thai vowels above/below and tone marks, accents) are
+//! zero-width in alacritty's grid: stored on their base cell, not in cells
+//! of their own. A run's text is each cell's character followed by its
+//! zero-width characters, so `สวัสดี` is one 4-cell run whose marks stack on
+//! their bases when shaped (the renderer snaps base glyphs to cells).
 
 use alacritty_terminal::Term;
 use alacritty_terminal::grid::Dimensions as _;
@@ -191,6 +197,9 @@ pub struct Frame {
     pub rows: usize,
     pub lines: Vec<Vec<Run>>,
     pub cursor: Option<CursorInfo>,
+    /// The terminal cursor's viewport (line, column) even when the cursor
+    /// is hidden: where IME preedit text is drawn.
+    pub caret: Option<(usize, usize)>,
     pub display_offset: usize,
     pub background: Rgb,
 }
@@ -245,6 +254,13 @@ impl Frame {
             CursorShape::Hidden
         };
         let cur_line = cur_point.line.0 + offset as i32;
+        let caret = (0..rows as i32).contains(&cur_line).then(|| {
+            let mut col = cur_point.column.0.min(cols.saturating_sub(1));
+            if grid[cur_point].flags.contains(Flags::WIDE_CHAR_SPACER) && col > 0 {
+                col -= 1;
+            }
+            (cur_line as usize, col)
+        });
         if shape != CursorShape::Hidden && (0..rows as i32).contains(&cur_line) {
             let cell = &grid[cur_point];
             let mut col = cur_point.column.0;
@@ -354,6 +370,7 @@ impl Frame {
             rows,
             lines,
             cursor,
+            caret,
             display_offset: offset,
             background: colors[NamedColor::Background].unwrap_or(pal.background),
         }
@@ -464,6 +481,44 @@ mod tests {
             .map(|r| (r.col, r.cells, r.text.as_str()))
             .collect();
         assert_eq!(runs, [(0, 1, "a"), (1, 2, "漢"), (3, 1, "b")]);
+    }
+
+    /// Thai combining marks are zero-width in the grid: they must stay in
+    /// the run with their base so they render stacked, not dropped.
+    #[test]
+    fn thai_marks_stay_with_their_base() {
+        let t = term(20, 3, "สวัสดี\r\nที่นี่\r\nก\x1b[31mกั้\x1b[0mx");
+        let f = Frame::build(&t, &pal(), false);
+        let runs: Vec<_> = f.lines[0]
+            .iter()
+            .map(|r| (r.col, r.cells, r.text.as_str()))
+            .collect();
+        assert_eq!(runs, [(0, 4, "สวัสดี")]);
+        let runs: Vec<_> = f.lines[1]
+            .iter()
+            .map(|r| (r.col, r.cells, r.text.as_str()))
+            .collect();
+        assert_eq!(runs, [(0, 2, "ที่นี่")]);
+        // A style change splits runs at cells, never between a base and
+        // its marks.
+        let texts: Vec<_> = f.lines[2]
+            .iter()
+            .map(|r| (r.col, r.text.as_str()))
+            .collect();
+        assert_eq!(texts, [(0, "ก"), (1, "กั้"), (2, "x")]);
+        // The cursor follows the cell count (4 cells, not 6 characters).
+        let t = term(20, 2, "สวัสดี");
+        let f = Frame::build(&t, &pal(), true);
+        assert_eq!(f.caret, Some((0, 4)));
+        assert_eq!(f.cursor.unwrap().col, 4);
+    }
+
+    #[test]
+    fn caret_is_known_even_when_the_cursor_is_hidden() {
+        let t = term(10, 2, "ab\x1b[?25l");
+        let f = Frame::build(&t, &pal(), true);
+        assert!(f.cursor.is_none());
+        assert_eq!(f.caret, Some((0, 2)));
     }
 
     #[test]

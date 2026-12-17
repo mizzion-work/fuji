@@ -2,6 +2,8 @@
 //!
 //! Plain functions, no GPUI window needed. `⌘` shortcuts are never turned
 //! into bytes: they stay app shortcuts (copy, paste, close tab, ...).
+//! Which keys the view sends from here and which it leaves to the IME is
+//! decided by [`super::ime::route_key`].
 
 use gpui_kit::Keystroke;
 
@@ -67,6 +69,40 @@ fn with_meta(alt: bool, mut bytes: Vec<u8>) -> Vec<u8> {
         bytes.insert(0, 0x1b);
     }
     bytes
+}
+
+/// Non-printing keys that always go to the PTY through [`key_to_bytes`],
+/// whatever the modifiers (`space` is text unless ctrl is held).
+pub fn is_special_key(key: &str) -> bool {
+    matches!(
+        key,
+        "enter"
+            | "backspace"
+            | "tab"
+            | "escape"
+            | "up"
+            | "down"
+            | "left"
+            | "right"
+            | "home"
+            | "end"
+            | "insert"
+            | "delete"
+            | "pageup"
+            | "pagedown"
+            | "f1"
+            | "f2"
+            | "f3"
+            | "f4"
+            | "f5"
+            | "f6"
+            | "f7"
+            | "f8"
+            | "f9"
+            | "f10"
+            | "f11"
+            | "f12"
+    )
 }
 
 /// Bytes to send for a key press, or `None` when the terminal should not
@@ -282,6 +318,46 @@ mod tests {
         let k = ks("c", Some("c"), |m| m.platform = true);
         assert!(key_to_bytes(&k, KeyMode::default()).is_none());
         assert!(key_to_bytes(&plain("shift", None), KeyMode::default()).is_none());
+    }
+
+    #[test]
+    fn every_special_key_has_bytes() {
+        for key in [
+            "enter",
+            "backspace",
+            "tab",
+            "escape",
+            "up",
+            "down",
+            "left",
+            "right",
+            "home",
+            "end",
+            "insert",
+            "delete",
+            "pageup",
+            "pagedown",
+            "f1",
+            "f2",
+            "f3",
+            "f4",
+            "f5",
+            "f6",
+            "f7",
+            "f8",
+            "f9",
+            "f10",
+            "f11",
+            "f12",
+        ] {
+            assert!(is_special_key(key), "{key}");
+            assert!(
+                key_to_bytes(&plain(key, None), KeyMode::default()).is_some(),
+                "{key}"
+            );
+        }
+        assert!(!is_special_key("space"));
+        assert!(!is_special_key("a"));
     }
 
     #[test]
