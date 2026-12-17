@@ -36,8 +36,33 @@ runtime_shaders = ["dep:gpui_platform", "gpui_platform/runtime_shaders"]
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
-# Dock icon for the unbundled binary (src/app_icon.rs). GPUI already pulls
-# these in on macOS.
+# Dock icon for the unbundled binary (src/app_icon.rs) and the menu bar item
+# (src/menubar, GPUI has no API for it). GPUI already pulls these in on macOS.
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSResponder"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSApplication",
+    "NSImage",
+    "NSResponder",
+    "NSStatusBar",
+    "NSStatusItem",
+    "NSStatusBarButton",
+    "NSButton",
+    "NSControl",
+    "NSView",
+    "NSScreen",
+    "NSWindow",
+    "NSGraphics",
+    "objc2-core-foundation",
+] }
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSData",
+    "NSString",
+    "NSValue",
+    "NSObject",
+    "NSDictionary",
+    "NSGeometry",
+    "objc2-core-foundation",
+] }
+raw-window-handle = "0.6"

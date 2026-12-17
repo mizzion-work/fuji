@@ -653,7 +653,7 @@ impl RepoView {
 
     // ----------------------------------------------------------- actions
 
-    fn fetch(&mut self, _: &Fetch, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn fetch(&mut self, _: &Fetch, window: &mut Window, cx: &mut Context<Self>) {
         self.run_git_op(
             GitOp::new("Fetch"),
             |ctx| {
@@ -671,7 +671,7 @@ impl RepoView {
         .detach();
     }
 
-    fn pull(&mut self, _: &Pull, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn pull(&mut self, _: &Pull, window: &mut Window, cx: &mut Context<Self>) {
         self.pull_with(None, window, cx);
     }
 
@@ -700,7 +700,7 @@ impl RepoView {
         .detach();
     }
 
-    fn push(&mut self, _: &Push, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn push(&mut self, _: &Push, window: &mut Window, cx: &mut Context<Self>) {
         let Some(branch) = self.model.current_branch().map(str::to_string) else {
             window.push_notification(
                 Notification::warning("HEAD is detached: check out a branch to push."),

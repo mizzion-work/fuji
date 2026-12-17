@@ -24,6 +24,7 @@ mod file_history;
 mod graph_pane;
 mod icons;
 mod instance;
+mod menubar;
 mod model;
 mod palette;
 mod pickers;
@@ -150,9 +151,10 @@ fn main() {
             // intercepted with GPUI 0.3: it only reports `on_app_quit`.
             cx.on_action(|_: &actions::Quit, cx| workspace::request_quit(cx));
             cx.set_menus(actions::menus());
-            // Closing the last window quits (state is saved on quit).
+            // Closing the last window quits (state is saved on quit); the
+            // menu bar popover doesn't count as one.
             cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
+                if cx.windows().iter().all(|w| menubar::is_popover(*w, cx)) {
                     cx.quit();
                 }
             })
@@ -177,6 +179,7 @@ fn main() {
             .detach();
 
             open_workspace_window(state, state_path, cli_paths, true, cx);
+            menubar::init(cx);
             cx.activate(true);
         });
 }

@@ -1925,6 +1925,76 @@ fn same_path(a: &Path, b: &Path) -> bool {
     a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
 }
 
+// ---------------------------------------------------------------------------
+// Open repositories across windows (the menu bar popover)
+
+/// A repository tab of any window, as the menu bar popover lists it.
+#[derive(Clone)]
+pub struct OpenRepo {
+    pub window: AnyWindowHandle,
+    pub workspace: WeakEntity<Workspace>,
+    pub view: Entity<RepoView>,
+    pub path: PathBuf,
+    /// Its tab group: name and lane colour index.
+    pub group: Option<(String, usize)>,
+    /// The selected tab of the primary window (or of the first window
+    /// when there is no primary one).
+    pub front: bool,
+}
+
+/// Every open repository tab: the primary window's first, in tab order.
+pub fn open_repos(cx: &App) -> Vec<OpenRepo> {
+    let primary = cx
+        .try_global::<PrimaryWorkspace>()
+        .and_then(|p| p.workspace.upgrade().map(|ws| ws.entity_id()));
+    let mut list: Vec<(AnyWindowHandle, Entity<Workspace>)> = cx
+        .try_global::<OpenWorkspaces>()
+        .map(|o| {
+            o.list
+                .iter()
+                .filter_map(|(w, ws)| Some((*w, ws.upgrade()?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    list.sort_by_key(|(_, ws)| Some(ws.entity_id()) != primary);
+    let mut out = Vec::new();
+    for (n, (window, ws)) in list.into_iter().enumerate() {
+        let w = ws.read(cx);
+        for (ix, tab) in w.tabs.iter().enumerate() {
+            out.push(OpenRepo {
+                window,
+                workspace: ws.downgrade(),
+                view: tab.view.clone(),
+                path: tab.path.clone(),
+                group: tab
+                    .group
+                    .and_then(|g| w.groups.get(g))
+                    .map(|g| (g.name.clone(), g.color)),
+                front: n == 0 && ix == w.active,
+            });
+        }
+    }
+    out
+}
+
+/// Selects `repo`'s tab in its window and brings fuji to the front.
+pub fn show_repo(repo: &OpenRepo, cx: &mut App) {
+    let ws = repo.workspace.clone();
+    let path = repo.path.clone();
+    repo.window
+        .update(cx, |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                if let Some(ix) = ws.tabs.iter().position(|t| t.path == path) {
+                    ws.activate(ix, window, cx);
+                }
+            })
+            .ok();
+            window.activate_window();
+        })
+        .ok();
+    cx.activate(true);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

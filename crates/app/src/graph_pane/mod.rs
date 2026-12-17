@@ -43,7 +43,7 @@
 //! visible rows are built (`uniform_list`); each paints its own graph cell.
 
 mod ops;
-mod paint;
+pub(crate) mod paint;
 mod query;
 mod rows;
 mod selection;
