@@ -46,13 +46,19 @@ Relaunch: Linux uses `/bin/sh` to wait for the old process to exit and then star
 
 ## Cutting a release
 
-1. Change `version` in `Cargo.toml` (`[workspace.package]`), e.g. `0.2.0` or `0.3.0-beta.1`, and push
-2. Push a tag that matches the version:
-   ```sh
-   git tag v0.2.0 && git push origin v0.2.0
-   ```
+1. Change `version` in `Cargo.toml` (`[workspace.package]`), e.g. `0.2.0` or `0.3.0-beta.1` (and `Cargo.lock`), and push
+2. Start the release, either way:
+   - **Run workflow button** (no tag needed): GitHub ▸ `mizzion-work/fuji` ▸ Actions ▸ Release ▸ Run workflow ▸ branch `main` ▸
+     Run workflow. In the GitHub mobile app: the repo ▸ Actions ▸ Release ▸ ⋯ / Run workflow. From a terminal:
+     `gh workflow run release.yml --ref main`. It builds the branch's newest commit and, once every build passes, creates the
+     `v<version>` tag on that commit with the release. It stops at once if that tag already exists (bump the version first).
+   - **Push a tag** that matches the version:
+     ```sh
+     git tag v0.2.0 && git push origin v0.2.0
+     ```
 3. The `.github/workflows/release.yml` workflow builds all 3 OSes in parallel, then the `publish` job collects the files and creates the GitHub Release
-   once (if any job fails = no release is published). A version containing `-` becomes a pre-release and goes to Beta only.
+   once (if any job fails = no release is published, and with the button no tag is made either, so fix and run it again). A version
+   containing `-` becomes a pre-release and goes to Beta only. Only the `publish` job gets `contents: write`.
    - `macos` (macos-15): build → sign → notarize → staple (`tools/release.sh`)
    - `linux` (ubuntu-22.04): `tools/release-linux.sh`
    - `windows` (windows-latest): `tools/release-windows.ps1` + Inno Setup
@@ -158,7 +164,7 @@ Windows (Rust MSVC + Inno Setup 6):
 pwsh tools/release-windows.ps1   # dist\<version>\
 ```
 
-`tools/release.sh --upload` still works on a Mac, but creates a release with only the Mac files. To publish all 3 OSes, push a tag.
+`tools/release.sh --upload` still works on a Mac, but creates a release with only the Mac files. To publish all 3 OSes, use the Run workflow button or push a tag.
 
 ## Testing the updater against another repo
 

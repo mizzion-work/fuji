@@ -2,7 +2,10 @@
 # GitHub Release.
 #
 # Runs when a tag like v0.2.0 (Stable) or v0.3.0-beta.1 (Beta) is pushed, or
-# by hand from the Actions tab. The tag must match the version in Cargo.toml.
+# from the Run workflow button in the Actions tab. The tag must match the
+# version in Cargo.toml. The button builds the branch it is run on (main by
+# default) and, once every build passes, creates the v<version> tag on that
+# commit together with the release, so no tag has to be pushed by hand.
 # macOS needs the repository secrets listed in docs/releasing.md; Windows
 # code signing is optional (the files stay unsigned without its secrets).
 name: Release
@@ -13,7 +16,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
@@ -33,6 +36,13 @@ jobs:
             echo "tag $GITHUB_REF_NAME doesn't match Cargo.toml version $version (expected v$version)" >&2
             exit 1
           fi
+          # The Run workflow button makes the tag itself, so it must not exist yet:
+          # bump [workspace.package] version in Cargo.toml first.
+          if [ "$GITHUB_REF_TYPE" = branch ] && git ls-remote --exit-code --tags origin "refs/tags/v$version" > /dev/null; then
+            echo "tag v$version already exists: bump the version in Cargo.toml before running a release" >&2
+            exit 1
+          fi
+          echo "Releasing v$version from $GITHUB_REF_NAME at $GITHUB_SHA"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
   macos:
@@ -220,6 +230,8 @@ jobs:
   publish:
     needs: [version, macos, linux, windows]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -228,6 +240,8 @@ jobs:
           path: dist
           merge-multiple: true
 
+      # When run from the button there is no tag yet: `gh release create` makes
+      # v<version> on the commit that was built ($GITHUB_SHA).
       - name: GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
