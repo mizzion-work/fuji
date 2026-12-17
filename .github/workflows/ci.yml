@@ -13,9 +13,11 @@ on:
 permissions:
   contents: read
 
+# Pushes to main come often; cancelling the running build on each one would
+# mean a full build never finishes, so only pull requests cancel stale runs.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || 'pr' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
