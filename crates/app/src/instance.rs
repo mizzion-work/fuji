@@ -247,7 +247,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("instance.sock");
         // A socket file nobody listens on (as after a crash).
-        drop(git_core::local_ipc::LocalListener::bind(&sock).unwrap());
+        crate::testutil::leave_stale_socket(&sock);
         assert!(sock.exists());
         assert_eq!(send(&sock, &Request::default()).unwrap(), Sent::NoInstance);
         let (tx, rx) = mpsc::channel();

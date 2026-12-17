@@ -234,13 +234,59 @@ mod tests {
             LocalListener::bind(&path).unwrap_err().kind(),
             io::ErrorKind::AddrInUse
         );
-        // Once it is gone the leftover path is replaced.
+        // Dropping it leaves the path.
         drop(listener);
+        assert!(path.exists());
+        remove(&path);
+        assert!(!path.exists());
+
+        // A leftover path nobody answers on (after a crash) is replaced.
+        leave_stale_socket(&path);
         assert!(path.exists());
         assert!(connect(&path).is_err());
         let again = LocalListener::bind(&path).unwrap();
+        assert!(connect(&path).is_ok());
         drop(again);
         remove(&path);
         assert!(!path.exists());
+    }
+
+    /// Leaves a socket at `path` that nobody listens on, as a crash does.
+    ///
+    /// Not by dropping a listener: other tests spawn git at the same time,
+    /// and a child between fork and exec holds a copy of every open socket,
+    /// so a dropped listener can still accept for a moment. This socket is
+    /// bound but never listens, so connects to it are always refused.
+    #[cfg(unix)]
+    fn leave_stale_socket(path: &Path) {
+        use std::os::unix::ffi::OsStrExt as _;
+        let bytes = path.as_os_str().as_bytes();
+        // SAFETY: socket, bind and close on our own fd, with a zeroed
+        // sockaddr_un whose path fits (checked) and ends in a NUL.
+        unsafe {
+            let mut addr: libc::sockaddr_un = std::mem::zeroed();
+            assert!(bytes.len() < addr.sun_path.len(), "socket path too long");
+            addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+            for (d, s) in addr.sun_path.iter_mut().zip(bytes) {
+                *d = *s as libc::c_char;
+            }
+            let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+            assert!(fd >= 0, "{}", io::Error::last_os_error());
+            let rc = libc::bind(
+                fd,
+                (&raw const addr).cast(),
+                std::mem::size_of::<libc::sockaddr_un>() as libc::socklen_t,
+            );
+            let err = io::Error::last_os_error();
+            libc::close(fd);
+            assert_eq!(rc, 0, "{err}");
+        }
+    }
+
+    /// Windows sockets aren't inherited by child processes, so dropping a
+    /// listener closes it at once and leaves its address file behind.
+    #[cfg(not(unix))]
+    fn leave_stale_socket(path: &Path) {
+        drop(LocalListener::bind(path).unwrap());
     }
 }
