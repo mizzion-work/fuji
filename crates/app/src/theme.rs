@@ -15,8 +15,79 @@
 
 use git_core::log::ChangeStatus;
 use git_core::status::FileState;
-use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::{App, Hsla, rgb};
+use gpui_kit::component::{ActiveTheme as _, Theme, ThemeRegistry};
+use gpui_kit::{App, Hsla, Pixels, px, rgb};
+
+/// fuji's own light and dark palettes ("Fuji Light" / "Fuji Dark"): a cool
+/// slate surface stack with one indigo-blue accent. Colours for git state
+/// stay in the helpers below; these only set the chrome.
+const FUJI_THEMES: &str = include_str!("../assets/fuji-theme.json");
+
+/// Registers the Fuji palettes and makes them the light/dark themes that
+/// `Theme::change` loads. Call once, right after `gpui_kit::init`.
+pub fn install(cx: &mut App) {
+    let registry = ThemeRegistry::global_mut(cx);
+    if let Err(e) = registry.load_themes_from_str(FUJI_THEMES) {
+        eprintln!("fuji: theme file is invalid, using defaults ({e})");
+        return;
+    }
+    let light = registry.themes().get("Fuji Light").cloned();
+    let dark = registry.themes().get("Fuji Dark").cloned();
+    Theme::update(cx, |theme| {
+        if let Some(light) = light {
+            theme.light_theme = light;
+        }
+        if let Some(dark) = dark {
+            theme.dark_theme = dark;
+        }
+    });
+    let mode = cx.theme().mode;
+    Theme::change(mode, None, cx);
+}
+
+// ---- Layout rhythm -------------------------------------------------------
+//
+// Shared sizes so panes line up. Use these instead of ad-hoc numbers.
+
+/// Height of every pane header / toolbar strip under the tab bar.
+pub const HEADER_H: Pixels = px(36.);
+/// Height of a list row (sidebar, file lists).
+pub const ROW_H: Pixels = px(26.);
+/// Height of a graph row.
+pub const GRAPH_ROW_H: Pixels = px(28.);
+/// Horizontal padding inside panes.
+pub const PAD_X: Pixels = px(12.);
+/// Corner radius for badges and chips.
+pub const CHIP_RADIUS: Pixels = px(4.);
+
+// ---- Surfaces --------------------------------------------------------------
+
+/// Background of side panels (sidebar, right-hand panes): one step off the
+/// main canvas so panes read as separate.
+pub fn surface_side(cx: &App) -> Hsla {
+    cx.theme().sidebar
+}
+
+/// Background of chrome strips (tab bar, toolbar).
+pub fn surface_chrome(cx: &App) -> Hsla {
+    cx.theme().title_bar
+}
+
+/// Raised elements on a surface: chips, segmented controls, kbd hints.
+pub fn surface_raised(cx: &App) -> Hsla {
+    cx.theme().secondary
+}
+
+/// Hairline between panes and rows.
+pub fn hairline(cx: &App) -> Hsla {
+    cx.theme().border
+}
+
+/// fuji's accent (indigo blue). Same family as "added", so never use it
+/// alone to mean a git state.
+pub fn accent(cx: &App) -> Hsla {
+    cx.theme().primary
+}
 
 /// Number of distinct graph lane colours; lane `n` uses `n % LANE_COUNT`.
 pub const LANE_COUNT: usize = 8;
@@ -142,6 +213,18 @@ pub fn change_status(status: ChangeStatus, cx: &App) -> Hsla {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fuji_themes_parse() {
+        let v: serde_json::Value = serde_json::from_str(FUJI_THEMES).unwrap();
+        let names: Vec<&str> = v["themes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, ["Fuji Light", "Fuji Dark"]);
+    }
 
     fn hue(rgb: u32) -> f32 {
         let c: Hsla = gpui_kit::rgb(rgb).into();

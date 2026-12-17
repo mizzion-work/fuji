@@ -20,6 +20,7 @@ mod diff_view;
 mod editor;
 mod file_history;
 mod graph_pane;
+mod icons;
 mod instance;
 mod model;
 mod palette;
@@ -132,9 +133,10 @@ fn main() {
     });
 
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(icons::AppAssets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            theme::install(cx);
             actions::bind_keys(cx);
             // Quit asks about unsaved editor files first (every window).
             // macOS's own terminate (Dock ▸ Quit, log out) can't be
