@@ -24,11 +24,11 @@ use std::ops::Range;
 use git_core::Oid;
 use git_core::blame::{Blame, BlameHunk};
 use git_core::diff::BlobSpec;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
-    ActiveTheme as _, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
+    ActiveTheme as _, Icon, Selectable as _, Sizable as _, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -40,12 +40,13 @@ use gpui_kit::{
 
 use crate::commit_details::{absolute_time, now_secs, relative_time};
 use crate::file_history;
+use crate::icons::IconName;
 use crate::repo_view::RepoView;
 
 /// Number of age steps of the heat ramp.
 pub const AGE_BUCKETS: usize = 8;
 const ROW_HEIGHT: f32 = 20.;
-const GUTTER_WIDTH: f32 = 340.;
+const GUTTER_WIDTH: f32 = 380.;
 /// Upper age bounds (days) of buckets 0..AGE_BUCKETS-1; older is the last.
 const AGE_LIMITS_DAYS: [i64; AGE_BUCKETS - 1] = [1, 7, 30, 90, 180, 365, 730];
 /// Lines longer than this are cut for display.
@@ -168,6 +169,38 @@ pub fn age_ramp(bucket: usize, dark: bool) -> Hsla {
     let (l0, l1) = if dark { (0.68, 0.30) } else { (0.38, 0.86) };
     let s = 0.85 - 0.45 * t;
     hsla(210. / 360., s, l0 + (l1 - l0) * t, 1.)
+}
+
+/// Up to two initials for an author avatar: first letters of the first and
+/// last words ("Ploy Srisuk" → "PS", "mali" → "M").
+pub fn initials(name: &str) -> String {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let first = |w: &str| {
+        w.chars()
+            .next()
+            .map(|c| c.to_uppercase().collect::<String>())
+    };
+    match words.as_slice() {
+        [] => "?".into(),
+        [one] => first(one).unwrap_or_default(),
+        [a, .., b] => format!(
+            "{}{}",
+            first(a).unwrap_or_default(),
+            first(b).unwrap_or_default()
+        ),
+    }
+}
+
+/// A stable colour slot (graph lane palette) for an author: the same name
+/// always gets the same colour, in every run.
+pub fn avatar_slot(name: &str) -> usize {
+    // FNV-1a: tiny, stable across runs and platforms (unlike `DefaultHasher`).
+    let mut h: u32 = 0x811c_9dc5;
+    for b in name.trim().to_lowercase().bytes() {
+        h ^= b as u32;
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h as usize % crate::theme::LANE_COUNT
 }
 
 /// Replaces tabs with spaces to the next multiple of `width`, and cuts very
@@ -399,6 +432,7 @@ impl BlameView {
         let theme = cx.theme();
         let dark = theme.is_dark();
         let muted = theme.muted_foreground;
+        let border = theme.border;
         let mono = theme.mono_font_family.clone();
         let (text, gutter): (String, Option<AnyElement>) = match &self.state {
             State::Plain { lines } => (lines.get(ix).cloned().unwrap_or_default(), None),
@@ -425,16 +459,20 @@ impl BlameView {
             .child(
                 div()
                     .w(px(52.))
+                    .h_full()
                     .flex_none()
                     .pr_2()
                     .text_right()
-                    .text_color(muted)
+                    .text_color(muted.opacity(0.8))
+                    .border_r_1()
+                    .border_color(border.opacity(0.8))
                     .child((ix + 1).to_string()),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
+                    .pl_3()
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .child(expand_tabs(&text, 4)),
@@ -487,24 +525,46 @@ impl BlameView {
         let this = cx.entity().downgrade();
         let sha_full = h.oid.to_string();
         let (repo, path) = (self.repo.clone(), self.path.clone());
+        let avatar = if uncommitted {
+            div()
+                .size(px(16.))
+                .flex_none()
+                .rounded_full()
+                .border_1()
+                .border_color(muted)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(IconName::Pencil).size(px(9.)).text_color(muted))
+        } else {
+            let bg = crate::theme::lane(avatar_slot(&h.author.name), cx);
+            div()
+                .size(px(16.))
+                .flex_none()
+                .rounded_full()
+                .bg(bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(8.))
+                .font_weight(gpui_kit::FontWeight::BOLD)
+                .text_color(if dark {
+                    gpui_kit::black().opacity(0.85)
+                } else {
+                    gpui_kit::white()
+                })
+                .child(initials(&h.author.name))
+        };
         base.cursor_pointer()
             .hover(|s| s.bg(theme.list_hover))
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(avatar)
+            .child(div().w(px(100.)).flex_none().truncate().child(label.author))
             .child(
                 div()
-                    .w(px(96.))
+                    .w(px(74.))
                     .flex_none()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(label.author),
-            )
-            .child(
-                div()
-                    .w(px(78.))
-                    .flex_none()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
+                    .truncate()
                     .text_color(muted)
                     .child(label.when),
             )
@@ -513,7 +573,7 @@ impl BlameView {
                     .w(px(52.))
                     .flex_none()
                     .font_family(theme.mono_font_family.clone())
-                    .text_color(theme.link)
+                    .text_color(muted)
                     .child(label.sha),
             )
             .child(
@@ -595,86 +655,135 @@ impl Render for BlameView {
             None => "in the working copy".into(),
         };
         let can_plain = self.rev.is_some();
+        let (dir, name) = match self.path.rsplit_once('/') {
+            Some((d, n)) => (Some(format!("{d}/")), n.to_string()),
+            None => (None, self.path.clone()),
+        };
+        let dark = theme.is_dark();
         let toolbar = h_flex()
+            .h(px(36.))
+            .flex_none()
             .gap_2()
-            .pb_2()
+            .pb_1()
             .when(!self.back.is_empty(), |d| {
                 d.child(
                     Button::new("blame-back")
-                        .label("‹ Back")
+                        .icon(IconName::ArrowLeft)
+                        .label("Back")
                         .small()
                         .outline()
+                        .tooltip("Return to the blame you came from")
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.go_back(cx))),
                 )
             })
             .child(
-                div()
+                Icon::new(IconName::FileText)
+                    .size(px(15.))
+                    .text_color(muted)
+                    .flex_none(),
+            )
+            .child(
+                h_flex()
                     .flex_1()
                     .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
+                    .gap_2()
                     .text_sm()
-                    .child(format!("{} {at}", self.path)),
-            )
-            .when(can_plain, |d| {
-                d.child(
-                    Button::new("mode-plain")
-                        .label("Content")
-                        .xsmall()
-                        .ghost()
-                        .selected(self.mode == Mode::Plain)
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.set_mode(Mode::Plain, cx)
-                        })),
-                )
-            })
-            .child(
-                Button::new("mode-blame")
-                    .label("Blame")
-                    .xsmall()
-                    .ghost()
-                    .selected(self.mode == Mode::Blame)
-                    .on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.set_mode(Mode::Blame, cx)),
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .when_some(dir, |d, dir| {
+                                d.child(div().min_w_0().truncate().text_color(muted).child(dir))
+                            })
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .child(name),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px_1p5()
+                            .rounded(px(4.))
+                            .bg(theme.secondary)
+                            .text_xs()
+                            .text_color(muted)
+                            .child(at),
                     ),
             )
             .when(self.mode == Mode::Blame, |d| {
-                // Legend for the age bar.
-                let dark = theme.is_dark();
+                // Legend for the age bar: words at both ends, so the ramp
+                // isn't the only cue (each run also shows its date).
                 d.child(
                     h_flex()
+                        .flex_none()
                         .gap_1()
+                        .mr_2()
                         .text_xs()
                         .text_color(muted)
-                        .child("new")
-                        .children(
-                            (0..AGE_BUCKETS)
-                                .map(|b| div().w(px(8.)).h(px(10.)).bg(age_ramp(b, dark))),
+                        .child("Newer")
+                        .child(
+                            h_flex().rounded_sm().overflow_hidden().children(
+                                (0..AGE_BUCKETS)
+                                    .map(|b| div().w(px(10.)).h(px(10.)).bg(age_ramp(b, dark))),
+                            ),
                         )
-                        .child("old"),
+                        .child("Older"),
                 )
-            });
+            })
+            .child(
+                ButtonGroup::new("blame-mode")
+                    .small()
+                    .outline()
+                    .when(can_plain, |g| {
+                        g.child(
+                            Button::new("mode-plain")
+                                .icon(IconName::FileText)
+                                .label("Content")
+                                .selected(self.mode == Mode::Plain),
+                        )
+                    })
+                    .child(
+                        Button::new("mode-blame")
+                            .icon(IconName::UserRound)
+                            .label("Blame")
+                            .selected(self.mode == Mode::Blame),
+                    )
+                    .on_click(cx.listener(move |this, ixs: &Vec<usize>, _, cx| {
+                        let plain = can_plain && ixs.first() == Some(&0);
+                        this.set_mode(if plain { Mode::Plain } else { Mode::Blame }, cx)
+                    })),
+            );
         let count = self.line_count();
         let body: AnyElement = match &self.state {
             State::Loading => div()
-                .p_3()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
                 .text_sm()
                 .text_color(muted)
                 .child("Loading…")
                 .into_any_element(),
-            State::Failed(e) => div().p_3().text_sm().child(e.clone()).into_any_element(),
-            State::Binary => div()
-                .p_3()
-                .text_sm()
-                .text_color(muted)
-                .child("Binary file")
-                .into_any_element(),
-            _ if count == 0 => div()
-                .p_3()
-                .text_sm()
-                .text_color(muted)
-                .child("Empty file")
+            State::Failed(e) => crate::ui::empty_state(
+                IconName::TriangleAlert,
+                "Couldn't read the file",
+                Some(e.clone().into()),
+                cx,
+            )
+            .into_any_element(),
+            State::Binary => crate::ui::empty_state(
+                IconName::File,
+                "Binary file",
+                Some("Blame and content are shown for text files only.".into()),
+                cx,
+            )
+            .into_any_element(),
+            _ if count == 0 => crate::ui::empty_state(IconName::FileText, "Empty file", None, cx)
                 .into_any_element(),
             _ => uniform_list(
                 "blame-lines",
@@ -706,6 +815,31 @@ mod tests {
     use crate::testutil::TestRepo;
 
     const DAY: i64 = 86_400;
+
+    #[test]
+    fn initials_and_avatar_slots() {
+        assert_eq!(initials("Ploy Srisuk"), "PS");
+        assert_eq!(initials("mali"), "M");
+        assert_eq!(initials("Anna van der Berg"), "AB");
+        assert_eq!(initials("  "), "?");
+        assert_eq!(initials("ส้ม ใจดี"), "สใ");
+        // Stable and case/space-insensitive, always a valid lane.
+        assert_eq!(avatar_slot("Nok Chaiyo"), avatar_slot(" nok chaiyo "));
+        for n in ["a", "Ploy Srisuk", "Tanawat Kaew", ""] {
+            assert!(avatar_slot(n) < crate::theme::LANE_COUNT);
+        }
+        let slots: std::collections::HashSet<usize> = [
+            "Ploy Srisuk",
+            "Tanawat Kaew",
+            "Nok Chaiyo",
+            "Mali Thong",
+            "You",
+        ]
+        .iter()
+        .map(|n| avatar_slot(n))
+        .collect();
+        assert!(slots.len() >= 3, "names should spread over the palette");
+    }
 
     #[test]
     fn age_buckets() {

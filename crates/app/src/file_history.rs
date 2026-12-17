@@ -21,7 +21,7 @@ use git_core::history::FileHistoryEntry;
 use git_core::log::ChangeStatus;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
@@ -33,12 +33,13 @@ use gpui_kit::{
 use crate::commit_details::{FileTarget, file_menu, now_secs, relative_time};
 use crate::dialogs;
 use crate::diff_view::{DiffSource, DiffView};
+use crate::icons::IconName;
 use crate::repo_view::RepoView;
 use crate::theme;
 
 /// Most commits listed.
 pub const HISTORY_LIMIT: usize = 5000;
-const ROW_HEIGHT: f32 = 44.;
+const ROW_HEIGHT: f32 = 46.;
 
 /// One list row, ready to render.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,66 +235,78 @@ impl FileHistory {
         let repo = self.repo.clone();
         let oid = e.commit.oid.clone();
         let this = cx.entity().downgrade();
+        let accent = theme::accent(cx);
+        let letter = row.status.to_string();
         v_flex()
             .id(("history-row", ix))
+            .relative()
             .h(px(ROW_HEIGHT))
-            .px_2()
+            .px(theme::PAD_X)
+            .gap_0p5()
             .justify_center()
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(theme.border.opacity(0.6))
             .when(selected, |d| d.bg(theme.list_active))
             .when(!selected, |d| d.hover(move |s| s.bg(hover)))
+            .when(selected, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.))
+                        .bg(accent),
+                )
+            })
             .child(
                 h_flex()
                     .gap_2()
                     .text_sm()
                     .child(
                         div()
-                            .w(px(14.))
+                            .size(px(16.))
                             .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme::CHIP_RADIUS)
+                            .bg(status_color.opacity(0.14))
                             .text_xs()
                             .font_weight(gpui_kit::FontWeight::BOLD)
                             .text_color(status_color)
-                            .child(row.status.to_string()),
+                            .child(letter),
                     )
+                    .child(div().flex_1().min_w_0().truncate().child(row.subject))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(row.subject),
+                            .flex_none()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(row.when),
                     ),
             )
             .child(
                 h_flex()
                     .gap_2()
-                    .pl(px(22.))
+                    .pl(px(24.))
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(
                         div()
+                            .flex_none()
                             .font_family(theme.mono_font_family.clone())
                             .child(row.sha),
                     )
                     .child(
                         div()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
+                            .flex_none()
+                            .max_w(px(160.))
+                            .truncate()
                             .child(row.author),
                     )
-                    .child(div().flex_none().child(row.when))
                     .when_some(row.path_note, |d, n| {
-                        d.child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
-                                .child(n),
-                        )
+                        d.child(div().min_w_0().truncate().italic().child(n))
                     }),
             )
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
@@ -330,18 +343,25 @@ impl Render for FileHistory {
         let count = self.entries().len();
         let list: AnyElement = match &self.state {
             State::Loading => div()
-                .p_3()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
                 .text_sm()
                 .text_color(muted)
                 .child("Loading history…")
                 .into_any_element(),
-            State::Failed(e) => div().p_3().text_sm().child(e.clone()).into_any_element(),
-            State::Loaded(_) if count == 0 => div()
-                .p_3()
-                .text_sm()
-                .text_color(muted)
-                .child("No commits touch this path.")
-                .into_any_element(),
+            State::Failed(e) => crate::ui::empty_state(
+                IconName::TriangleAlert,
+                "Couldn't load the history",
+                Some(e.clone().into()),
+                cx,
+            )
+            .into_any_element(),
+            State::Loaded(_) if count == 0 => {
+                crate::ui::empty_state(IconName::FileClock, "No commits touch this path", None, cx)
+                    .into_any_element()
+            }
             State::Loaded(_) => uniform_list(
                 "file-history-rows",
                 count,
@@ -360,6 +380,7 @@ impl Render for FileHistory {
         };
         let left = v_flex()
             .size_full()
+            .bg(theme::surface_side(cx))
             .child(
                 div()
                     .id("file-history-list")
@@ -370,11 +391,16 @@ impl Render for FileHistory {
                     .child(list),
             )
             .child(
-                div()
-                    .px_2()
-                    .py_1()
+                h_flex()
+                    .h(px(28.))
+                    .flex_none()
+                    .px(theme::PAD_X)
+                    .gap_1()
+                    .border_t_1()
+                    .border_color(theme::hairline(cx))
                     .text_xs()
                     .text_color(muted)
+                    .child(Icon::new(IconName::GitCommitHorizontal).size(px(12.)))
                     .child(footer),
             );
         h_resizable("file-history-split")

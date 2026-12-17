@@ -8,11 +8,32 @@ use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Entity, ParentElement as _, SharedString, Styled as _, Subscription,
-    Window, div,
+    App, AppContext as _, Entity, FontWeight, IntoElement, ParentElement as _, Pixels,
+    SharedString, Styled as _, Subscription, Window, div, px,
 };
+
+use crate::icons::IconName;
+
+/// Width of every small dialog.
+const DIALOG_W: Pixels = px(440.);
+
+/// The button row of a dialog: Cancel, then the primary action on the
+/// right (macOS order).
+fn footer(primary: Button) -> impl IntoElement {
+    h_flex()
+        .w_full()
+        .justify_end()
+        .gap_2()
+        .child(
+            Button::new("cancel")
+                .label("Cancel")
+                .on_click(|_, window, cx| window.close_dialog(cx)),
+        )
+        .child(primary)
+}
 
 /// One text field of [`prompt`].
 #[derive(Debug, Clone, Default)]
@@ -108,17 +129,25 @@ pub fn prompt(
         }
         let ok = submit.clone();
         let ok_key = submit.clone();
-        let muted = cx.theme().muted_foreground;
+        let fg = cx.theme().foreground;
         dialog
             .title(title.clone())
-            .w(gpui_kit::px(440.))
+            .w(DIALOG_W)
             .child(
                 v_flex()
-                    .gap_3()
+                    .pt_1()
+                    .pb_2()
+                    .gap_4()
                     .children(inputs.iter().map(|(label, state)| {
                         v_flex()
-                            .gap_1()
-                            .child(div().text_sm().text_color(muted).child(label.clone()))
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(fg)
+                                    .child(label.clone()),
+                            )
                             .child(Input::new(state))
                     })),
             )
@@ -126,22 +155,12 @@ pub fn prompt(
                 ok_key(window, cx);
                 false
             })
-            .footer(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("cancel")
-                            .label("Cancel")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("ok")
-                            .primary()
-                            .label(ok_label.clone())
-                            .on_click(move |_, window, cx| ok(window, cx)),
-                    ),
-            )
+            .footer(footer(
+                Button::new("ok")
+                    .primary()
+                    .label(ok_label.clone())
+                    .on_click(move |_, window, cx| ok(window, cx)),
+            ))
     });
 }
 
@@ -160,7 +179,7 @@ pub fn confirm(
     let ok_label: SharedString = ok_label.into();
     let on_ok = Rc::new(on_ok);
     let done = Rc::new(Cell::new(false));
-    window.open_dialog(cx, move |dialog, _window, _cx| {
+    window.open_dialog(cx, move |dialog, _window, cx| {
         let accept = {
             let on_ok = on_ok.clone();
             let done = done.clone();
@@ -180,24 +199,49 @@ pub fn confirm(
         } else {
             ok_button.primary()
         };
+        let (fg, warn) = (cx.theme().foreground, crate::theme::removed(cx));
         dialog
             .title(title.clone())
-            .w(gpui_kit::px(440.))
-            .child(div().text_sm().child(message.clone()))
+            .w(DIALOG_W)
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap_3()
+                    .pt_1()
+                    .pb_2()
+                    .when(danger, |d| {
+                        d.child(
+                            div()
+                                .size(px(28.))
+                                .flex_none()
+                                .rounded_full()
+                                .bg(warn.opacity(0.14))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    Icon::new(IconName::TriangleAlert)
+                                        .size(px(15.))
+                                        .text_color(warn),
+                                ),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .text_color(fg)
+                            .line_height(gpui_kit::relative(1.45))
+                            .child(message.clone()),
+                    ),
+            )
             .on_ok(move |_, window, cx| {
                 accept_key(window, cx);
                 false
             })
-            .footer(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("cancel")
-                            .label("Cancel")
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(ok_button.on_click(move |_, window, cx| accept(window, cx))),
-            )
+            .footer(footer(
+                ok_button.on_click(move |_, window, cx| accept(window, cx)),
+            ))
     });
 }
