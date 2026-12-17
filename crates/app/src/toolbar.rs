@@ -1,8 +1,9 @@
 //! The main toolbar of a repository tab, rendered by `RepoView` above the
 //! sidebar / centre / right panes.
 //!
-//! Left to right: sync (Fetch, Pull ↓N, Push ↑N), branch (New Branch, Stash,
-//! Pop), Undo / Redo; the centre-mode switch (Graph / Files / Pull Requests)
+//! Left to right: repository and branch pickers (`pickers.rs`), sync (Fetch,
+//! Pull ↓N with its options menu, Push ↑N), branch (New Branch, Stash, Pop
+//! with the stash count), Undo / Redo; the centre-mode switch (Graph / Files / Pull Requests)
 //! in the middle; Terminal, command palette and Settings on the right.
 //!
 //! Every button dispatches the same action as its menu item / shortcut
@@ -374,6 +375,12 @@ pub fn render(
             .tooltip_with_action(s.pull_tooltip(), &Pull, Some("RepoView"))
             .on_click(dispatch(&focus, Pull)),
         )
+        .child(crate::pickers::pull_menu(
+            &focus,
+            s.can_fetch(),
+            s.can_pull(),
+            cx,
+        ))
         .child(
             labelled(
                 "tb-push",
@@ -411,6 +418,13 @@ pub fn render(
         )
         .child(
             labelled("tb-pop", IconName::ArchiveRestore, "Pop", s.can_pop(), cx)
+                // How many stashes there are (neutral: not a warning).
+                .when(s.stashes > 0, |b| {
+                    b.child(count_badge(
+                        s.stashes.to_string(),
+                        cx.theme().muted_foreground,
+                    ))
+                })
                 .tooltip(s.pop_tooltip())
                 .on_click(cx.listener(|this, _, window, cx| pop_latest_stash(this, window, cx))),
         );
@@ -513,6 +527,9 @@ pub fn render(
                 .gap_1()
                 .items_center()
                 .overflow_hidden()
+                .child(crate::pickers::repo_picker(view, &focus, cx))
+                .child(crate::pickers::branch_picker(view, &focus, s.busy, cx))
+                .child(divider(cx))
                 .child(sync)
                 .child(divider(cx))
                 .child(branch)

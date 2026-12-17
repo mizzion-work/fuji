@@ -1,7 +1,9 @@
 //! Bottom status bar of a repository tab: branch, ahead/behind, operation in
 //! progress (Continue / Skip / Abort), running git operations, background
 //! fetch state ("Fetched 3 min ago" / "⚠ fetch failed" with the error on
-//! hover), undo hint.
+//! hover; before this session, `FETCH_HEAD`'s age), undo hint; on the right
+//! the zoom level and the Fuji and git versions. The repository's path
+//! opens the bar.
 
 use git_core::ops::OpState;
 use git_core::refs::HeadState;
@@ -122,6 +124,7 @@ pub fn render(
         .bg(cx.theme().status_bar)
         .text_xs()
         .text_color(muted)
+        .child(repo_path_item(&model.repo.workdir, muted, fg))
         .child(head)
         .when_some(ab.filter(|ab| ab.ahead > 0 || ab.behind > 0), |el, ab| {
             el.child(
@@ -310,7 +313,12 @@ pub fn render(
                         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
                 );
             }
-            None => {}
+            None => {
+                // Nothing fetched in this session: when the last fetch ran.
+                if let Some(text) = fetch_head_age(&model.repo) {
+                    bar = bar.child(item(IconName::CloudDownload, text, muted, muted));
+                }
+            }
         }
     }
     if let Some(label) = &model.undo.undo_label {
@@ -330,7 +338,84 @@ pub fn render(
                 ),
         );
     }
-    bar
+    bar.child(zoom_item(cx)).child(versions_item(muted))
+}
+
+/// The repository's folder, `~`-shortened, with the full path on hover.
+fn repo_path_item(workdir: &std::path::Path, muted: Hsla, fg: Hsla) -> impl IntoElement {
+    let full: SharedString = workdir.display().to_string().into();
+    let text = crate::pickers::tilde(workdir, crate::pickers::home_dir().as_deref());
+    div()
+        .id("repo-path")
+        .flex_shrink(1.)
+        .min_w(px(60.))
+        .max_w(px(320.))
+        .overflow_hidden()
+        .child(
+            h_flex()
+                .gap_1()
+                .items_center()
+                .child(Icon::new(IconName::Folder).size(px(12.)).text_color(muted))
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .text_color(fg)
+                        .child(text),
+                ),
+        )
+        .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
+}
+
+/// "Fetched 4 min ago" from `FETCH_HEAD`'s time, for fetches made before
+/// this session (by fuji or anything else).
+fn fetch_head_age(repo: &git_core::Repo) -> Option<String> {
+    let modified = [repo.git_path("FETCH_HEAD"), repo.common_dir.join("FETCH_HEAD")]
+        .iter()
+        .find_map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())?;
+    let age = std::time::SystemTime::now()
+        .duration_since(modified)
+        .unwrap_or_default();
+    let now = std::time::Instant::now();
+    let then = now.checked_sub(age)?;
+    Some(format!(
+        "Fetched {}",
+        crate::background_fetch::ago(now, then)
+    ))
+}
+
+/// The zoom level; click for Actual Size.
+fn zoom_item(cx: &mut Context<RepoView>) -> impl IntoElement {
+    let pct = crate::zoom::current(cx);
+    let hover = cx.theme().list_hover;
+    div()
+        .id("zoom-level")
+        .flex_none()
+        .px_1()
+        .rounded(theme::CHIP_RADIUS)
+        .hover(move |s| s.bg(hover))
+        .child(format!("{pct}%"))
+        .tooltip(|window, cx| {
+            Tooltip::new("Zoom (⌘= / ⌘-), click for Actual Size").build(window, cx)
+        })
+        .on_click(|_, window, cx| {
+            window.dispatch_action(Box::new(crate::actions::ResetZoom), cx)
+        })
+}
+
+/// "Fuji 0.1.0 · git 2.39.5".
+fn versions_item(muted: Hsla) -> impl IntoElement {
+    let mut text = format!("Fuji {}", env!("CARGO_PKG_VERSION"));
+    if let Some(v) = git_core::cli::git_version() {
+        text.push_str(&format!(" · git {v}"));
+    }
+    div()
+        .flex_none()
+        .whitespace_nowrap()
+        .text_color(muted.opacity(0.8))
+        .child(text)
 }
 
 #[cfg(test)]

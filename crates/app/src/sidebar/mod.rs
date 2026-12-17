@@ -15,6 +15,7 @@
 //! tree logic is unit tested without a window.
 
 mod ops;
+mod visibility;
 pub mod tree;
 
 use std::collections::HashSet;
@@ -33,7 +34,7 @@ use gpui_kit::{
 use crate::actions::{Confirm, SelectNext, SelectPrevious};
 use crate::branch_ops::drag::{self, BranchDrag, DropMenu, DropTarget};
 use crate::icons::IconName;
-use crate::repo_view::{RepoEvent, RepoView};
+use crate::repo_view::{GitOp, RefreshScope, RepoEvent, RepoView};
 use crate::theme;
 use tree::{Row, RowKind};
 
@@ -216,6 +217,80 @@ impl Sidebar {
         }
     }
 
+    /// The eye button at the end of a branch / folder / remote row: shown on
+    /// hover, and always (crossed out) while the row is hidden from the graph.
+    fn eye_button(
+        &self,
+        v: visibility::Visibility,
+        group: SharedString,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let muted = cx.theme().muted_foreground;
+        let hidden = v.is_hidden();
+        let tip: SharedString = visibility::eye_tooltip(&v).into();
+        // Showing an inherited row lifts the parent's pattern.
+        let (pattern, hide) = match &v.inherited {
+            Some(parent) => (parent.clone(), false),
+            None => (v.pattern.clone(), !v.hidden),
+        };
+        div()
+            .id(SharedString::from(format!("eye-{}", v.pattern)))
+            .flex_none()
+            .size(px(18.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(theme::CHIP_RADIUS)
+            .hover(|s| s.bg(cx.theme().list_active))
+            .when(!hidden, |d| {
+                d.invisible()
+                    .group_hover(group, |s| s.visible())
+            })
+            .child(
+                Icon::new(if hidden {
+                    IconName::EyeOff
+                } else {
+                    IconName::Eye
+                })
+                .size(px(13.))
+                .text_color(muted),
+            )
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.set_hidden(pattern.clone(), hide, window, cx);
+            }))
+            .into_any_element()
+    }
+
+    /// Adds or removes a `fuji.hiddenRef` pattern, then reloads refs and graph.
+    fn set_hidden(
+        &mut self,
+        pattern: String,
+        hide: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let label = if hide { "Hide from graph" } else { "Show in graph" };
+        let scope = RefreshScope {
+            refs: true,
+            commits: true,
+            ..RefreshScope::NONE
+        };
+        self.repo.update(cx, |rv, cx| {
+            rv.run_git_op(
+                GitOp::new(label).refresh(scope),
+                move |ctx| Ok(git_core::hidden::set_hidden(&ctx.repo, &pattern, hide)?),
+                window,
+                cx,
+            )
+            .detach();
+        });
+    }
+
     fn render_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
         let row = &self.rows[ix];
         let theme = cx.theme();
@@ -224,6 +299,16 @@ impl Sidebar {
         let fg = theme.sidebar_foreground;
         let accent = theme::accent(cx);
         let visual = row_visual(&row.kind);
+        let model = self.repo.read(cx).model();
+        let vis = visibility::visibility(row, &model.hidden_refs);
+        let host = match &row.kind {
+            RowKind::Remote { name, .. } => model
+                .refs
+                .as_ref()
+                .and_then(|r| r.remotes.iter().find(|r| &r.name == name))
+                .and_then(|r| r.host()),
+            _ => None,
+        };
 
         let mut label = div()
             .flex_1()
@@ -249,7 +334,20 @@ impl Sidebar {
                     .text_color(muted);
                 badges.push(crate::ui::chip(count.to_string(), cx).into_any_element());
             }
-            RowKind::Folder { count, .. } | RowKind::Remote { count, .. } => {
+            RowKind::Folder { count, .. } => badges.push(plain(count.to_string())),
+            RowKind::Remote { count, .. } => {
+                // The remote's host (`github.com`), like a URL hint.
+                if let Some(host) = host {
+                    badges.push(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_color(muted)
+                            .child(host)
+                            .into_any_element(),
+                    );
+                }
                 badges.push(plain(count.to_string()))
             }
             RowKind::Branch {
@@ -367,8 +465,16 @@ impl Sidebar {
         };
         let (drop_bg, ring) = (theme.drop_target, theme.ring);
         let is_section = matches!(row.kind, RowKind::Section { .. });
+        let hidden = vis.as_ref().is_some_and(|v| v.is_hidden());
+        if hidden {
+            // Hidden from the graph: dimmed label plus a crossed-out eye.
+            label = label.text_color(muted).line_through();
+        }
+        let group = SharedString::from(format!("sb-{}", row.key));
+        let eye = vis.map(|v| self.eye_button(v, group.clone(), cx));
         h_flex()
             .id(SharedString::from(row.key.clone()))
+            .group(group)
             .relative()
             .h(theme::ROW_H)
             .w_full()
@@ -419,6 +525,7 @@ impl Sidebar {
             .children(icon)
             .child(label)
             .child(h_flex().flex_none().gap_1().children(badges))
+            .children(eye)
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 this.click_row(ix, ev, window, cx)
             }))

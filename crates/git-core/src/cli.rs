@@ -211,6 +211,36 @@ pub(crate) fn nul_join<S: AsRef<str>>(paths: &[S]) -> Vec<u8> {
     v
 }
 
+/// The installed git's version (`2.54.0`), read once per process.
+pub fn git_version() -> Option<&'static str> {
+    static VERSION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            let out = Command::new("git").arg("--version").output().ok()?;
+            parse_git_version(&String::from_utf8_lossy(&out.stdout))
+        })
+        .as_deref()
+}
+
+/// `git version 2.39.5 (Apple Git-154)` → `2.39.5`.
+pub fn parse_git_version(text: &str) -> Option<String> {
+    let v = text.trim().strip_prefix("git version ")?;
+    let v = v.split_whitespace().next()?;
+    (!v.is_empty()).then(|| v.to_string())
+}
+
+#[cfg(test)]
+mod version_tests {
+    #[test]
+    fn parses_versions() {
+        use super::parse_git_version as p;
+        assert_eq!(p("git version 2.54.0\n").as_deref(), Some("2.54.0"));
+        assert_eq!(p("git version 2.39.5 (Apple Git-154)").as_deref(), Some("2.39.5"));
+        assert_eq!(p("nope"), None);
+        assert!(super::git_version().is_some(), "git is installed");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

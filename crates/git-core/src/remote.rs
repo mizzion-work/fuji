@@ -621,6 +621,53 @@ pub fn clone(
     Ok(Repo::open(dest)?)
 }
 
+/// The host of a remote url, for display: `github.com` for
+/// `https://github.com/o/r.git`, `git@github.com:o/r.git` and
+/// `ssh://git@github.com:22/o/r`. `None` for local paths and `file://`.
+pub fn remote_host(url: &str) -> Option<String> {
+    let url = url.trim();
+    let rest = if let Some((scheme, rest)) = url.split_once("://") {
+        if scheme.eq_ignore_ascii_case("file") {
+            return None;
+        }
+        rest
+    } else {
+        // scp-like `user@host:path`; a `/` before the `:` means a path.
+        let (head, _) = url.split_once(':')?;
+        if head.contains('/') || head.is_empty() || (head.len() == 1 && cfg!(windows)) {
+            return None;
+        }
+        head
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = if let Some(stripped) = host_port.strip_prefix('[') {
+        stripped.split_once(']').map(|(h, _)| h)?
+    } else {
+        host_port.split(':').next()?
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::remote_host;
+
+    #[test]
+    fn hosts_of_urls() {
+        let h = |u: &str| remote_host(u);
+        assert_eq!(h("https://github.com/o/r.git").as_deref(), Some("github.com"));
+        assert_eq!(h("git@github.com:o/r.git").as_deref(), Some("github.com"));
+        assert_eq!(h("ssh://git@gitlab.example.com:2222/o/r").as_deref(), Some("gitlab.example.com"));
+        assert_eq!(h("https://user:tok@Bitbucket.org/o/r").as_deref(), Some("bitbucket.org"));
+        assert_eq!(h("ssh://git@[::1]:22/r").as_deref(), Some("::1"));
+        assert_eq!(h("/srv/git/r.git"), None);
+        assert_eq!(h("../r.git"), None);
+        assert_eq!(h("file:///srv/r.git"), None);
+        assert_eq!(h("host:repo").as_deref(), Some("host"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

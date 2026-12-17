@@ -577,6 +577,7 @@ impl Workspace {
             },
         );
         self.state.push_recent(&path);
+        cx.set_global(crate::pickers::RecentRepos(self.state.recent_repos.clone()));
         let group = self
             .pending_groups
             .iter()
@@ -1060,21 +1061,77 @@ impl Workspace {
     // ------------------------------------------------------------- actions
 
     fn open_repository(&mut self, _: &OpenRepository, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt_open("Open Repository", window, cx);
+    }
+
+    fn open_folder(&mut self, _: &OpenFolder, window: &mut Window, cx: &mut Context<Self>) {
+        self.prompt_open("Open Folder of Repositories", window, cx);
+    }
+
+    /// Asks for a folder and opens it: a repository opens as a tab; a folder
+    /// holding repositories opens them all as one tab group named after it.
+    fn prompt_open(&mut self, title: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Open Repository".into()),
+            prompt: Some(title.into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = paths.await;
             this.update_in(cx, |this, window, cx| match result {
-                Ok(Ok(Some(paths))) => this.open_paths(paths, Some(0), window, cx),
+                Ok(Ok(Some(paths))) => {
+                    for dir in paths {
+                        this.open_folder_or_repo(dir, window, cx);
+                    }
+                }
                 Ok(Ok(None)) | Err(_) => {}
                 Ok(Err(e)) => window.push_notification(
-                    Notification::error(e.to_string()).title("Open Repository"),
+                    Notification::error(e.to_string()).title(title),
                     cx,
                 ),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens `dir` as a repository, or, when it isn't one but holds some
+    /// (up to two levels down), opens them as one tab group named after the
+    /// folder. Repositories already open join that group if they have none.
+    pub fn open_folder_or_repo(&mut self, dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let scan = dir.clone();
+            let found = cx
+                .background_spawn(async move {
+                    if git_core::discover::is_repo_root(&scan) {
+                        Vec::new()
+                    } else {
+                        git_core::discover::find_repositories(&scan, 2)
+                    }
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                if found.is_empty() {
+                    // A repository (or a folder inside one): open as usual.
+                    this.open_paths(vec![dir], Some(0), window, cx);
+                    return;
+                }
+                let name = git_core::discover::folder_label(&dir);
+                let existing = this.groups.iter().find(|g| g.name == name).map(|g| g.id);
+                let gid = match existing {
+                    Some(id) => id,
+                    None => {
+                        let color = this.groups.next_color();
+                        this.groups.create(&name, Some(color), false)
+                    }
+                };
+                for t in this.tabs.iter_mut() {
+                    if t.group.is_none() && found.iter().any(|p| same_path(p, &t.path)) {
+                        t.group = Some(gid);
+                    }
+                }
+                this.open_paths_in(found, Some(0), Some(gid), window, cx);
             })
             .ok();
         })
@@ -1272,6 +1329,7 @@ impl Workspace {
             git_core::refs::HeadState::Detached(oid) => oid.short().to_string().into(),
         });
         let busy = !rv.running_ops().is_empty();
+        let worktree = rv.model().repo.is_linked_worktree();
         let unsaved = rv.files_pane().read(cx).dirty_count();
         let color = tab
             .group
@@ -1361,6 +1419,8 @@ impl Workspace {
                     .when(active, |d| d.font_weight(gpui_kit::FontWeight::MEDIUM))
                     .child(label.clone()),
             )
+            // A linked worktree (not the main checkout): a labelled chip.
+            .when(worktree, |d| d.child(worktree_chip(cx)))
             .when_some(branch, |d, b| {
                 d.child(
                     div()
@@ -1549,6 +1609,14 @@ impl Workspace {
                             }),
                     )
                     .child(
+                        Button::new("open-folder")
+                            .label("Open Folder…")
+                            .tooltip("Open every repository in a folder as one tab group")
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(OpenFolder), cx)
+                            }),
+                    )
+                    .child(
                         Button::new("clone-repo")
                             .label("Clone Repository…")
                             .on_click(|_, window, cx| {
@@ -1645,6 +1713,10 @@ impl Render for Workspace {
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .on_action(cx.listener(Self::open_repository))
+            .on_action(cx.listener(Self::open_folder))
+            .on_action(cx.listener(|_, _: &ZoomIn, _, cx| crate::zoom::change(1, cx)))
+            .on_action(cx.listener(|_, _: &ZoomOut, _, cx| crate::zoom::change(-1, cx)))
+            .on_action(cx.listener(|_, _: &ResetZoom, _, cx| crate::zoom::change(0, cx)))
             .on_action(cx.listener(Self::clone_repository))
             .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::install_command))
@@ -1819,12 +1891,34 @@ fn chip_menu(
 }
 
 /// Applies a theme preference to the app.
+/// The `worktree` chip on a tab whose repository is a linked worktree.
+fn worktree_chip(cx: &App) -> impl IntoElement {
+    let color = theme::accent(cx);
+    h_flex()
+        .flex_none()
+        .gap_0p5()
+        .px_1()
+        .items_center()
+        .rounded(theme::CHIP_RADIUS)
+        .bg(color.opacity(0.12))
+        .text_xs()
+        .text_color(color)
+        .child(
+            gpui_kit::component::Icon::new(crate::icons::IconName::GitFork)
+                .size(px(11.))
+                .text_color(color),
+        )
+        .child("worktree")
+}
+
 pub fn apply_theme(pref: ThemePref, window: &mut Window, cx: &mut App) {
     match pref {
         ThemePref::System => Theme::sync_system_appearance(Some(window), cx),
         ThemePref::Light => Theme::change(ThemeMode::Light, Some(window), cx),
         ThemePref::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
     }
+    // A theme change may reset the font sizes: keep the zoom level.
+    crate::zoom::apply(cx);
 }
 
 fn same_path(a: &Path, b: &Path) -> bool {

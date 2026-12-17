@@ -114,6 +114,15 @@ pub struct RemoteRefs {
     pub default_branch: Option<String>,
     /// Remote-tracking branches, sorted by name (the `HEAD` symref is skipped).
     pub branches: Vec<RemoteBranch>,
+    /// `remote.<name>.url`, when configured.
+    pub url: Option<String>,
+}
+
+impl RemoteRefs {
+    /// The host of the remote's url (`github.com`), see [`crate::remote::remote_host`].
+    pub fn host(&self) -> Option<String> {
+        self.url.as_deref().and_then(crate::remote::remote_host)
+    }
 }
 
 /// A tag under `refs/tags`.
@@ -249,6 +258,7 @@ pub fn list_refs(repo: &Repo) -> Result<RefsSnapshot> {
                     name: n.clone(),
                     default_branch: None,
                     branches: Vec::new(),
+                    url: None,
                 },
             )
         })
@@ -292,6 +302,7 @@ pub fn list_refs(repo: &Repo) -> Result<RefsSnapshot> {
                     name: remote.to_string(),
                     default_branch: None,
                     branches: Vec::new(),
+                    url: None,
                 });
             if name == "HEAD" {
                 let prefix = format!("refs/remotes/{remote}/");
@@ -329,6 +340,12 @@ pub fn list_refs(repo: &Repo) -> Result<RefsSnapshot> {
 
     let mut remotes: Vec<RemoteRefs> = remotes.into_values().collect();
     remotes.sort_by(|a, b| a.name.cmp(&b.name));
+    if !remotes.is_empty() {
+        let urls = remote_urls(repo)?;
+        for r in &mut remotes {
+            r.url = urls.get(&r.name).cloned();
+        }
+    }
     let stashes = if has_stash {
         list_stashes(repo)?
     } else {
@@ -474,6 +491,30 @@ pub fn list_submodules(repo: &Repo) -> Result<Vec<Submodule>> {
         }
     }
     Ok(subs)
+}
+
+/// `remote.<name>.url` of every remote (the first one when several).
+fn remote_urls(repo: &Repo) -> Result<HashMap<String, String>> {
+    let out = repo
+        .read()
+        .args(["config", "-z", "--get-regexp", r"^remote\..*\.url$"])
+        .output()?;
+    let mut urls = HashMap::new();
+    if !out.success() {
+        return Ok(urls); // exit 1: no match
+    }
+    for rec in out.stdout_str().split('\0') {
+        let Some((key, value)) = rec.split_once('\n') else {
+            continue;
+        };
+        if let Some(name) = key
+            .strip_prefix("remote.")
+            .and_then(|k| k.strip_suffix(".url"))
+        {
+            urls.entry(name.to_string()).or_insert_with(|| value.to_string());
+        }
+    }
+    Ok(urls)
 }
 
 fn list_remote_names(repo: &Repo) -> Result<Vec<String>> {
@@ -698,6 +739,7 @@ mod tests {
         let origin = &s.remotes[0];
         assert_eq!(origin.name, "origin");
         assert_eq!(origin.default_branch.as_deref(), Some("main"));
+        assert!(origin.url.is_some(), "url read from config");
         assert_eq!(
             origin
                 .branches

@@ -186,8 +186,15 @@ pub fn load(
     query: Query,
     limit: usize,
 ) -> git_core::Result<LogData> {
+    // Branches hidden from the sidebar stay hidden in every view.
+    let hidden = git_core::hidden::hidden_refs(repo).unwrap_or_default();
+    let options = |filter: Option<&LogFilter>| {
+        let mut o = log_options(&view, filter, limit);
+        o.hide_refs.extend(hidden.iter().cloned());
+        o
+    };
     let (commits, complete, graph) = if query.is_empty() {
-        let commits = git_core::log::log(repo, &log_options(&view, None, limit))?;
+        let commits = git_core::log::log(repo, &options(None))?;
         let complete = commits.len() < limit;
         let graph = git_core::graph::layout_commits(&commits);
         (commits, complete, graph)
@@ -195,7 +202,7 @@ pub fn load(
         let mut lists = Vec::with_capacity(query.alternatives.len());
         let mut complete = true;
         for f in &query.alternatives {
-            let list = git_core::log::log(repo, &log_options(&view, Some(f), limit))?;
+            let list = git_core::log::log(repo, &options(Some(f)))?;
             complete &= list.len() < limit;
             lists.push(list);
         }

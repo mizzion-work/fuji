@@ -672,14 +672,25 @@ impl RepoView {
     }
 
     fn pull(&mut self, _: &Pull, window: &mut Window, cx: &mut Context<Self>) {
+        self.pull_with(None, window, cx);
+    }
+
+    /// Pulls the current branch with `mode`, or as configured (`pull.rebase`,
+    /// `pull.ff`) when `None` (the toolbar's Pull options menu).
+    pub fn pull_with(
+        &mut self,
+        mode: Option<git_core::remote::PullMode>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let label = match self.model.current_branch() {
             Some(b) => format!("Pull {b}"),
             None => "Pull".into(),
         };
         self.run_git_op(
             GitOp::undoable(label),
-            |ctx| {
-                let mode = pull_mode(&ctx.repo);
+            move |ctx| {
+                let mode = mode.unwrap_or_else(|| pull_mode(&ctx.repo));
                 git_core::remote::pull(&ctx.repo, mode, &ctx.net, &mut ctx.progress_sink())?;
                 Ok(())
             },

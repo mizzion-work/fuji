@@ -25,6 +25,7 @@ mod icons;
 mod instance;
 mod model;
 mod palette;
+mod pickers;
 mod pr;
 mod rebase_view;
 mod repo_view;
@@ -39,6 +40,7 @@ mod toolbar;
 mod ui;
 mod watcher;
 mod workspace;
+mod zoom;
 
 #[cfg(test)]
 mod testutil;

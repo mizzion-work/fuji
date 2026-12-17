@@ -311,6 +311,8 @@ pub struct Loaded {
     pub op_state: Option<OpState>,
     /// Always reloaded.
     pub undo: UndoInfo,
+    /// Branches hidden from the graph (with refs or commits).
+    pub hidden_refs: Option<Vec<String>>,
 }
 
 /// Loads the parts in `scope` (blocking: call from a background thread).
@@ -323,8 +325,12 @@ pub fn load(repo: &Repo, scope: RefreshScope, commit_limit: usize) -> git_core::
     if scope.refs {
         out.refs = Some(git_core::refs::list_refs(repo)?);
     }
+    if scope.refs || scope.commits {
+        out.hidden_refs = Some(git_core::hidden::hidden_refs(repo).unwrap_or_default());
+    }
     if scope.commits {
         let opts = LogOptions {
+            hide_refs: out.hidden_refs.clone().unwrap_or_default(),
             include_stashes: true,
             limit: Some(commit_limit),
             ..Default::default()
@@ -366,6 +372,8 @@ pub struct RepoModel {
     /// means the whole history is loaded.
     pub commit_limit: usize,
     pub undo: UndoInfo,
+    /// Ref globs hidden from the graph (`git_core::hidden`).
+    pub hidden_refs: Vec<String>,
     pub selection: Selection,
     /// Bumped on every applied load; panes can compare to skip work.
     pub generation: u64,
@@ -385,6 +393,7 @@ impl RepoModel {
             graph: Graph::default(),
             commit_limit: DEFAULT_COMMIT_LIMIT,
             undo: UndoInfo::default(),
+            hidden_refs: Vec::new(),
             selection: Selection::None,
             generation: 0,
             commit_rows: HashMap::new(),
@@ -421,6 +430,9 @@ impl RepoModel {
         }
         if let Some(worktrees) = loaded.worktrees {
             self.worktrees = worktrees;
+        }
+        if let Some(hidden) = loaded.hidden_refs {
+            self.hidden_refs = hidden;
         }
         self.op_state = loaded.op_state;
         self.undo = loaded.undo;

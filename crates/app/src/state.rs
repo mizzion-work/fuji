@@ -263,6 +263,9 @@ pub struct UiPrefs {
     /// is up to the pane that has tabs). See [`repo_tab`] / [`set_repo_tab`].
     #[serde(deserialize_with = "lenient")]
     pub repo_tabs: BTreeMap<String, String>,
+    /// Text zoom in percent (View ▸ Zoom In / Out); 0 = 100%.
+    #[serde(deserialize_with = "lenient")]
+    pub zoom: u16,
 }
 
 /// Graph pane: toolbar toggles and column widths.
@@ -362,6 +365,7 @@ fn width_ok(w: f32, range: std::ops::RangeInclusive<f32>) -> bool {
 impl UiPrefs {
     /// Clamps values that would break the layout.
     pub fn sanitized(mut self) -> Self {
+        self.zoom = crate::zoom::stored(self.zoom);
         let d = GraphPrefs::default();
         let g = &mut self.graph;
         if let Some(w) = g.graph_width
