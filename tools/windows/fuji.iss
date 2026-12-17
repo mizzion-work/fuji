@@ -2,10 +2,12 @@
 ;
 ; Built by tools/release-windows.ps1:
 ;   iscc /DAppVersion=0.2.0 /DSourceExe=..\..\target\release\fuji.exe ^
+;        /DSourceTuiExe=..\..\target\release\fuji-tui.exe ^
 ;        /DOutputDir=..\..\dist\0.2.0 /DOutputBase=Fuji-0.2.0-windows-x86_64-setup fuji.iss
 ;
 ; Installs into %LOCALAPPDATA%\Programs\Fuji without asking for admin rights,
-; so the in-app updater can replace fuji.exe later. The Start menu shortcut
+; so the in-app updater can replace fuji.exe (and fuji-tui.exe, Fuji in the
+; terminal) later. The Start menu shortcut
 ; carries Fuji's AppUserModelID, which Windows needs to show Fuji's
 ; notifications under Fuji's name.
 
@@ -14,6 +16,9 @@
 #endif
 #ifndef SourceExe
   #define SourceExe "..\..\target\release\fuji.exe"
+#endif
+#ifndef SourceTuiExe
+  #define SourceTuiExe "..\..\target\release\fuji-tui.exe"
 #endif
 #ifndef OutputDir
   #define OutputDir "..\..\dist"
@@ -49,10 +54,11 @@ CloseApplications=yes
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; Flags: unchecked
-Name: "addtopath"; Description: "Add the &fuji command to PATH"; Flags: unchecked
+Name: "addtopath"; Description: "Add the &fuji and fuji-tui commands to PATH"; Flags: unchecked
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "fuji.exe"; Flags: ignoreversion
+Source: "{#SourceTuiExe}"; DestDir: "{app}"; DestName: "fuji-tui.exe"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Fuji"; Filename: "{app}\fuji.exe"; AppUserModelID: "com.mizzion-work.fuji"

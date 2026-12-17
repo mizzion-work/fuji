@@ -3,10 +3,11 @@
 #   pwsh tools/release-windows.ps1      # into dist\<version>\
 #
 # Output in dist\<version>\, each with a .sha256 next to it:
-#   Fuji-<version>-windows-x86_64-setup.exe  per-user installer (Start menu,
+#   Fuji-<version>-windows-x86_64-setup.exe  per-user installer with fuji.exe
+#                                            and fuji-tui.exe (Start menu,
 #                                            optional PATH entry)
-#   Fuji-<version>-windows-x86_64.zip        fuji.exe alone; also what the
-#                                            in-app updater downloads
+#   Fuji-<version>-windows-x86_64.zip        fuji.exe and fuji-tui.exe; what
+#                                            the in-app updater downloads
 #   fuji-tui-<version>-windows-x86_64.zip    fuji-tui.exe, the terminal app
 #
 # Needs: Rust (MSVC toolchain), Inno Setup 6 (iscc.exe; the setup.exe is
@@ -60,10 +61,10 @@ if ($signing) { Write-Host 'Signing with WINDOWS_CERTIFICATE_PATH' } else { Writ
 Sign-File $exe
 Sign-File $tuiExe
 
-# 1. zip (fuji.exe at the top)
+# 1. zip (fuji.exe and fuji-tui.exe at the top)
 $zip = Join-Path $dist "$base.zip"
 if (Test-Path $zip) { Remove-Item $zip }
-Compress-Archive -Path $exe -DestinationPath $zip
+Compress-Archive -Path $exe, $tuiExe -DestinationPath $zip
 
 # 2. fuji-tui zip (fuji-tui.exe at the top)
 $tuiZip = Join-Path $dist "$tuiBase.zip"
@@ -74,7 +75,7 @@ Compress-Archive -Path $tuiExe -DestinationPath $tuiZip
 $iscc = Find-Tool 'iscc.exe' @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe")
 if ($iscc) {
     Push-Location (Join-Path $root 'tools\windows')
-    & $iscc "/DAppVersion=$version" "/DSourceExe=$exe" "/DOutputDir=$dist" "/DOutputBase=$base-setup" fuji.iss
+    & $iscc "/DAppVersion=$version" "/DSourceExe=$exe" "/DSourceTuiExe=$tuiExe" "/DOutputDir=$dist" "/DOutputBase=$base-setup" fuji.iss
     $code = $LASTEXITCODE
     Pop-Location
     if ($code -ne 0) { throw 'iscc failed' }

@@ -123,7 +123,7 @@ cargo run -p fuji-tui -- ~/path/to/repo
 cargo install --path crates/tui   # install the fuji-tui binary
 ```
 
-Releases after 1.0.0 also include `fuji-tui-<version>-<os>-<arch>` archives (the Mac build is signed and notarized). v1.0.0 doesn't have them yet.
+From the release after 1.0.0, every Fuji download contains `fuji-tui` (in `Fuji.app/Contents/MacOS`, the Linux packages and the Windows installer), and Fuji's updater keeps it up to date. **Settings ▸ General ▸ Install Command Line Tools** (or **Install Command Line Tools…** in the menu) puts `fuji` and `fuji-tui` launchers in `/usr/local/bin` on Mac or `~/.local/bin` on Linux; on Windows the installer's “Add fuji to PATH” option covers both. Those releases also have `fuji-tui-<version>-<os>-<arch>` archives on their own (the Mac build is signed and notarized). v1.0.0 doesn't have any of this yet.
 
 Tabs: `1` Log (graph, commit details, checkout/branch/tag/merge/rebase/revert/cherry-pick), `2` Status (stage/unstage whole files, by hunk or by line, commit/amend, conflict ours/theirs), `3` Branches, `4` Stash, `5` Worktrees. `f`/`p`/`P` fetch/pull/push, `z`/`Z` undo/redo, `?` shows all keys. Status uses letters and symbols (`M A D ?`, `+ -`, `↑↓`), not just red/green. `NO_COLOR=1` turns colour off.
 

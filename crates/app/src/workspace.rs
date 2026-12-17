@@ -1212,7 +1212,7 @@ impl Workspace {
         crate::updates::restart_to_update(Some(window.window_handle()), cx);
     }
 
-    /// Fuji ▸ Install 'fuji' Command… (menu, palette). Settings calls
+    /// Fuji ▸ Install Command Line Tools… (menu, palette). Settings calls
     /// [`install_cli`] directly: its dialog sits outside the workspace's
     /// element tree, so an action dispatched there never reaches this.
     fn install_command(&mut self, _: &InstallCommand, window: &mut Window, cx: &mut Context<Self>) {
@@ -2122,19 +2122,19 @@ mod tests {
 /// does nothing).
 static INSTALLING_CLI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Writes the `fuji` launcher (asking for an administrator password on
-/// macOS when /usr/local/bin isn't writable) and reports the outcome as a
-/// notification in `window`.
+/// Writes the `fuji` and `fuji-tui` launchers (asking once for an
+/// administrator password on macOS when /usr/local/bin isn't writable) and
+/// reports the outcome as a notification in `window`.
 pub(crate) fn install_cli(window: &mut Window, cx: &mut App) {
     use std::sync::atomic::Ordering;
-    const TITLE: &str = "Install 'fuji' Command";
+    const TITLE: &str = "Install Command Line Tools";
     let fail = |text: String, window: &mut Window, cx: &mut App| {
         window.push_notification(Notification::error(text).title(TITLE), cx);
     };
-    let Some(target) = crate::cli::launcher_target() else {
+    let Some(dir) = crate::cli::launcher_dir() else {
         let why = if cfg!(windows) {
-            "On Windows, Fuji's installer adds the `fuji` command to your PATH \
-             (the “Add fuji to PATH” option). Run the installer again to add it."
+            "On Windows, Fuji's installer adds `fuji` and `fuji-tui` to your PATH \
+             (the “Add fuji to PATH” option). Run the installer again to add them."
         } else {
             "Couldn't find your home folder."
         };
@@ -2144,37 +2144,58 @@ pub(crate) fn install_cli(window: &mut Window, cx: &mut App) {
         Ok(e) => git_core::cli::canonicalize(&e).unwrap_or(e),
         Err(e) => return fail(format!("Couldn't find Fuji's own program: {e}"), window, cx),
     };
-    if let Err(why) = crate::cli::check_install_location(&exe) {
-        return fail(why, window, cx);
+    // Inside an AppImage the program runs from a temporary mount, so the
+    // launchers point at the AppImage file itself.
+    let appimage = std::env::var_os("APPIMAGE")
+        .map(PathBuf::from)
+        .filter(|p| p.is_file());
+    if appimage.is_none() {
+        if let Err(why) = crate::cli::check_install_location(&exe) {
+            return fail(why, window, cx);
+        }
     }
     if INSTALLING_CLI.swap(true, Ordering::SeqCst) {
         return;
     }
+    let launchers = crate::cli::launchers(&exe, appimage.as_deref(), &dir);
     window
         .spawn(cx, async move |cx| {
-            let result = cx
-                .background_spawn(
-                    async move { crate::cli::install_with_admin_fallback(&exe, &target) },
-                )
+            let (installed, errors) = cx
+                .background_spawn(async move { crate::cli::install_all(&launchers) })
                 .await;
             INSTALLING_CLI.store(false, Ordering::SeqCst);
             cx.update(|window, cx| {
-                let n = match result {
-                    Ok(path) => {
-                        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
-                        let mut text = format!(
-                            "Installed {}. Open a new terminal and run `fuji .` in a repository.",
-                            path.display()
-                        );
-                        if !crate::cli::on_path(&dir) {
-                            text.push_str(&format!(
-                                " {} isn't on your PATH yet: add it in your shell profile.",
-                                dir.display()
-                            ));
-                        }
-                        Notification::success(text)
+                let mut text = String::new();
+                if !installed.is_empty() {
+                    let names: Vec<String> =
+                        installed.iter().map(|p| p.display().to_string()).collect();
+                    text.push_str(&format!(
+                        "Installed {}. Open a new terminal and run ",
+                        names.join(" and ")
+                    ));
+                    let has_tui = installed.iter().any(|p| p.ends_with("fuji-tui"));
+                    text.push_str(if has_tui {
+                        "`fuji .` (app) or `fuji-tui` (terminal) in a repository."
+                    } else {
+                        "`fuji .` in a repository."
+                    });
+                    if !crate::cli::on_path(&dir) {
+                        text.push_str(&format!(
+                            " {} isn't on your PATH yet: add it in your shell profile.",
+                            dir.display()
+                        ));
                     }
-                    Err(e) => Notification::error(e),
+                }
+                for e in &errors {
+                    if !text.is_empty() {
+                        text.push(' ');
+                    }
+                    text.push_str(e);
+                }
+                let n = if errors.is_empty() {
+                    Notification::success(text)
+                } else {
+                    Notification::error(text)
                 };
                 window.push_notification(n.title(TITLE), cx);
             })

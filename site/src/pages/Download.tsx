@@ -169,9 +169,12 @@ $ sha256sum -c Fuji-${v}-linux-x86_64.AppImage.sha256
 
             <Block id="tui" title="fuji-tui">
               <p className="text-muted">
-                fuji-tui is fuji in the terminal: the same git engine, drawn as text. Releases after 1.0.0 include it as{" "}
+                fuji-tui is fuji in the terminal: the same git engine, drawn as text. From the release after 1.0.0 it
+                comes inside every fuji download and updates with the app. In fuji, Settings ▸ General ▸ Install Command
+                Line Tools adds the <Mono>fuji</Mono> and <Mono>fuji-tui</Mono> commands (on Windows, the installer's
+                "Add fuji to PATH" option). It is also on the release page on its own as{" "}
                 <Mono>fuji-tui-&lt;version&gt;-macos-arm64.tar.gz</Mono>, <Mono>-linux-x86_64.tar.gz</Mono> and{" "}
-                <Mono>-windows-x86_64.zip</Mono>, each with a checksum. Until then, build it from source:
+                <Mono>-windows-x86_64.zip</Mono>, each with a checksum. Or build it from source:
               </p>
               <Code>{`$ git clone https://github.com/mizzion-work/fuji
 $ cd fuji

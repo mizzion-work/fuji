@@ -168,7 +168,7 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::action("Check for Updates…", CheckForUpdates),
                 MenuItem::separator(),
                 MenuItem::action("Settings…", OpenSettings),
-                MenuItem::action("Install 'fuji' Command…", InstallCommand),
+                MenuItem::action("Install Command Line Tools…", InstallCommand),
                 MenuItem::separator(),
                 MenuItem::action("Quit Fuji", Quit),
             ]),
@@ -188,7 +188,10 @@ pub fn menus() -> Vec<Menu> {
         // updates in Help.
         let mut help = vec![MenuItem::action("Check for Updates…", CheckForUpdates)];
         if !cfg!(windows) {
-            help.push(MenuItem::action("Install 'fuji' Command…", InstallCommand));
+            help.push(MenuItem::action(
+                "Install Command Line Tools…",
+                InstallCommand,
+            ));
         }
         let mut menus = vec![Menu::new("File").items([
             MenuItem::action("Open Repository…", OpenRepository),
@@ -294,7 +297,7 @@ pub fn all_commands() -> Vec<CommandEntry> {
         e("Fuji", "Settings…", || Box::new(OpenSettings)),
         e("Fuji", "Check for Updates…", || Box::new(CheckForUpdates)),
         e("Fuji", "Restart to Update", || Box::new(RestartToUpdate)),
-        e("Fuji", "Install 'fuji' Command…", || {
+        e("Fuji", "Install Command Line Tools…", || {
             Box::new(InstallCommand)
         }),
         e("File", "Close Tab", || Box::new(CloseTab)),

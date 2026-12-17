@@ -661,7 +661,7 @@ impl SettingsView {
                 }))
                 .into_any_element()
         };
-        let target = crate::cli::launcher_target()
+        let target = crate::cli::launcher_dir()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
 
@@ -839,21 +839,21 @@ impl SettingsView {
             if cfg!(windows) {
                 row(
                     "Command line",
-                    "Fuji's installer can add the `fuji` command to your PATH \
-                     (the “Add fuji to PATH” option).",
+                    "Fuji's installer can add `fuji` and `fuji-tui` (Fuji in the \
+                     terminal) to your PATH (the “Add fuji to PATH” option).",
                     div().into_any_element(),
                     cx,
                 )
             } else {
             row(
                 "Command line",
-                format!("Writes a `fuji` launcher to {target}."),
+                format!("Writes `fuji` and `fuji-tui` (Fuji in the terminal) launchers to {target}."),
                 h_flex()
                     .child(
                         Button::new("install-cli")
                             .small()
                             .icon(IconName::SquareTerminal)
-                            .label("Install Command Line Tool")
+                            .label("Install Command Line Tools")
                             .on_click(|_, window, cx| crate::workspace::install_cli(window, cx)),
                     )
                     .into_any_element(),

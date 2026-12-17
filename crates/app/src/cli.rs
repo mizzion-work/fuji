@@ -1,5 +1,6 @@
 //! Command line: `fuji [--new-window] [path…]`, path resolution, and the
-//! `fuji` shell launcher installed by "Fuji ▸ Install 'fuji' Command…".
+//! `fuji` and `fuji-tui` shell launchers installed by "Fuji ▸ Install
+//! Command Line Tools…".
 //!
 //! Paths are resolved against the current directory; a path inside a
 //! repository opens the repository root (the nearest ancestor with a `.git`
@@ -145,17 +146,82 @@ pub fn launcher_script(exe: &Path) -> String {
     )
 }
 
-/// Where the launcher goes: `/usr/local/bin/fuji` on macOS,
-/// `~/.local/bin/fuji` on Linux. None on Windows, where `fuji.exe` itself
-/// is the command (the installer can put its folder on PATH).
-pub fn launcher_target() -> Option<PathBuf> {
+/// File name of the terminal app that ships next to `fuji`.
+pub const TUI_NAME: &str = if cfg!(windows) {
+    "fuji-tui.exe"
+} else {
+    "fuji-tui"
+};
+
+/// First argument that makes the AppImage's `AppRun` start `fuji-tui`
+/// instead of `fuji` (tools/release-linux.sh).
+pub const APPIMAGE_TUI_ARG: &str = "--tui";
+
+/// The `fuji-tui` launcher script: runs `exe` (with `lead` first) in the
+/// terminal it was started from.
+pub fn tui_launcher_script(exe: &Path, lead: &[&str]) -> String {
+    let exe = sh_quote(&exe.display().to_string());
+    let lead: String = lead.iter().map(|a| format!(" {}", sh_quote(a))).collect();
+    format!(
+        "#!/bin/sh\n\
+         {LAUNCHER_MARKER}\n\
+         # Runs fuji-tui, Fuji in the terminal.\n\
+         FUJI_TUI={exe}\n\
+         if [ ! -x \"$FUJI_TUI\" ]; then\n\
+         \x20 echo \"fuji-tui: $FUJI_TUI is missing; reinstall the command from Fuji's menu.\" >&2\n\
+         \x20 exit 1\n\
+         fi\n\
+         exec \"$FUJI_TUI\"{lead} \"$@\"\n"
+    )
+}
+
+/// The folder the launchers go in: `/usr/local/bin` on macOS,
+/// `~/.local/bin` on Linux. None on Windows, where `fuji.exe` and
+/// `fuji-tui.exe` are the commands (the installer can put their folder on
+/// PATH).
+pub fn launcher_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         None
     } else if cfg!(target_os = "macos") {
-        Some(PathBuf::from("/usr/local/bin/fuji"))
+        Some(PathBuf::from("/usr/local/bin"))
     } else {
-        dirs::home_dir().map(|h| h.join(".local").join("bin").join("fuji"))
+        dirs::home_dir().map(|h| h.join(".local").join("bin"))
     }
+}
+
+/// One launcher to write: its script and where it goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Launcher {
+    pub script: String,
+    pub target: PathBuf,
+}
+
+/// The launchers for a Fuji running as `exe` (or from the AppImage file
+/// `appimage`, whose inside is a temporary mount): `fuji`, and `fuji-tui`
+/// when that ships with this copy (next to `exe`, or always in the
+/// AppImage).
+pub fn launchers(exe: &Path, appimage: Option<&Path>, dir: &Path) -> Vec<Launcher> {
+    let gui = appimage.unwrap_or(exe);
+    let mut out = vec![Launcher {
+        script: launcher_script(gui),
+        target: dir.join("fuji"),
+    }];
+    let tui = match appimage {
+        Some(file) => Some(tui_launcher_script(file, &[APPIMAGE_TUI_ARG])),
+        None => {
+            let sibling = exe.with_file_name(TUI_NAME);
+            sibling
+                .is_file()
+                .then(|| tui_launcher_script(&sibling, &[]))
+        }
+    };
+    if let Some(script) = tui {
+        out.push(Launcher {
+            script,
+            target: dir.join("fuji-tui"),
+        });
+    }
+    out
 }
 
 /// Outcome of [`install_launcher`].
@@ -171,8 +237,13 @@ pub enum Install {
 /// Writes the launcher to `target` (creating its directory). A file that
 /// is not our launcher is never overwritten. `temp_dir` holds the script
 /// when the target needs administrator rights.
+#[cfg(test)]
 pub fn install_launcher(exe: &Path, target: &Path, temp_dir: &Path) -> Result<Install, String> {
-    let script = launcher_script(exe);
+    install_script(&launcher_script(exe), target, temp_dir)
+}
+
+/// Writes `script` to `target` as [`install_launcher`] does.
+pub fn install_script(script: &str, target: &Path, temp_dir: &Path) -> Result<Install, String> {
     if let Ok(existing) = std::fs::read_to_string(target) {
         if existing == script {
             return Ok(Install::Installed(target.to_path_buf()));
@@ -208,8 +279,12 @@ pub fn install_launcher(exe: &Path, target: &Path, temp_dir: &Path) -> Result<In
                 std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
             ) =>
         {
-            let temp = temp_dir.join(format!("fuji-launcher-{}", std::process::id()));
-            std::fs::write(&temp, &script).map_err(|e| e.to_string())?;
+            let name = target
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "fuji".into());
+            let temp = temp_dir.join(format!("{name}-launcher-{}", std::process::id()));
+            std::fs::write(&temp, script).map_err(|e| e.to_string())?;
             set_executable(&temp).map_err(|e| e.to_string())?;
             Ok(Install::NeedsAdmin {
                 temp,
@@ -238,57 +313,90 @@ fn applescript_quote(s: &str) -> String {
 
 /// The `osascript -e` argument that copies `temp` to `target` with
 /// administrator privileges (macOS shows its password prompt).
+#[cfg(test)]
 pub fn admin_install_command(temp: &Path, target: &Path) -> String {
-    let dir = target.parent().unwrap_or(Path::new("/"));
-    let sh = format!(
-        "mkdir -p {} && cp {} {} && chmod 755 {}",
-        sh_quote(&dir.display().to_string()),
-        sh_quote(&temp.display().to_string()),
-        sh_quote(&target.display().to_string()),
-        sh_quote(&target.display().to_string()),
-    );
+    admin_install_command_many(&[(temp.to_path_buf(), target.to_path_buf())])
+}
+
+/// [`admin_install_command`] for several files: one password prompt.
+pub fn admin_install_command_many(files: &[(PathBuf, PathBuf)]) -> String {
+    let mut steps: Vec<String> = Vec::new();
+    for (_, target) in files {
+        let dir = target.parent().unwrap_or(Path::new("/"));
+        let mkdir = format!("mkdir -p {}", sh_quote(&dir.display().to_string()));
+        if !steps.contains(&mkdir) {
+            steps.push(mkdir);
+        }
+    }
+    for (temp, target) in files {
+        let target = sh_quote(&target.display().to_string());
+        steps.push(format!(
+            "cp {} {target} && chmod 755 {target}",
+            sh_quote(&temp.display().to_string())
+        ));
+    }
+    let sh = steps.join(" && ");
     format!(
         "do shell script {} with administrator privileges",
         applescript_quote(&sh)
     )
 }
 
-/// Installs the launcher for `exe` at `target`. If that needs
-/// administrator rights, macOS asks for the password (`osascript … with
-/// administrator privileges`); elsewhere it fails. Blocking: call it on a
-/// background thread, and only from the user's click.
-pub fn install_with_admin_fallback(exe: &Path, target: &Path) -> Result<PathBuf, String> {
-    match install_launcher(exe, target, &std::env::temp_dir())? {
-        Install::Installed(p) => Ok(p),
-        Install::NeedsAdmin { temp, target } => {
-            let result = if cfg!(target_os = "macos") {
-                std::process::Command::new("osascript")
-                    .arg("-e")
-                    .arg(admin_install_command(&temp, &target))
-                    .output()
-                    .map_err(|e| format!("osascript: {e}"))
-                    .and_then(|out| {
-                        if out.status.success() {
-                            Ok(target.clone())
-                        } else {
-                            let err = String::from_utf8_lossy(&out.stderr);
-                            Err(if err.contains("-128") || err.contains("User canceled") {
-                                "Cancelled.".to_string()
-                            } else {
-                                format!("Couldn't install {}: {}", target.display(), err.trim())
-                            })
-                        }
-                    })
-            } else {
-                Err(format!(
-                    "{} isn't writable.",
-                    target.parent().unwrap_or(&target).display()
-                ))
-            };
-            let _ = std::fs::remove_file(&temp);
-            result
+/// Installs `launchers`. Those that need administrator rights are copied
+/// together after one password prompt on macOS (`osascript … with
+/// administrator privileges`); elsewhere they fail. Returns the installed
+/// paths and one message per launcher that failed (the others still
+/// install). Blocking: call it on a background thread, and only from the
+/// user's click.
+pub fn install_all(launchers: &[Launcher]) -> (Vec<PathBuf>, Vec<String>) {
+    let temp_dir = std::env::temp_dir();
+    let mut installed = Vec::new();
+    let mut errors = Vec::new();
+    let mut admin: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for l in launchers {
+        match install_script(&l.script, &l.target, &temp_dir) {
+            Ok(Install::Installed(p)) => installed.push(p),
+            Ok(Install::NeedsAdmin { temp, target }) => admin.push((temp, target)),
+            Err(e) => errors.push(e),
         }
     }
+    if !admin.is_empty() {
+        let result = if cfg!(target_os = "macos") {
+            std::process::Command::new("osascript")
+                .arg("-e")
+                .arg(admin_install_command_many(&admin))
+                .output()
+                .map_err(|e| format!("osascript: {e}"))
+                .and_then(|out| {
+                    if out.status.success() {
+                        Ok(())
+                    } else {
+                        let err = String::from_utf8_lossy(&out.stderr);
+                        Err(if err.contains("-128") || err.contains("User canceled") {
+                            "Cancelled.".to_string()
+                        } else {
+                            format!("Couldn't install the commands: {}", err.trim())
+                        })
+                    }
+                })
+        } else {
+            let dir = admin[0]
+                .1
+                .parent()
+                .unwrap_or(&admin[0].1)
+                .display()
+                .to_string();
+            Err(format!("{dir} isn't writable."))
+        };
+        match result {
+            Ok(()) => installed.extend(admin.iter().map(|(_, t)| t.clone())),
+            Err(e) => errors.push(e),
+        }
+        for (temp, _) in &admin {
+            let _ = std::fs::remove_file(temp);
+        }
+    }
+    (installed, errors)
 }
 
 /// Whether `dir` is on `PATH` in a new terminal. Apps opened from the
@@ -476,6 +584,84 @@ mod tests {
     }
 
     #[test]
+    fn tui_launchers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bin = tmp.path().join("bin");
+        let exe = tmp.path().join("app").join("fuji");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        // No fuji-tui next to fuji (a dev build): only the fuji launcher.
+        let l = launchers(&exe, None, &bin);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].target, bin.join("fuji"));
+        // With fuji-tui next to it, both.
+        std::fs::write(exe.with_file_name(TUI_NAME), "").unwrap();
+        let l = launchers(&exe, None, &bin);
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[1].target, bin.join("fuji-tui"));
+        let tui = exe.with_file_name(TUI_NAME).display().to_string();
+        assert!(
+            l[1].script
+                .contains(&format!("FUJI_TUI={}\n", sh_quote(&tui)))
+        );
+        assert!(l[1].script.contains("exec \"$FUJI_TUI\" \"$@\"\n"));
+        assert!(!l[1].script.contains(DETACH_ENV));
+        // From an AppImage both run the AppImage file, fuji-tui with --tui.
+        let image = Path::new("/home/u/Apps/Fuji.AppImage");
+        let l = launchers(Path::new("/tmp/.mount_x/usr/bin/fuji"), Some(image), &bin);
+        assert_eq!(l.len(), 2);
+        assert!(l[0].script.contains("FUJI='/home/u/Apps/Fuji.AppImage'\n"));
+        assert!(
+            l[1].script
+                .contains("FUJI_TUI='/home/u/Apps/Fuji.AppImage'\n")
+        );
+        assert!(l[1].script.contains("exec \"$FUJI_TUI\" '--tui' \"$@\"\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_all_writes_both_launchers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let app = tmp.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let exe = app.join("fuji");
+        std::fs::write(&exe, "#!/bin/sh\necho gui \"$FUJI_DETACH\" \"$@\"\n").unwrap();
+        set_executable(&exe).unwrap();
+        let tui = app.join(TUI_NAME);
+        std::fs::write(
+            &tui,
+            "#!/bin/sh\necho tui \"${FUJI_DETACH:-none}\" \"$@\"\n",
+        )
+        .unwrap();
+        set_executable(&tui).unwrap();
+        let bin = tmp.path().join("bin");
+        // A foreign fuji-tui is kept and reported; fuji still installs.
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("fuji-tui"), "mine\n").unwrap();
+        let (ok, errors) = install_all(&launchers(&exe, None, &bin));
+        assert_eq!(ok, vec![bin.join("fuji")]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("fuji-tui"), "{errors:?}");
+        assert_eq!(
+            std::fs::read_to_string(bin.join("fuji-tui")).unwrap(),
+            "mine\n"
+        );
+        std::fs::remove_file(bin.join("fuji-tui")).unwrap();
+        let (ok, errors) = install_all(&launchers(&exe, None, &bin));
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(ok, vec![bin.join("fuji"), bin.join("fuji-tui")]);
+        let run = |name: &str| {
+            let out = std::process::Command::new(bin.join(name))
+                .arg("x y")
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        assert_eq!(run("fuji"), "gui 1 x y\n");
+        assert_eq!(run("fuji-tui"), "tui none x y\n");
+    }
+
+    #[test]
     fn install_location_problems() {
         assert!(
             location_problem(Path::new(
@@ -529,5 +715,15 @@ mod tests {
         );
         let c = admin_install_command(Path::new("/tmp/a\"b\\c"), Path::new("/usr/local/bin/fuji"));
         assert!(c.contains(r#"cp '/tmp/a\"b\\c'"#), "{c}");
+        let c = admin_install_command_many(&[
+            ("/tmp/f".into(), "/usr/local/bin/fuji".into()),
+            ("/tmp/t".into(), "/usr/local/bin/fuji-tui".into()),
+        ]);
+        assert_eq!(
+            c,
+            "do shell script \"mkdir -p '/usr/local/bin' && cp '/tmp/f' '/usr/local/bin/fuji' \
+             && chmod 755 '/usr/local/bin/fuji' && cp '/tmp/t' '/usr/local/bin/fuji-tui' \
+             && chmod 755 '/usr/local/bin/fuji-tui'\" with administrator privileges"
+        );
     }
 }

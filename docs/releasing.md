@@ -63,12 +63,12 @@ Files in a release (every file has a matching `.sha256`):
 |---|---|
 | `Fuji-<version>-macos-arm64.zip` | the updater on Mac |
 | `Fuji-<version>.dmg` | manual install on Mac |
-| `Fuji-<version>-linux-x86_64.AppImage` | single file that runs on almost any distro, can update itself |
-| `Fuji-<version>-linux-x86_64.tar.gz` | a `fuji-<version>/` folder with the binary + `.desktop` + icon |
-| `Fuji-<version>-linux-x86_64.deb` | Debian/Ubuntu, installs to `/usr/bin/fuji` |
-| `Fuji-<version>-windows-x86_64-setup.exe` | per-user installer (no admin needed), installs to `%LOCALAPPDATA%\Programs\Fuji`, Start menu shortcut, optionally adds `fuji` to PATH |
-| `Fuji-<version>-windows-x86_64.zip` | `fuji.exe` only; the updater on Windows uses this file |
-| `fuji-tui-<version>-macos-arm64.tar.gz` | `fuji-tui` (terminal), signed + notarized, but can't be stapled because it's a bare binary; Gatekeeper checks the ticket online |
+| `Fuji-<version>-linux-x86_64.AppImage` | single file that runs on almost any distro, can update itself; `Fuji…AppImage --tui` runs fuji-tui |
+| `Fuji-<version>-linux-x86_64.tar.gz` | a `fuji-<version>/` folder with `fuji`, `fuji-tui`, `.desktop` + icon |
+| `Fuji-<version>-linux-x86_64.deb` | Debian/Ubuntu, installs `/usr/bin/fuji` and `/usr/bin/fuji-tui` |
+| `Fuji-<version>-windows-x86_64-setup.exe` | per-user installer (no admin needed), installs `fuji.exe` and `fuji-tui.exe` to `%LOCALAPPDATA%\Programs\Fuji`, Start menu shortcut, optionally adds that folder to PATH |
+| `Fuji-<version>-windows-x86_64.zip` | `fuji.exe` and `fuji-tui.exe`; the updater on Windows uses this file |
+| `fuji-tui-<version>-macos-arm64.tar.gz` | `fuji-tui` (terminal) on its own: the copy from `Fuji.app/Contents/MacOS`, signed + notarized with the app, but can't be stapled because it's a bare binary; Gatekeeper checks the ticket online |
 | `fuji-tui-<version>-linux-x86_64.tar.gz` | `fuji-tui` binary |
 | `fuji-tui-<version>-windows-x86_64.zip` | `fuji-tui.exe` (signed if the Windows secrets are set) |
 

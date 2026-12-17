@@ -12,8 +12,8 @@
 #   Fuji-<version>-macos-<arch>.zip         the app, for the in-app updater
 #   Fuji-<version>-macos-<arch>.zip.sha256  its checksum (the updater requires it)
 #   Fuji-<version>.dmg                      for installing by hand
-#   fuji-tui-<version>-macos-<arch>.tar.gz  the terminal app (fuji-tui binary,
-#                                           signed and notarized), + .sha256
+#   fuji-tui-<version>-macos-<arch>.tar.gz  the terminal app on its own (the
+#                                           fuji-tui inside Fuji.app), + .sha256
 #
 # Environment (see docs/releasing.md):
 #   SIGN_IDENTITY   Developer ID Application certificate name,
@@ -95,7 +95,9 @@ fi
 FUJI_TEAM_ID="$TEAM_ID" sh tools/bundle.sh ${BUNDLE_ARGS:-}
 app="$here/target/release/Fuji.app"
 
-# 2. Sign with the hardened runtime (required for notarization).
+# 2. Sign with the hardened runtime (required for notarization). Nested
+#    code first: signing the app seals fuji-tui's signature into it.
+sign "$app/Contents/MacOS/fuji-tui" --identifier com.mizzion-work.fuji-tui
 sign "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 signed_team=$(codesign -dv --verbose=2 "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')
@@ -128,17 +130,12 @@ sign "$dmg"
 notarize "$dmg"
 xcrun stapler staple "$dmg"
 
-# 6. fuji-tui, the terminal app: a bare binary, so it is notarized inside a
-#    zip and can't be stapled (Gatekeeper checks its ticket online).
-cargo build --release -p fuji-tui
-tui="$here/target/release/fuji-tui"
-sign "$tui" --identifier com.mizzion-work.fuji-tui
+# 6. fuji-tui on its own: the copy from Fuji.app, signed and notarized with
+#    it. A bare binary can't be stapled (Gatekeeper checks its ticket online).
+tui="$app/Contents/MacOS/fuji-tui"
 codesign --verify --strict --verbose=2 "$tui"
 tui_team=$(codesign -dv --verbose=2 "$tui" 2>&1 | sed -n 's/^TeamIdentifier=//p')
 [ "$tui_team" = "$TEAM_ID" ] || { echo "fuji-tui signed by team '$tui_team', not $TEAM_ID" >&2; exit 1; }
-ditto -c -k "$tui" "$dist/notarize-tui.zip"
-notarize "$dist/notarize-tui.zip"
-rm "$dist/notarize-tui.zip"
 tui_tar="fuji-tui-$version-macos-$arch.tar.gz"
 COPYFILE_DISABLE=1 tar -C "$(dirname "$tui")" -czf "$dist/$tui_tar" fuji-tui
 (cd "$dist" && shasum -a 256 "$tui_tar" > "$tui_tar.sha256")

@@ -410,7 +410,8 @@ pub fn install(file: &Path, to: &Installable, version: &Version) -> Result<PathB
             }
             find_file(&unpacked, "fuji")
                 .ok_or_else(|| Error::Verify("the archive has no fuji in it".into()))
-        }),
+        })
+        .inspect(|staging| update_sidecar(exe, staging, "fuji-tui")),
         Layout::WindowsExe(exe) => install_file(exe, version, |staging| {
             let unpacked = staging.join("unpacked");
             std::fs::create_dir_all(&unpacked)?;
@@ -431,8 +432,28 @@ pub fn install(file: &Path, to: &Installable, version: &Version) -> Result<PathB
             }
             find_file(&unpacked, "fuji.exe")
                 .ok_or_else(|| Error::Verify("the archive has no fuji.exe in it".into()))
-        }),
+        })
+        .inspect(|staging| update_sidecar(exe, staging, "fuji-tui.exe")),
         Layout::Package(_) => Err(Error::Packaged),
+    }
+}
+
+/// After `exe` was replaced from `<staging>/unpacked`: puts the program
+/// `name` from the same archive next to it too (`fuji-tui`, which ships
+/// with Fuji), keeping the old one in `staging` like [`swap`]. Best effort:
+/// an archive without it, or a failure, leaves the old one as it was.
+fn update_sidecar(exe: &Path, staging: &Path, name: &str) {
+    let Some(new) = find_file(&staging.join("unpacked"), name) else {
+        return;
+    };
+    if !looks_executable(&new, std::env::consts::OS) || set_executable(&new).is_err() {
+        return;
+    }
+    let target = exe.with_file_name(name);
+    if target.exists() {
+        let _ = swap(&target, &new, staging);
+    } else {
+        let _ = std::fs::rename(&new, &target);
     }
 }
 
@@ -789,6 +810,8 @@ mod tests {
         let src = dir.path().join("src/fuji-2.0.0");
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("fuji"), b"\x7fELF new").unwrap();
+        std::fs::write(src.join("fuji-tui"), b"\x7fELF new tui").unwrap();
+        std::fs::write(dir.path().join("fuji-tui"), b"\x7fELF old tui").unwrap();
         let tarball = dir.path().join("Fuji-2.0.0-linux-x86_64.tar.gz");
         let ok = Command::new("tar")
             .arg("-czf")
@@ -809,6 +832,15 @@ mod tests {
         assert_eq!(
             std::fs::read(staging.join("previous-fuji")).unwrap(),
             b"\x7fELF old"
+        );
+        // fuji-tui from the same archive replaces the one next to fuji.
+        assert_eq!(
+            std::fs::read(dir.path().join("fuji-tui")).unwrap(),
+            b"\x7fELF new tui"
+        );
+        assert_eq!(
+            std::fs::read(staging.join("previous-fuji-tui")).unwrap(),
+            b"\x7fELF old tui"
         );
         use std::os::unix::fs::PermissionsExt as _;
         assert_eq!(

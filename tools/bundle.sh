@@ -1,5 +1,7 @@
 #!/bin/sh
-# Build target/release/Fuji.app with the Fuji icon.
+# Build target/release/Fuji.app with the Fuji icon. fuji-tui (Fuji in the
+# terminal) goes in Contents/MacOS next to fuji; Settings ▸ Install Command
+# Line Tools points a `fuji-tui` launcher at it.
 #   sh tools/bundle.sh                       # needs full Xcode (xcrun metal)
 #   sh tools/bundle.sh --features runtime_shaders
 # Then: open target/release/Fuji.app, or copy it to /Applications.
@@ -9,6 +11,7 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
 cargo build --release -p fuji "$@"
+cargo build --release -p fuji-tui
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 # macOS wants plain numbers here: 0.3.0-beta.1 -> 0.3.0.
@@ -17,6 +20,7 @@ app="$here/target/release/Fuji.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/fuji "$app/Contents/MacOS/fuji"
+cp target/release/fuji-tui "$app/Contents/MacOS/fuji-tui"
 cp crates/app/assets/icon/Fuji.icns "$app/Contents/Resources/Fuji.icns"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

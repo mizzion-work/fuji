@@ -5,12 +5,14 @@
 #
 # Output in dist/<version>/, each with a .sha256 next to it:
 #   Fuji-<version>-linux-<arch>.AppImage  one file, runs on most distributions;
-#                                         updates itself in place
-#   Fuji-<version>-linux-<arch>.tar.gz    fuji-<version>/ with the binary, a
-#                                         .desktop file and the icon; updates
-#                                         the binary in place
-#   Fuji-<version>-linux-<arch>.deb       Debian/Ubuntu package (/usr/bin/fuji);
-#                                         updated by installing the next .deb
+#                                         updates itself in place. `--tui` as
+#                                         the first argument runs fuji-tui
+#   Fuji-<version>-linux-<arch>.tar.gz    fuji-<version>/ with fuji, fuji-tui,
+#                                         a .desktop file and the icon; updates
+#                                         both binaries in place
+#   Fuji-<version>-linux-<arch>.deb       Debian/Ubuntu package (/usr/bin/fuji,
+#                                         /usr/bin/fuji-tui); updated by
+#                                         installing the next .deb
 #   fuji-tui-<version>-linux-<arch>.tar.gz  the terminal app (fuji-tui binary)
 #
 # Needs: cargo, the GPUI build dependencies (see .github/workflows/ci.yml),
@@ -59,12 +61,15 @@ trap 'rm -rf "$work" "$icon256"' EXIT
 folder="$work/fuji-$version"
 mkdir -p "$folder"
 install -m 755 "$bin" "$folder/fuji"
+install -m 755 "$tui" "$folder/fuji-tui"
 install -m 644 "$desktop" "$folder/fuji.desktop"
 install -m 644 "$icon256" "$folder/fuji.png"
 cat > "$folder/README.txt" <<TXT
 Fuji $version for Linux
 
-Run ./fuji to start. To find it in your app menu, copy fuji.desktop to
+Run ./fuji to start, or ./fuji-tui for Fuji in the terminal. Fuji's
+Settings ▸ Install Command Line Tools puts `fuji` and `fuji-tui` launchers
+in ~/.local/bin. To find it in your app menu, copy fuji.desktop to
 ~/.local/share/applications/ (change Exec= to the full path of ./fuji) and
 fuji.png to ~/.local/share/icons/hicolor/256x256/apps/.
 
@@ -78,6 +83,7 @@ pkg="$work/deb"
 mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/share/applications" \
   "$pkg/usr/share/icons/hicolor/256x256/apps"
 install -m 755 "$bin" "$pkg/usr/bin/fuji"
+install -m 755 "$tui" "$pkg/usr/bin/fuji-tui"
 install -m 644 "$desktop" "$pkg/usr/share/applications/fuji.desktop"
 install -m 644 "$icon256" "$pkg/usr/share/icons/hicolor/256x256/apps/fuji.png"
 size=$(du -sk "$pkg/usr" | cut -f1)
@@ -104,12 +110,17 @@ if [ -n "$tool" ]; then
   appdir="$work/Fuji.AppDir"
   mkdir -p "$appdir/usr/bin"
   install -m 755 "$bin" "$appdir/usr/bin/fuji"
+  install -m 755 "$tui" "$appdir/usr/bin/fuji-tui"
   install -m 644 "$desktop" "$appdir/fuji.desktop"
   install -m 644 "$icon256" "$appdir/fuji.png"
   ln -s fuji.png "$appdir/.DirIcon"
   cat > "$appdir/AppRun" <<'RUN'
 #!/bin/sh
 here=$(dirname "$(readlink -f "$0")")
+if [ "${1:-}" = --tui ]; then
+  shift
+  exec "$here/usr/bin/fuji-tui" "$@"
+fi
 exec "$here/usr/bin/fuji" "$@"
 RUN
   chmod 755 "$appdir/AppRun"

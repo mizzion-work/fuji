@@ -123,7 +123,7 @@ cargo run -p fuji-tui -- ~/path/to/repo
 cargo install --path crates/tui   # ติดตั้ง binary fuji-tui
 ```
 
-Release หลัง 1.0.0 จะมีไฟล์ `fuji-tui-<version>-<os>-<arch>` ด้วย (build ของ Mac signed และ notarized) v1.0.0 ยังไม่มี
+ตั้งแต่ release หลัง 1.0.0 ไฟล์ download ของ Fuji ทุกแบบมี `fuji-tui` อยู่ข้างใน (`Fuji.app/Contents/MacOS`, package ของ Linux และ installer ของ Windows) และ updater ของ Fuji อัปเดตให้ด้วย **Settings ▸ General ▸ Install Command Line Tools** (หรือ **Install Command Line Tools…** ในเมนู) ติดตั้ง launcher `fuji` กับ `fuji-tui` ไว้ที่ `/usr/local/bin` บน Mac หรือ `~/.local/bin` บน Linux ส่วน Windows ใช้ตัวเลือก “Add fuji to PATH” ของ installer ได้ทั้งสองตัว release เหล่านั้นมีไฟล์ `fuji-tui-<version>-<os>-<arch>` แยกด้วย (build ของ Mac signed และ notarized) v1.0.0 ยังไม่มี
 
 Tab: `1` Log (graph, รายละเอียด commit, checkout/branch/tag/merge/rebase/revert/cherry-pick), `2` Status (stage/unstage ทั้งไฟล์, ทีละ hunk หรือทีละบรรทัด, commit/amend, conflict ours/theirs), `3` Branches, `4` Stash, `5` Worktrees กด `f`/`p`/`P` fetch/pull/push, `z`/`Z` undo/redo, `?` ดู key ทั้งหมด Status ใช้ตัวอักษรและสัญลักษณ์ (`M A D ?`, `+ -`, `↑↓`) ไม่ได้ใช้แค่สีแดง/เขียว `NO_COLOR=1` ปิดสี
 
