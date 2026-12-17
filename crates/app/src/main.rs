@@ -136,7 +136,10 @@ fn main() {
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
             actions::bind_keys(cx);
-            cx.on_action(|_: &actions::Quit, cx| cx.quit());
+            // Quit asks about unsaved editor files first (every window).
+            // macOS's own terminate (Dock ▸ Quit, log out) can't be
+            // intercepted with GPUI 0.3: it only reports `on_app_quit`.
+            cx.on_action(|_: &actions::Quit, cx| workspace::request_quit(cx));
             cx.set_menus(actions::menus());
             // Closing the last window quits (state is saved on quit).
             cx.on_window_closed(|cx, _| {

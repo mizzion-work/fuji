@@ -16,16 +16,17 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
-    Focusable, FontWeight, Hsla, ImageSource, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, ObjectFit, ParentElement as _, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task,
-    UniformListScrollHandle, WeakEntity, Window, div, img, px, uniform_list,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, Hsla, ImageSource, InteractiveElement as _, IntoElement,
+    MouseButton, MouseDownEvent, ObjectFit, ParentElement as _, Render, ScrollStrategy,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription,
+    Task, UniformListScrollHandle, WeakEntity, Window, div, img, px, uniform_list,
 };
 
 use super::document::{self, DiskChange, Loaded, Stamp};
 use super::files::{self, FileTree, Mark, MarkColor, RowKind, StatusMarks, TreeRow};
 use super::markdown::{self, LinkTarget, MdMode};
+use super::unsaved::SaveFailure;
 use super::{
     CollapseTreeItem, EDITOR_CONTEXT, ExpandTreeItem, PANE_CONTEXT, TREE_CONTEXT, quick_open,
 };
@@ -109,6 +110,14 @@ impl Tab {
     }
 }
 
+/// Events of [`FilesPane`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilesEvent {
+    /// The number of tabs with unsaved changes changed (see
+    /// [`FilesPane::dirty_count`]).
+    DirtyChanged,
+}
+
 pub struct FilesPane {
     repo_view: Entity<RepoView>,
     focus_handle: FocusHandle,
@@ -133,6 +142,8 @@ pub struct FilesPane {
     tabs: Vec<Tab>,
     active: Option<usize>,
     next_tab_id: u64,
+    /// Dirty tab count last announced with [`FilesEvent::DirtyChanged`].
+    announced_dirty: usize,
     _disk_task: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -181,6 +192,7 @@ impl FilesPane {
             tabs: Vec::new(),
             active: None,
             next_tab_id: 1,
+            announced_dirty: 0,
             _disk_task: None,
             _subs: subs,
         }
@@ -192,6 +204,32 @@ impl FilesPane {
 
     fn notify_error(&self, msg: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
         window.push_notification(Notification::error(msg.into()), cx);
+    }
+
+    // ------------------------------------------------------ unsaved files
+
+    /// Repo-relative paths of the open tabs with unsaved changes, in tab
+    /// order.
+    pub fn dirty_files(&self) -> Vec<PathBuf> {
+        self.tabs
+            .iter()
+            .filter(|t| t.is_dirty())
+            .map(|t| PathBuf::from(&t.path))
+            .collect()
+    }
+
+    /// Number of tabs with unsaved changes.
+    pub fn dirty_count(&self) -> usize {
+        self.tabs.iter().filter(|t| t.is_dirty()).count()
+    }
+
+    /// Emits [`FilesEvent::DirtyChanged`] when the dirty count changed.
+    fn note_dirty(&mut self, cx: &mut Context<Self>) {
+        let n = self.dirty_count();
+        if n != self.announced_dirty {
+            self.announced_dirty = n;
+            cx.emit(FilesEvent::DirtyChanged);
+        }
     }
 
     // ------------------------------------------------------------- listing
@@ -304,10 +342,11 @@ impl FilesPane {
         };
         let row = self.rows[ix].clone();
         if let RowKind::Dir { expanded: true } = row.kind
-            && self.filter.read(cx).value().trim().is_empty() {
-                self.set_expanded(&row.path, false, cx);
-                return;
-            }
+            && self.filter.read(cx).value().trim().is_empty()
+        {
+            self.set_expanded(&row.path, false, cx);
+            return;
+        }
         let parent = files::parent(&row.path).to_string();
         if let Some(pix) = self.rows.iter().position(|r| r.path == parent) {
             self.select_index(pix, cx);
@@ -344,11 +383,10 @@ impl FilesPane {
                 self.tabs[ix].pending_line = Some(line);
             }
             self.apply_pending_line(ix, window, cx);
-            if focus_editor
-                && let Some(doc) = self.tabs[ix].doc() {
-                    let state = doc.state.clone();
-                    state.update(cx, |s, cx| s.focus(window, cx));
-                }
+            if focus_editor && let Some(doc) = self.tabs[ix].doc() {
+                let state = doc.state.clone();
+                state.update(cx, |s, cx| s.focus(window, cx));
+            }
             self.reveal_in_tree(&path, cx);
             cx.notify();
             return;
@@ -417,11 +455,13 @@ impl FilesPane {
         };
         self.tabs[ix].content = content;
         let focus = std::mem::take(&mut self.tabs[ix].focus_on_load);
-        if focus && self.active == Some(ix)
-            && let Some(doc) = self.tabs[ix].doc() {
-                let state = doc.state.clone();
-                state.update(cx, |s, cx| s.focus(window, cx));
-            }
+        if focus
+            && self.active == Some(ix)
+            && let Some(doc) = self.tabs[ix].doc()
+        {
+            let state = doc.state.clone();
+            state.update(cx, |s, cx| s.focus(window, cx));
+        }
         self.apply_pending_line(ix, window, cx);
         cx.notify();
     }
@@ -500,18 +540,19 @@ impl FilesPane {
             .markdown
             .as_ref()
             .is_some_and(|m| m.mode.shows_preview());
+        let is_markdown = doc.markdown.is_some();
         if doc.dirty != dirty {
             doc.dirty = dirty;
             cx.notify();
+            self.note_dirty(cx);
         }
-        if doc.markdown.is_some()
-            && wants_preview {
-                self.tabs[ix]._preview_task = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(PREVIEW_DEBOUNCE).await;
-                    this.update(cx, |this, cx| this.refresh_preview(id, cx))
-                        .ok();
-                }));
-            }
+        if is_markdown && wants_preview {
+            self.tabs[ix]._preview_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(PREVIEW_DEBOUNCE).await;
+                this.update(cx, |this, cx| this.refresh_preview(id, cx))
+                    .ok();
+            }));
+        }
     }
 
     fn refresh_preview(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -552,12 +593,78 @@ impl FilesPane {
         }
     }
 
-    pub fn save_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for ix in 0..self.tabs.len() {
-            if self.tabs[ix].is_dirty() {
-                self.save(ix, None, window, cx);
+    /// Saves every tab with unsaved changes (all files written in the
+    /// background, one after another). The task yields the files that could
+    /// not be written; it shows no error itself.
+    pub fn save_all(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Vec<SaveFailure>> {
+        let workdir = self.workdir(cx);
+        let mut jobs = Vec::new();
+        for tab in &mut self.tabs {
+            let (id, path) = (tab.id, tab.path.clone());
+            if let Some(doc) = tab.doc_mut()
+                && doc.dirty
+            {
+                doc.saving = true;
+                let text = doc.state.read(cx).value().to_string();
+                jobs.push((id, path, text));
             }
         }
+        if jobs.is_empty() {
+            return Task::ready(Vec::new());
+        }
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let (saved, failures) = cx
+                .background_spawn(async move { super::unsaved::write_all(&workdir, jobs) })
+                .await;
+            this.update(cx, |this, cx| {
+                for (id, text, stamp) in saved {
+                    let Some(ix) = this.tab_index(id) else {
+                        continue;
+                    };
+                    let Some(doc) = this.tabs[ix].doc_mut() else {
+                        continue;
+                    };
+                    doc.saving = false;
+                    doc.known = Arc::new(text);
+                    doc.stamp = Some(stamp);
+                    doc.disk = None;
+                    let now = doc.state.read(cx).value();
+                    doc.dirty = now.as_ref() != doc.known.as_str();
+                }
+                for (id, _) in &failures {
+                    if let Some(ix) = this.tab_index(*id)
+                        && let Some(doc) = this.tabs[ix].doc_mut()
+                    {
+                        doc.saving = false;
+                    }
+                }
+                this.note_dirty(cx);
+                cx.notify();
+            })
+            .ok();
+            failures.into_iter().map(|(_, f)| f).collect()
+        })
+    }
+
+    /// ⌘⌥S: [`Self::save_all`], with an error notification for failures.
+    pub fn save_all_and_report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let task = self.save_all(window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let failures = task.await;
+            if failures.is_empty() {
+                return;
+            }
+            this.update_in(cx, |this, window, cx| {
+                this.notify_error(super::unsaved::failure_text(&failures), window, cx)
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Writes tab `ix` to disk; `then` runs on success (e.g. closing it).
@@ -597,6 +704,7 @@ impl FilesPane {
                         doc.disk = None;
                         let now = doc.state.read(cx).value();
                         doc.dirty = now.as_ref() != doc.known.as_str();
+                        this.note_dirty(cx);
                         if let Some(then) = then {
                             then(this, window, cx);
                         }
@@ -635,6 +743,7 @@ impl FilesPane {
             return;
         }
         self.tabs.remove(ix);
+        self.note_dirty(cx);
         self.active = match self.active {
             _ if self.tabs.is_empty() => None,
             Some(a) if a > ix => Some(a - 1),
@@ -751,6 +860,7 @@ impl FilesPane {
                 for (id, disk) in results {
                     this.apply_disk(id, disk, window, cx);
                 }
+                this.note_dirty(cx);
                 cx.notify();
             })
             .ok();
@@ -835,6 +945,7 @@ impl FilesPane {
             Self::replace_text(doc, text.as_ref().clone(), window, cx);
             self.refresh_preview(id, cx);
         }
+        self.note_dirty(cx);
         cx.notify();
     }
 
@@ -849,6 +960,7 @@ impl FilesPane {
             }
             doc.dirty = true;
         }
+        self.note_dirty(cx);
         cx.notify();
     }
 
@@ -950,6 +1062,8 @@ fn mark_color(mark: Mark, cx: &App) -> Hsla {
         MarkColor::Untracked => theme::neutral(cx),
     }
 }
+
+impl EventEmitter<FilesEvent> for FilesPane {}
 
 impl Focusable for FilesPane {
     fn focus_handle(&self, _: &App) -> FocusHandle {

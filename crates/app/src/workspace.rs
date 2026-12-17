@@ -7,6 +7,12 @@
 //!
 //! The primary window (the first one) restores and saves state.json and
 //! receives paths from later `fuji` invocations ([`open_in_primary`]).
+//!
+//! Unsaved editor files are never dropped silently: closing repository
+//! tabs ([`Workspace::close_tab`] and every other path), closing the window
+//! (`on_window_should_close`) and Quit ([`request_quit`]) first ask about
+//! each tab whose Files pane has unsaved changes (see
+//! [`crate::editor::unsaved`]).
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -21,22 +27,25 @@ use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, Theme, ThemeMode, WindowExt as _, h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Global,
-    InteractiveElement as _, IntoElement, ParentElement as _, PathPromptOptions, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
-    Window, div, px,
+    AnyWindowHandle, App, AppContext as _, AsyncWindowContext, Context, Entity, FocusHandle,
+    Focusable, Global, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, WeakEntity, Window, div, px,
 };
 
 use crate::actions::*;
 use crate::askpass::{self, AskpassBridge};
 use crate::background_fetch::{self, FetchScheduler};
 use crate::dialogs::{self, Field};
-use crate::repo_view::{PaneLayout, RepoEvent, RepoView};
+use crate::editor::FilesEvent;
+use crate::editor::unsaved::{self, ConfirmQueue, Confirmed, Resolution, UnsavedChoice};
+use crate::repo_view::{CenterMode, PaneLayout, RepoEvent, RepoView};
 use crate::state::{AppState, Settings, TabGroupState, ThemePref, WindowGeometry};
 use crate::tab_groups::{self, BarItem, GroupId, GroupSet, Member};
 use crate::theme;
@@ -48,7 +57,7 @@ struct OpenTab {
     /// Workdir, the identity of the tab (no duplicates).
     path: PathBuf,
     group: Option<GroupId>,
-    _sub: Subscription,
+    _subs: Vec<Subscription>,
 }
 
 impl Member for OpenTab {
@@ -82,6 +91,10 @@ pub struct Workspace {
     clones: Vec<CloneJob>,
     next_clone_id: u64,
     window_title: String,
+    /// An unsaved-files question is up (closing tabs, the window or quitting).
+    prompting: bool,
+    /// The window may close without asking (its tabs were confirmed).
+    close_confirmed: bool,
     _askpass: AskpassBridge,
     _askpass_task: Task<()>,
     _save_task: Option<Task<()>>,
@@ -96,6 +109,136 @@ struct PrimaryWorkspace {
 }
 
 impl Global for PrimaryWorkspace {}
+
+/// Every window's workspace, for Quit.
+#[derive(Default)]
+struct OpenWorkspaces {
+    list: Vec<(AnyWindowHandle, WeakEntity<Workspace>)>,
+    /// A Quit is asking about unsaved files.
+    quitting: bool,
+}
+
+impl Global for OpenWorkspaces {}
+
+/// The Quit action (⌘Q, Fuji ▸ Quit Fuji, File ▸ Quit, the palette): asks
+/// about unsaved files in every window, one dirty tab at a time, then quits
+/// unless a question was cancelled (or a save failed).
+pub fn request_quit(cx: &mut App) {
+    let open = cx.default_global::<OpenWorkspaces>();
+    if open.quitting {
+        return;
+    }
+    open.list.retain(|(_, ws)| ws.upgrade().is_some());
+    let list = open.list.clone();
+    let needs_prompt = list.iter().any(|(_, ws)| {
+        ws.upgrade()
+            .is_some_and(|ws| ws.read(cx).unsaved_tab_count(cx) > 0)
+    });
+    if !needs_prompt {
+        cx.quit();
+        return;
+    }
+    cx.default_global::<OpenWorkspaces>().quitting = true;
+    cx.spawn(async move |cx| {
+        let mut proceed = true;
+        for (handle, ws) in list {
+            let task = handle.update(cx, |_, window, cx| {
+                ws.update(cx, |ws, cx| {
+                    if ws.unsaved_tab_count(cx) > 0 {
+                        window.activate_window();
+                    }
+                    ws.confirm_all(window, cx)
+                })
+            });
+            // A window closed meanwhile has nothing left to ask.
+            let Ok(Ok(task)) = task else { continue };
+            if !task.await {
+                proceed = false;
+                break;
+            }
+        }
+        cx.update(|cx| {
+            cx.default_global::<OpenWorkspaces>().quitting = false;
+            if proceed {
+                cx.quit();
+            }
+        });
+    })
+    .detach();
+}
+
+/// Whether `view`'s Files pane has unsaved changes.
+fn has_unsaved(view: &Entity<RepoView>, cx: &App) -> bool {
+    view.read(cx).files_pane().read(cx).dirty_count() > 0
+}
+
+/// Asks the queued tabs' questions one after another (see
+/// [`ConfirmQueue`]).
+async fn run_confirm_queue(
+    this: &WeakEntity<Workspace>,
+    mut queue: ConfirmQueue<Entity<RepoView>>,
+    cx: &mut AsyncWindowContext,
+) -> Confirmed<Entity<RepoView>> {
+    while let Some(view) = queue.next_question() {
+        let resolution = confirm_tab(this, view, cx).await;
+        queue.answer(resolution);
+    }
+    queue.finish()
+}
+
+/// Shows tab `view` and asks about its unsaved files; saves them on Save
+/// All. A failed save is shown and keeps the tab.
+async fn confirm_tab(
+    this: &WeakEntity<Workspace>,
+    view: Entity<RepoView>,
+    cx: &mut AsyncWindowContext,
+) -> Resolution {
+    let asked = this.update_in(cx, |ws, window, cx| {
+        if let Some(ix) = ws.tabs.iter().position(|t| t.view == view) {
+            ws.activate(ix, window, cx);
+        }
+        // Show the editor tabs the question is about.
+        view.update(cx, |rv, cx| rv.set_center_mode(CenterMode::Files, cx));
+        let pane = view.read(cx).files_pane().clone();
+        let files: Vec<String> = pane
+            .read(cx)
+            .dirty_files()
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        if files.is_empty() {
+            return None;
+        }
+        let repo = view.read(cx).model().display_name();
+        Some((pane, unsaved::ask(&repo, &files, window, cx)))
+    });
+    let (pane, answer) = match asked {
+        Ok(Some(asked)) => asked,
+        // Saved or reverted meanwhile.
+        Ok(None) => return Resolution::Proceed,
+        // The window is gone.
+        Err(_) => return Resolution::Keep,
+    };
+    let choice = answer.await;
+    let failures = if choice == UnsavedChoice::SaveAll {
+        match cx.update(|window, cx| pane.update(cx, |p, cx| p.save_all(window, cx))) {
+            Ok(task) => task.await,
+            Err(_) => return Resolution::Keep,
+        }
+    } else {
+        Vec::new()
+    };
+    if !failures.is_empty() {
+        cx.update(|window, cx| {
+            window.push_notification(
+                Notification::error(unsaved::failure_text(&failures)).title("Couldn't save"),
+                cx,
+            )
+        })
+        .ok();
+    }
+    unsaved::resolve(choice, &failures)
+}
 
 /// Whether the primary window still exists.
 pub fn has_primary(cx: &App) -> bool {
@@ -185,6 +328,18 @@ impl Workspace {
                 workspace,
             });
         }
+        {
+            let weak = cx.entity().downgrade();
+            let open = cx.default_global::<OpenWorkspaces>();
+            open.list.retain(|(_, ws)| ws.upgrade().is_some());
+            open.list.push((window.window_handle(), weak.clone()));
+            // The window's close button (and anything else that closes it
+            // through the platform) asks about unsaved files first.
+            window.on_window_should_close(cx, move |window, cx| {
+                weak.update(cx, |ws, cx| ws.window_should_close(window, cx))
+                    .unwrap_or(true)
+            });
+        }
         let (bridge, mut prompts, err) = AskpassBridge::start();
         if let Some(err) = err {
             eprintln!("fuji: askpass unavailable: {err}");
@@ -267,6 +422,8 @@ impl Workspace {
             clones: Vec::new(),
             next_clone_id: 0,
             window_title: String::new(),
+            prompting: false,
+            close_confirmed: false,
             _askpass: bridge,
             _askpass_task: askpass_task,
             _save_task: None,
@@ -425,11 +582,14 @@ impl Workspace {
         if self.fetch.repo_opened(&path) && view.update(cx, |rv, cx| rv.quiet_fetch(cx)) {
             self.fetch.started(&path, Instant::now());
         }
+        // Redraw the tab's unsaved-files dot when it changes.
+        let files = view.read(cx).files_pane().clone();
+        let files_sub = cx.subscribe(&files, |_, _, _: &FilesEvent, cx| cx.notify());
         self.tabs.push(OpenTab {
             view,
             path,
             group,
-            _sub: sub,
+            _subs: vec![sub, files_sub],
         });
         self.tabs.len() - 1
     }
@@ -452,8 +612,59 @@ impl Workspace {
     }
 
     /// Closes the tabs at `indices` (any order), keeping the active tab if
-    /// it stays, else its neighbour.
+    /// it stays, else its neighbour. Tabs with unsaved files are asked about
+    /// first, left to right; Cancel (or a failed save) keeps that tab and
+    /// every later one, while the tabs before it close.
     fn close_tabs(&mut self, mut indices: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        indices.sort_unstable();
+        indices.dedup();
+        indices.retain(|i| *i < self.tabs.len());
+        if indices.is_empty() || self.prompting {
+            return;
+        }
+        let queue = ConfirmQueue::new(indices.iter().map(|&i| {
+            (
+                self.tabs[i].view.clone(),
+                has_unsaved(&self.tabs[i].view, cx),
+            )
+        }));
+        if !queue.needs_prompt() {
+            self.close_tabs_now(indices, window, cx);
+            return;
+        }
+        self.prompting = true;
+        let was_active = self.tabs.get(self.active).map(|t| t.view.clone());
+        cx.spawn_in(window, async move |this, cx| {
+            let done = run_confirm_queue(&this, queue, cx).await;
+            this.update_in(cx, |this, window, cx| {
+                this.prompting = false;
+                // Questions switched tabs; go back to the one the user was on.
+                if let Some(ix) =
+                    was_active.and_then(|v| this.tabs.iter().position(|t| t.view == v))
+                {
+                    this.active = ix;
+                }
+                let indices = done
+                    .approved
+                    .iter()
+                    .filter_map(|v| this.tabs.iter().position(|t| &t.view == v))
+                    .collect();
+                this.close_tabs_now(indices, window, cx);
+                let ix = this.active;
+                this.activate(ix, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Closes the tabs at `indices` without asking.
+    fn close_tabs_now(
+        &mut self,
+        mut indices: Vec<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         indices.sort_unstable();
         indices.dedup();
         indices.retain(|i| *i < self.tabs.len());
@@ -481,6 +692,65 @@ impl Workspace {
             let others = (0..self.tabs.len()).filter(|i| *i != keep).collect();
             self.close_tabs(others, window, cx);
         }
+    }
+
+    // ------------------------------------------------------ unsaved files
+
+    /// How many tabs have unsaved editor files.
+    pub fn unsaved_tab_count(&self, cx: &App) -> usize {
+        self.tabs
+            .iter()
+            .filter(|t| has_unsaved(&t.view, cx))
+            .count()
+    }
+
+    /// Asks about every tab with unsaved files, left to right, without
+    /// closing any tab (for closing the window or quitting). The task yields
+    /// false when a question was cancelled or a save failed, or another
+    /// question is already up.
+    pub fn confirm_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        if self.prompting {
+            return Task::ready(false);
+        }
+        let queue = ConfirmQueue::new(
+            self.tabs
+                .iter()
+                .map(|t| (t.view.clone(), has_unsaved(&t.view, cx))),
+        );
+        if !queue.needs_prompt() {
+            return Task::ready(true);
+        }
+        self.prompting = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let done = run_confirm_queue(&this, queue, cx).await;
+            this.update(cx, |this, _| this.prompting = false).ok();
+            !done.cancelled
+        })
+    }
+
+    /// `on_window_should_close`: lets the window close when nothing is
+    /// unsaved; otherwise keeps it, asks, and closes it afterwards unless
+    /// cancelled.
+    fn window_should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.close_confirmed || self.unsaved_tab_count(cx) == 0 {
+            return true;
+        }
+        if self.prompting {
+            window.activate_window();
+            return false;
+        }
+        let task = self.confirm_all(window, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            if task.await {
+                this.update_in(cx, |this, window, _| {
+                    this.close_confirmed = true;
+                    window.remove_window();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        false
     }
 
     /// Changes tabs/groups with `f`, then keeps groups contiguous, drops
@@ -561,10 +831,10 @@ impl Workspace {
         self.activate(ix, window, cx);
     }
 
-    /// Closes every tab of `group` (and the group).
+    /// Closes every tab of `group`; the group goes with its last tab (a
+    /// cancelled unsaved-files question keeps the rest in the group).
     fn close_group(&mut self, group: GroupId, window: &mut Window, cx: &mut Context<Self>) {
         let indices = tab_groups::group_tab_indices(&self.tabs, group);
-        self.groups.remove(group);
         self.close_tabs(indices, window, cx);
     }
 
@@ -986,6 +1256,7 @@ impl Workspace {
         let rv = tab.view.read(cx);
         let label: SharedString = rv.title().into();
         let busy = !rv.running_ops().is_empty();
+        let unsaved = rv.files_pane().read(cx).dirty_count();
         let color = tab
             .group
             .and_then(|g| self.groups.get(g))
@@ -995,7 +1266,8 @@ impl Workspace {
             Button::new(("close-tab", ix))
                 .ghost()
                 .xsmall()
-                .label("×")
+                // Like editor tabs: a filled dot while files are unsaved.
+                .label(if unsaved > 0 { "●" } else { "×" })
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
                     weak.update(cx, |this, cx| this.close_tab(ix, window, cx))
@@ -1003,6 +1275,7 @@ impl Workspace {
                 })
         };
         let drop_weak = weak.clone();
+        let middle_weak = weak.clone();
         let prefix = h_flex()
             .pl_2()
             .gap_1()
@@ -1016,6 +1289,19 @@ impl Workspace {
             .prefix(prefix)
             .suffix(close)
             .when_some(color, |t, c| t.border_b_2().border_color(c))
+            .when(unsaved > 0, |t| {
+                let tip: SharedString = unsaved::unsaved_label(unsaved).into();
+                t.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            })
+            .on_mouse_down(
+                MouseButton::Middle,
+                move |_: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    middle_weak
+                        .update(cx, |this, cx| this.close_tab(ix, window, cx))
+                        .ok();
+                },
+            )
             .on_drag(DraggedTab { ix, label }, |d, _, _, cx| {
                 cx.new(|_| d.clone())
             })
