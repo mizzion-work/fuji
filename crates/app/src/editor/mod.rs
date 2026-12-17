@@ -14,6 +14,12 @@
 //!   repository files, relative images render;
 //! * Quick Open (⌘P): fuzzy file finder ([`fuzzy`]).
 //!
+//! Unsaved changes: [`FilesPane::dirty_files`] / [`FilesPane::dirty_count`]
+//! (with [`FilesEvent::DirtyChanged`] when the count changes) and
+//! [`FilesPane::save_all`] (a task yielding the failed saves). [`unsaved`]
+//! holds the "Save changes to N files?" dialog and the tested decision logic
+//! that `Workspace` uses when a repository tab, a window or the app closes.
+//!
 //! Public API for other panes: [`open_file`]. `RepoView` forwards this
 //! module's actions with [`register_repo_actions`] (palette commands are
 //! dispatched to the repository tab's focus, which sits above this pane).
@@ -27,6 +33,7 @@ pub mod fuzzy;
 pub mod markdown;
 mod pane;
 mod quick_open;
+pub mod unsaved;
 
 use std::path::PathBuf;
 
@@ -35,7 +42,7 @@ use gpui_kit::{App, Context, Div, Entity, InteractiveElement as _, KeyBinding, W
 use crate::actions::{CommandEntry, Confirm, SelectNext, SelectPrevious};
 use crate::repo_view::{CenterMode, RepoView};
 
-pub use pane::FilesPane;
+pub use pane::{FilesEvent, FilesPane};
 
 gpui_kit::actions!(
     editor,
@@ -132,7 +139,7 @@ pub fn register_repo_actions(el: Div, cx: &mut Context<RepoView>) -> Div {
     }))
     .on_action(cx.listener(|rv, _: &SaveAllFiles, window, cx| {
         let pane = files(rv);
-        pane.update(cx, |p, cx| p.save_all(window, cx));
+        pane.update(cx, |p, cx| p.save_all_and_report(window, cx));
     }))
     .on_action(cx.listener(|rv, _: &CloseEditorTab, window, cx| {
         if rv.center_mode() == CenterMode::Files {
