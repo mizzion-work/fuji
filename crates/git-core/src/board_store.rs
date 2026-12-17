@@ -729,7 +729,7 @@ fn lock(common_dir: &Path) -> Result<Lock> {
     let dir = common_dir.join("fuji");
     std::fs::create_dir_all(&dir)?;
     let p = dir.join("board.json.lock");
-    for _ in 0..200 {
+    for _ in 0..400 {
         match OpenOptions::new().write(true).create_new(true).open(&p) {
             Ok(_) => return Ok(Lock(p)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -744,6 +744,11 @@ fn lock(common_dir: &Path) -> Result<Lock> {
                 } else {
                     std::thread::sleep(Duration::from_millis(15));
                 }
+            }
+            // Windows refuses to create a file whose delete is still
+            // pending (the last writer just let go): try again shortly.
+            Err(e) if cfg!(windows) && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                std::thread::sleep(Duration::from_millis(15));
             }
             Err(e) => return Err(e.into()),
         }
@@ -791,8 +796,27 @@ pub fn update<T>(common_dir: &Path, f: impl FnOnce(&mut BoardData) -> T) -> Resu
     let json = serde_json::to_string_pretty(&data)
         .map_err(|e| Error::Other(format!("could not write board data: {e}")))?;
     std::fs::write(&tmp, json)?;
-    std::fs::rename(&tmp, &p)?;
+    replace_file(&tmp, &p)?;
     Ok((out, data))
+}
+
+/// Moves `tmp` over `dest`. On Windows a reader or a virus scanner can hold
+/// `dest` open for a moment, so a refused rename is tried a few more times.
+fn replace_file(tmp: &Path, dest: &Path) -> std::io::Result<()> {
+    let mut tries = 0;
+    loop {
+        match std::fs::rename(tmp, dest) {
+            Err(e)
+                if cfg!(windows)
+                    && e.kind() == std::io::ErrorKind::PermissionDenied
+                    && tries < 40 =>
+            {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            other => return other,
+        }
+    }
 }
 
 #[cfg(test)]
