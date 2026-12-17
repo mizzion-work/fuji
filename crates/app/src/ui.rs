@@ -101,3 +101,136 @@ pub fn kbd(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
 }
+
+// ---- graph / commit / pull-request helpers (agent C) ----------------------
+
+/// Near-black or white, whichever reads better on a solid `bg`.
+pub fn graph_on_color(bg: gpui_kit::Hsla) -> gpui_kit::Hsla {
+    let c = bg.to_rgb();
+    let lin = |v: f32| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let lum = 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+    if lum > 0.28 {
+        gpui_kit::rgb(0x14161c).into()
+    } else {
+        gpui_kit::rgb(0xffffff).into()
+    }
+}
+
+/// A round avatar: `initials` on a solid lane colour (`slot`, see
+/// `commit_details::avatar_slot`), text picked for contrast.
+pub fn graph_avatar(
+    initials: impl Into<SharedString>,
+    slot: usize,
+    size: gpui_kit::Pixels,
+    cx: &App,
+) -> Div {
+    let bg = theme::lane(slot, cx);
+    let font = (f32::from(size) * 0.45).max(9.);
+    div()
+        .flex_none()
+        .size(size)
+        .rounded_full()
+        .bg(bg)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(font))
+        .line_height(px(font + 2.))
+        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        .text_color(graph_on_color(bg))
+        .child(initials.into())
+}
+
+/// The 2px accent bar on the left edge of a selected row. Put it in a
+/// `.relative()` row.
+pub fn graph_selection_bar(cx: &App) -> Div {
+    div()
+        .absolute()
+        .left_0()
+        .top_0()
+        .bottom_0()
+        .w(px(2.))
+        .bg(theme::accent(cx))
+}
+
+/// A muted label / value pair for detail panes: fixed-width label column.
+pub fn graph_kv_label(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .w(px(76.))
+        .flex_none()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+}
+
+/// How a ref chip is filled: a shape cue first, colour second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphChipFill {
+    /// Solid lane colour: the checked-out branch, detached HEAD.
+    Solid,
+    /// Lane outline on a faint lane tint: other branches.
+    Lane,
+    /// Neutral raised chip: tags, stashes.
+    Neutral,
+}
+
+/// A ref chip (branch, remote, tag, stash, HEAD): icon + name, 20px high.
+/// `lane` is the colour of the commit's graph lane.
+pub fn graph_ref_chip(
+    icon: IconName,
+    name: impl Into<SharedString>,
+    lane: gpui_kit::Hsla,
+    fill: GraphChipFill,
+    dashed: bool,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let (bg, border, text, icon_color) = match fill {
+        GraphChipFill::Solid => {
+            let on = graph_on_color(lane);
+            (lane, lane, on, on)
+        }
+        GraphChipFill::Lane => (
+            lane.opacity(0.12),
+            lane.opacity(0.85),
+            theme.foreground,
+            lane,
+        ),
+        GraphChipFill::Neutral => (
+            theme::surface_raised(cx),
+            theme::hairline(cx),
+            theme.foreground,
+            theme.muted_foreground,
+        ),
+    };
+    h_flex()
+        .flex_none()
+        .max_w(px(220.))
+        .h(px(20.))
+        .px_1p5()
+        .gap_1()
+        .items_center()
+        .rounded(px(5.))
+        .border_1()
+        .border_color(border)
+        .when(dashed, |d| d.border_dashed())
+        .bg(bg)
+        .text_xs()
+        .text_color(text)
+        .when(fill == GraphChipFill::Solid, |d| {
+            d.font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        })
+        .child(
+            Icon::new(icon)
+                .size(px(12.))
+                .flex_none()
+                .text_color(icon_color),
+        )
+        .child(div().min_w_0().truncate().child(name.into()))
+}

@@ -56,11 +56,11 @@ use git_core::Oid;
 use git_core::graph::Graph;
 use git_core::log::Commit;
 use git_core::refs::HeadState;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonGroup};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Selectable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
@@ -72,9 +72,11 @@ use gpui_kit::{
 
 use crate::actions::{SelectNext, SelectPrevious};
 use crate::branch_ops::drag::{self, BranchDrag, DropMenu, DropTarget};
+use crate::icons::IconName;
 use crate::model::RepoModel;
 use crate::repo_view::{RepoEvent, RepoView, Selection};
 use crate::theme;
+use crate::ui::GraphChipFill;
 use paint::{Colors, NodeStyle, ROW_H, RowGraph, WcLink};
 use query::{LogData, PAGE, Query, RevealStep, ViewOptions};
 use rows::{Pill, PillKind, RowKind, RowMap};
@@ -864,12 +866,17 @@ impl GraphPane {
         let hover = theme.list_hover;
         h_flex()
             .id(("graph-row", row))
+            .relative()
             .h(px(ROW_H))
             .w_full()
             .flex_none()
+            .items_center()
             .overflow_hidden()
             .text_sm()
-            .when(selected, |d| d.bg(theme.list_active))
+            .when(selected, |d| {
+                d.bg(theme.list_active)
+                    .child(crate::ui::graph_selection_bar(cx).w(px(3.)))
+            })
             .when(!selected, |d| d.hover(move |s| s.bg(hover)))
             .on_mouse_down(
                 MouseButton::Right,
@@ -932,23 +939,56 @@ impl GraphPane {
     ) -> AnyElement {
         let theme = cx.theme();
         let n = model.status.entries.len();
-        let mut text = format!("Uncommitted changes ({n})");
-        if model.op_state.is_some() {
-            let op = crate::repo_view::op_state_name(model.op_state.as_ref());
-            text = format!("{} in progress · {text}", capitalize(op));
-        }
+        let op = model
+            .op_state
+            .is_some()
+            .then(|| crate::repo_view::op_state_name(model.op_state.as_ref()));
+        let pending = theme::modified(cx);
         self.row_base(row, selected, cx)
             .when_some(graph, |d, (w, rg)| d.child(Self::graph_cell(w, rg, colors)))
             .child(
-                div()
+                h_flex()
                     .flex_1()
                     .min_w_0()
+                    .h_full()
                     .pl_2()
-                    .truncate()
-                    .italic()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(theme.foreground)
-                    .child(text),
+                    .gap_2()
+                    .items_center()
+                    .when_some(op, |d, op| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .px_1p5()
+                                .rounded(theme::CHIP_RADIUS)
+                                .border_1()
+                                .border_color(theme::conflict(cx))
+                                .text_xs()
+                                .text_color(theme::conflict(cx))
+                                .child(format!("{} in progress", capitalize(op))),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_none()
+                            .italic()
+                            .text_color(theme.muted_foreground)
+                            .child("Uncommitted changes"),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_none()
+                            .h(px(18.))
+                            .px_1p5()
+                            .gap_1()
+                            .items_center()
+                            .rounded(px(9.))
+                            .border_1()
+                            .border_dashed()
+                            .border_color(pending.opacity(0.7))
+                            .text_xs()
+                            .text_color(theme.foreground)
+                            .child(format!("{n} file{}", if n == 1 { "" } else { "s" })),
+                    ),
             )
             .into_any_element()
     }
@@ -969,7 +1009,7 @@ impl GraphPane {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let pills = rows::group_pills(&c.refs, &self.view);
-        let bold = pills.iter().any(Pill::is_current_branch);
+        let current = pills.iter().any(Pill::is_current_branch);
         let stash = rows::commit_stash_index(&c.refs).is_some();
         let time = c.committer.time;
         let author_time = c.author.time;
@@ -978,6 +1018,13 @@ impl GraphPane {
         let menu_oid = oid.clone();
         let row_target = commit_drop_target(c);
         let drop_bg = theme.drop_target;
+        let initials = crate::commit_details::initials(&c.author.name, &c.author.email);
+        let slot = crate::commit_details::avatar_slot(&c.author.email, &c.author.name);
+        let author_tip = if c.author.email.is_empty() {
+            c.author.name.clone()
+        } else {
+            format!("{} <{}>", c.author.name, c.author.email)
+        };
 
         let pill_els: Vec<AnyElement> = pills
             .into_iter()
@@ -993,7 +1040,9 @@ impl GraphPane {
                     .min_w_0()
                     .h_full()
                     .pl_2()
-                    .gap_1()
+                    .pr_2()
+                    .gap_1p5()
+                    .items_center()
                     .overflow_hidden()
                     .children(pill_els)
                     .child(
@@ -1001,19 +1050,31 @@ impl GraphPane {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .when(bold, |d| d.font_weight(FontWeight::BOLD))
+                            .when(current, |d| d.font_weight(FontWeight::SEMIBOLD))
                             .when(stash, |d| d.italic().text_color(muted))
                             .child(SharedString::from(c.subject.clone())),
                     ),
             )
             .child(
-                div()
+                h_flex()
+                    .id("author")
                     .w(px(self.columns.author))
+                    .h_full()
                     .flex_none()
                     .px_2()
-                    .truncate()
-                    .text_color(muted)
-                    .child(SharedString::from(c.author.name.clone())),
+                    .gap_1p5()
+                    .items_center()
+                    .overflow_hidden()
+                    .child(crate::ui::graph_avatar(initials, slot, px(20.), cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.foreground.opacity(0.85))
+                            .child(SharedString::from(c.author.name.clone())),
+                    )
+                    .tooltip(move |window, cx| Tooltip::new(author_tip.clone()).build(window, cx)),
             )
             .child(
                 div()
@@ -1039,7 +1100,8 @@ impl GraphPane {
                 div()
                     .w(px(self.columns.sha))
                     .flex_none()
-                    .px_2()
+                    .pl_2()
+                    .pr(theme::PAD_X)
                     .truncate()
                     .text_xs()
                     .font_family(theme.mono_font_family.clone())
@@ -1065,21 +1127,17 @@ impl GraphPane {
         cx: &Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let fg = theme.foreground;
-        let muted = theme.muted_foreground;
-        let (bg, border, dashed) = match &pill.kind {
-            PillKind::Branch { .. } | PillKind::DetachedHead => (lane.opacity(0.18), lane, false),
-            PillKind::Remote => (gpui_kit::transparent_black(), lane, true),
-            PillKind::Tag => (theme.muted, muted.opacity(0.6), false),
-            PillKind::Stash => (gpui_kit::transparent_black(), muted, true),
-        };
-        let bold = matches!(
-            pill.kind,
-            PillKind::DetachedHead | PillKind::Branch { is_head: true, .. }
-        );
+        let style = pill_style(&pill.kind);
         let tooltip = pill.tooltip();
-        let suffix = pill.suffix();
-        let label = format!("{} {}", pill.glyph(), pill.name);
+        let remotes = match &pill.kind {
+            PillKind::Branch { remotes, .. } => remotes.len(),
+            _ => 0,
+        };
+        let marker = match style.fill {
+            GraphChipFill::Solid => crate::ui::graph_on_color(lane),
+            GraphChipFill::Lane => lane,
+            GraphChipFill::Neutral => theme.muted_foreground,
+        };
         let repo = self.repo.clone();
         let menu_pill = pill.clone();
         let menu_oid = oid.clone();
@@ -1094,73 +1152,95 @@ impl GraphPane {
             _ => false,
         };
         let (drop_bg, ring) = (theme.drop_target, theme.ring);
-        h_flex()
-            .id(("pill", k))
-            .flex_none()
-            .h(px(18.))
-            .px_1()
-            .gap_0p5()
-            .rounded(px(4.))
-            .border_1()
-            .border_color(border)
-            .when(dashed, |d| d.border_dashed())
-            .bg(bg)
-            .text_xs()
-            .text_color(fg)
-            .when(bold, |d| d.font_weight(FontWeight::BOLD))
-            .child(label)
-            .when_some(suffix, |d, s| d.child(div().text_color(muted).child(s)))
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-            .when(candidate, |d| d.border_color(ring).bg(drop_bg))
-            .when_some(dnd, |d, (value, target)| {
-                d.on_drag(value, drag::drag_chip)
-                    .drag_over::<BranchDrag>(move |style, _, _, _| {
-                        style.bg(drop_bg).border_color(ring).border_2()
-                    })
-                    .on_drop(cx.listener(move |this, drag: &BranchDrag, window, cx| {
-                        this.drop_branch(drag, target.clone(), window, cx)
-                    }))
-            })
-            .when_some(dbl_branch, |d, name| {
-                let repo = self.repo.clone();
-                d.on_click(move |ev: &ClickEvent, window, cx| {
-                    if ev.click_count() == 2 {
-                        let name = name.clone();
-                        repo.update(cx, |rv, cx| ops::checkout_branch(rv, name, window, cx));
-                    }
+        crate::ui::graph_ref_chip(
+            style.icon,
+            pill.name.clone(),
+            lane,
+            style.fill,
+            style.dashed,
+            cx,
+        )
+        .id(("pill", k))
+        .when(remotes > 0, |d| {
+            d.child(
+                h_flex()
+                    .flex_none()
+                    .gap_0p5()
+                    .items_center()
+                    .pl_1()
+                    .ml_0p5()
+                    .border_l_1()
+                    .border_color(marker.opacity(0.35))
+                    .text_color(marker)
+                    .child(Icon::new(IconName::Cloud).size(px(11.)))
+                    .when(remotes > 1, |d| d.child(remotes.to_string())),
+            )
+        })
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .when(candidate, |d| d.border_color(ring).bg(drop_bg))
+        .when_some(dnd, |d, (value, target)| {
+            d.on_drag(value, drag::drag_chip)
+                .drag_over::<BranchDrag>(move |style, _, _, _| {
+                    style.bg(drop_bg).border_color(ring).border_2()
                 })
+                .on_drop(cx.listener(move |this, drag: &BranchDrag, window, cx| {
+                    this.drop_branch(drag, target.clone(), window, cx)
+                }))
+        })
+        .when_some(dbl_branch, |d, name| {
+            let repo = self.repo.clone();
+            d.on_click(move |ev: &ClickEvent, window, cx| {
+                if ev.click_count() == 2 {
+                    let name = name.clone();
+                    repo.update(cx, |rv, cx| ops::checkout_branch(rv, name, window, cx));
+                }
             })
-            .context_menu(move |menu, _, cx| {
-                let state = ops::RepoState::read(repo.read(cx));
-                ops::pill_menu(&repo, menu_pill.clone(), menu_oid.clone(), state, menu)
-            })
-            .into_any_element()
+        })
+        .context_menu(move |menu, _, cx| {
+            let state = ops::RepoState::read(repo.read(cx));
+            ops::pill_menu(&repo, menu_pill.clone(), menu_oid.clone(), state, menu)
+        })
+        .into_any_element()
     }
 
     fn header(&self, show_graph: bool, max_lanes: usize, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        let muted = theme.muted_foreground;
         let cell = |label: &'static str| {
             div()
                 .px_2()
                 .truncate()
                 .text_xs()
-                .text_color(theme.muted_foreground)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(muted)
                 .child(label)
         };
+        let line = theme::hairline(cx);
+        let accent = theme::accent(cx);
+        // A 7px grab area with a 1px hairline in its middle; accent on hover.
         let handle = |col: Col, cx: &Context<Self>| {
             let start_w = self.columns.width(col, max_lanes);
-            div()
+            h_flex()
                 .id(match col {
                     Col::Graph => "resize-graph",
                     Col::Author => "resize-author",
                     Col::Date => "resize-date",
                     Col::Sha => "resize-sha",
                 })
-                .w(px(5.))
+                .w(px(7.))
                 .h_full()
                 .flex_none()
+                .justify_center()
+                .items_center()
                 .cursor_col_resize()
-                .hover(|s| s.bg(cx.theme().border))
+                .group("col-handle")
+                .child(
+                    div()
+                        .w(px(1.))
+                        .h(px(12.))
+                        .bg(line)
+                        .group_hover("col-handle", move |s| s.bg(accent).h_full()),
+                )
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -1174,114 +1254,132 @@ impl GraphPane {
                 )
         };
         h_flex()
-            .h(px(22.))
+            .h(px(24.))
             .w_full()
             .flex_none()
+            .items_center()
             .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.table_head)
+            .border_color(line)
+            .bg(theme.background)
             .when(show_graph, |d| {
                 d.child(
                     cell("Graph")
-                        .w(px(self.columns.width(Col::Graph, max_lanes) - 5.))
+                        .pl(theme::PAD_X - px(4.))
+                        .w(px(self.columns.width(Col::Graph, max_lanes) - 7.))
                         .flex_none(),
                 )
                 .child(handle(Col::Graph, cx))
             })
-            .child(cell("Description").flex_1().min_w_0())
+            .child(
+                cell("Description")
+                    .when(!show_graph, |d| d.pl(theme::PAD_X))
+                    .flex_1()
+                    .min_w_0(),
+            )
             .child(handle(Col::Author, cx))
-            .child(cell("Author").w(px(self.columns.author - 5.)).flex_none())
+            .child(cell("Author").w(px(self.columns.author - 7.)).flex_none())
             .child(handle(Col::Date, cx))
-            .child(cell("Date").w(px(self.columns.date - 5.)).flex_none())
+            .child(cell("Date").w(px(self.columns.date - 7.)).flex_none())
             .child(handle(Col::Sha, cx))
-            .child(cell("SHA").w(px(self.columns.sha - 5.)).flex_none())
+            .child(cell("SHA").w(px(self.columns.sha - 7.)).flex_none())
             .into_any_element()
     }
 
     fn toolbar(&self, matches: Option<usize>, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let toggle = |id: &'static str,
-                      label: &'static str,
-                      tip: &'static str,
-                      on: bool,
-                      set: fn(&mut ViewOptions, bool)| {
-            Button::new(id)
-                .label(if on {
-                    format!("✓ {label}")
-                } else {
-                    label.to_string()
-                })
-                .xsmall()
-                .ghost()
-                .selected(on)
-                .toggled(on)
-                .tooltip(tip)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    let mut v = this.view;
-                    set(&mut v, !on);
-                    this.set_view(v, cx);
-                }))
-        };
-        let busy = self.own_loading && self.wants_own();
-        h_flex()
-            .w_full()
-            .flex_none()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(120.))
-                    .child(Input::new(&self.search).small().cleanable(true)),
-            )
-            .when(busy, |d| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("Loading…"),
-                )
-            })
-            .when_some(matches.filter(|_| !busy), |d, n| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!("{n} match{}", if n == 1 { "" } else { "es" })),
-                )
-            })
-            .child(toggle(
+        let muted = theme.muted_foreground;
+        let toggles: [(&'static str, &'static str, &'static str, bool); 4] = [
+            (
                 "view-remotes",
                 "Remotes",
                 "Show remote branches",
                 self.view.show_remotes,
-                |v, on| v.show_remotes = on,
-            ))
-            .child(toggle(
-                "view-tags",
-                "Tags",
-                "Show tags",
-                self.view.show_tags,
-                |v, on| v.show_tags = on,
-            ))
-            .child(toggle(
+            ),
+            ("view-tags", "Tags", "Show tags", self.view.show_tags),
+            (
                 "view-stashes",
                 "Stashes",
                 "Show stashes",
                 self.view.show_stashes,
-                |v, on| v.show_stashes = on,
-            ))
-            .child(toggle(
+            ),
+            (
                 "view-current",
                 "Current Branch",
                 "Only history reachable from HEAD",
                 self.view.current_branch_only,
-                |v, on| v.current_branch_only = on,
-            ))
+            ),
+        ];
+        let group = ButtonGroup::new("graph-view-toggles")
+            .outline()
+            .xsmall()
+            .multiple(true)
+            .children(toggles.into_iter().map(|(id, label, tip, on)| {
+                let b = Button::new(id).label(label).tooltip(tip).selected(on);
+                if on { b.icon(IconName::Check) } else { b }
+            }))
+            .on_click(cx.listener(|this, on: &Vec<usize>, _, cx| {
+                let v = view_from_toggles(on);
+                this.set_view(v, cx);
+            }));
+        let busy = self.own_loading && self.wants_own();
+        let status: Option<SharedString> = if busy {
+            Some("Searching…".into())
+        } else {
+            matches.map(|n| format!("{n} match{}", if n == 1 { "" } else { "es" }).into())
+        };
+        h_flex()
+            .h(theme::HEADER_H)
+            .w_full()
+            .flex_none()
+            .gap_2()
+            .px(theme::PAD_X)
+            .items_center()
+            .border_b_1()
+            .border_color(theme::hairline(cx))
+            .bg(theme.background)
+            .child(
+                div().flex_1().min_w(px(160.)).child(
+                    Input::new(&self.search)
+                        .small()
+                        .cleanable(true)
+                        .prefix(Icon::new(IconName::Search).size(px(14.)).text_color(muted)),
+                ),
+            )
+            .when_some(status, |d, s| d.child(crate::ui::chip(s, cx).flex_none()))
+            .child(group)
             .into_any_element()
+    }
+}
+
+/// How a ref pill looks (shape cues first: fill, dash, icon).
+struct PillStyle {
+    icon: IconName,
+    fill: GraphChipFill,
+    dashed: bool,
+}
+
+fn pill_style(kind: &PillKind) -> PillStyle {
+    let (icon, fill, dashed) = match kind {
+        PillKind::DetachedHead => (IconName::CircleDot, GraphChipFill::Solid, false),
+        PillKind::Branch { is_head: true, .. } => {
+            (IconName::GitBranch, GraphChipFill::Solid, false)
+        }
+        PillKind::Branch { .. } => (IconName::GitBranch, GraphChipFill::Lane, false),
+        PillKind::Remote => (IconName::Cloud, GraphChipFill::Lane, true),
+        PillKind::Tag => (IconName::Tag, GraphChipFill::Neutral, false),
+        PillKind::Stash => (IconName::Archive, GraphChipFill::Neutral, true),
+    };
+    PillStyle { icon, fill, dashed }
+}
+
+/// The view toggles from the selected buttons of the toolbar group
+/// (0 remotes, 1 tags, 2 stashes, 3 current branch).
+fn view_from_toggles(on: &[usize]) -> ViewOptions {
+    ViewOptions {
+        show_remotes: on.contains(&0),
+        show_tags: on.contains(&1),
+        show_stashes: on.contains(&2),
+        current_branch_only: on.contains(&3),
     }
 }
 
@@ -1303,15 +1401,28 @@ impl Render for GraphPane {
         let max_lanes = shown.graph.max_lanes;
         let matches = search.then_some(shown.commits.len());
         let theme = cx.theme();
-        let empty_text: Option<SharedString> = if let Some(e) = &self.own_error {
-            Some(e.clone())
-        } else if count > 0 || !loaded || (self.wants_own() && self.own_loading) {
-            None
-        } else if search {
-            Some("No commits match the search.".into())
-        } else {
-            Some("No commits yet.".into())
-        };
+        let empty: Option<(IconName, SharedString, Option<SharedString>)> =
+            if let Some(e) = &self.own_error {
+                Some((
+                    IconName::TriangleAlert,
+                    "Could not load the history".into(),
+                    Some(e.clone()),
+                ))
+            } else if count > 0 || !loaded || (self.wants_own() && self.own_loading) {
+                None
+            } else if search {
+                Some((
+                    IconName::Search,
+                    "No commits match".into(),
+                    Some("Try fewer words, or author:, sha:, path:".into()),
+                ))
+            } else {
+                Some((
+                    IconName::GitCommitHorizontal,
+                    "No commits yet".into(),
+                    Some("Commit your changes to start the history.".into()),
+                ))
+            };
 
         v_flex()
             .key_context("GraphPane")
@@ -1342,11 +1453,8 @@ impl Render for GraphPane {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .when_some(empty_text, |d, text| {
-                        d.p_4()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child(text)
+                    .when_some(empty, |d, (icon, title, hint)| {
+                        d.child(crate::ui::empty_state(icon, title, hint, cx))
                     })
                     .when(count > 0, |d| {
                         d.child(

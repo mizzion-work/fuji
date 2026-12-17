@@ -12,15 +12,15 @@ use gpui_kit::{
 };
 
 /// Width of one lane column.
-pub const LANE_W: f32 = 14.0;
-/// Row height (uniform).
-pub const ROW_H: f32 = 26.0;
-/// Node radius.
-pub const NODE_R: f32 = 4.5;
+pub const LANE_W: f32 = 16.0;
+/// Row height (uniform; equals `theme::GRAPH_ROW_H`).
+pub const ROW_H: f32 = 28.0;
+/// Node radius (a 10px dot).
+pub const NODE_R: f32 = 5.0;
 /// Line width.
-pub const LINE_W: f32 = 1.8;
+pub const LINE_W: f32 = 2.0;
 /// Padding left of lane 0.
-pub const GRAPH_PAD: f32 = 6.0;
+pub const GRAPH_PAD: f32 = 8.0;
 
 /// One drawing step in row-local coordinates (x right, y down).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -45,7 +45,7 @@ pub fn graph_width(lanes: usize) -> f32 {
 pub fn shape(seg: &Segment, h: f32) -> Vec<Op> {
     let c = h / 2.0;
     let (xf, xt) = (lane_x(seg.from_lane), lane_x(seg.to_lane));
-    let r = (c * 0.85).min((xt - xf).abs());
+    let r = c.min((xt - xf).abs());
     let dir = if xt > xf { 1.0 } else { -1.0 };
     match seg.kind {
         SegmentKind::PassThrough => vec![Op::Move(xf, 0.0), Op::Line(xf, h)],
@@ -179,7 +179,7 @@ pub fn paint_row(
                 WcLink::Down => (c, h),
                 _ => (0.0, c),
             };
-            let mut b = PathBuilder::stroke(px(1.2)).dash_array(&[px(3.0), px(2.0)]);
+            let mut b = PathBuilder::stroke(px(1.5)).dash_array(&[px(3.0), px(2.5)]);
             add_ops(&mut b, origin, &[Op::Move(x, y0), Op::Line(x, y1)]);
             if let Ok(path) = b.build() {
                 window.paint_path(path, colors.working_copy);
@@ -210,20 +210,21 @@ pub fn paint_row(
                 ));
             }
             NodeStyle::Head => {
-                let (b, rad) = node(NODE_R + 3.0, NODE_R + 3.0);
+                // A target: outer ring, gap, inner dot.
+                let (b, rad) = node(NODE_R + 2.0, NODE_R + 2.0);
                 window.paint_quad(quad(
                     b,
                     rad,
                     colors.background,
-                    px(1.5),
+                    px(1.75),
                     color,
                     BorderStyle::Solid,
                 ));
-                let (b, rad) = node(NODE_R, NODE_R);
+                let (b, rad) = node(NODE_R - 1.5, NODE_R - 1.5);
                 window.paint_quad(quad(b, rad, color, px(0.), color, BorderStyle::Solid));
             }
             NodeStyle::Merge => {
-                let (b, rad) = node(NODE_R + 0.5, NODE_R + 0.5);
+                let (b, rad) = node(NODE_R, NODE_R);
                 window.paint_quad(quad(
                     b,
                     rad,
@@ -234,7 +235,7 @@ pub fn paint_row(
                 ));
             }
             NodeStyle::Stash => {
-                let (b, _) = node(NODE_R + 0.5, 0.0);
+                let (b, _) = node(NODE_R, 0.0);
                 window.paint_quad(quad(
                     b,
                     px(1.5),
@@ -245,7 +246,7 @@ pub fn paint_row(
                 ));
             }
             NodeStyle::WorkingCopy => {
-                let (b, rad) = node(NODE_R + 1.0, NODE_R + 1.0);
+                let (b, rad) = node(NODE_R + 0.5, NODE_R + 0.5);
                 window.paint_quad(quad(
                     b,
                     rad,
@@ -329,6 +330,11 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn row_height_matches_the_theme() {
+        assert_eq!(px(ROW_H), crate::theme::GRAPH_ROW_H);
     }
 
     #[test]
