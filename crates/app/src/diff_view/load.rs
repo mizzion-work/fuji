@@ -3,6 +3,7 @@
 //! image previews). Blocking; call from `cx.background_spawn`.
 
 use git_core::diff::{self, BlobSpec, DiffOptions, FileDiff};
+use git_core::no_index::{self, Sides};
 use git_core::{Oid, Repo};
 
 use super::DiffSource;
@@ -89,6 +90,7 @@ pub fn load_diff(
                 None => diff_from_root(repo, to, &paths, opts),
             }
         }
+        DiffSource::Paths(sides) => no_index::diff_paths(sides, opts),
     }
 }
 
@@ -172,6 +174,7 @@ fn revs(repo: &Repo, source: &DiffSource) -> git_core::Result<(Option<Rev>, Vec<
             }
             (base.map(Rev::Commit), new)
         }
+        DiffSource::Paths(_) => (None, Vec::new()),
     })
 }
 
@@ -247,14 +250,10 @@ pub fn apply_syntax(
     files: &mut [FileDiff],
     context: u32,
 ) -> git_core::Result<SyntaxOutcome> {
-    use git_core::difftastic;
-    let Some(difft) = difftastic::find_difft() else {
+    if git_core::difftastic::find_difft().is_none() {
         return Ok(SyntaxOutcome::Missing);
-    };
-    let targets: Vec<usize> = (0..files.len())
-        .filter(|&i| syntax_candidate(&files[i]))
-        .collect();
-    if targets.is_empty() || targets.len() > MAX_SYNTAX_FILES {
+    }
+    if !files.iter().any(syntax_candidate) {
         return Ok(SyntaxOutcome::Applied);
     }
     let (old_rev, new_revs) = revs(repo, source)?;
@@ -262,6 +261,38 @@ pub fn apply_syntax(
         return Ok(SyntaxOutcome::Applied);
     };
     let read = |rev: &Rev, path: &str| diff::read_blob(repo, &rev.spec(path)).ok().flatten();
+    Ok(syntax_with(files, context, |f| {
+        let old = read(&old_rev, &f.old_path)?;
+        let new = new_revs.iter().find_map(|r| read(r, &f.new_path))?;
+        Some((old, new))
+    }))
+}
+
+/// [`apply_syntax`] for a diff of two paths outside a repository.
+pub fn apply_syntax_paths(sides: &Sides, files: &mut [FileDiff], context: u32) -> SyntaxOutcome {
+    syntax_with(files, context, |f| {
+        let (old, new) = no_index::side_files(sides, f);
+        Some((std::fs::read(old?).ok()?, std::fs::read(new?).ok()?))
+    })
+}
+
+/// Runs difftastic on every candidate in `files`, with both versions of
+/// a file from `read` (None = keep the line diff).
+fn syntax_with(
+    files: &mut [FileDiff],
+    context: u32,
+    read: impl Fn(&FileDiff) -> Option<(Vec<u8>, Vec<u8>)> + Sync,
+) -> SyntaxOutcome {
+    use git_core::difftastic;
+    let Some(difft) = difftastic::find_difft() else {
+        return SyntaxOutcome::Missing;
+    };
+    let targets: Vec<usize> = (0..files.len())
+        .filter(|&i| syntax_candidate(&files[i]))
+        .collect();
+    if targets.is_empty() || targets.len() > MAX_SYNTAX_FILES {
+        return SyntaxOutcome::Applied;
+    }
     let threads = std::thread::available_parallelism()
         .map_or(4, |n| n.get())
         .clamp(1, 8);
@@ -273,16 +304,13 @@ pub fn apply_syntax(
         let handles: Vec<_> = chunks
             .into_iter()
             .map(|chunk| {
-                let (old_rev, new_revs, difft, read) = (&old_rev, &new_revs, &difft, &read);
+                let (difft, read) = (&difft, &read);
                 let files = &*files;
                 s.spawn(move || {
                     let mut out = Vec::new();
                     for i in chunk {
                         let mut f = files[i].clone();
-                        let Some(old) = read(old_rev, &f.old_path) else {
-                            continue;
-                        };
-                        let Some(new) = new_revs.iter().find_map(|r| read(r, &f.new_path)) else {
+                        let Some((old, new)) = read(&f) else {
                             continue;
                         };
                         if old.len() > difftastic::MAX_BYTES
@@ -308,7 +336,7 @@ pub fn apply_syntax(
     for (i, f) in results {
         files[i] = f;
     }
-    Ok(SyntaxOutcome::Applied)
+    SyntaxOutcome::Applied
 }
 
 /// Loads the diff and, for a single binary file, both versions of it.
@@ -336,6 +364,43 @@ pub fn load(repo: &Repo, source: &DiffSource, opts: &DiffOptions) -> git_core::R
             binary[0] = Some(BinaryInfo { old, new });
         }
     }
+    Ok(Loaded { files, binary })
+}
+
+/// [`load`] for two files or directories outside a repository
+/// (`fuji difftool`).
+pub fn load_paths(sides: &Sides, opts: &DiffOptions) -> git_core::Result<Loaded> {
+    let files = no_index::diff_paths(sides, opts)?;
+    let single = files.len() == 1;
+    let binary = files
+        .iter()
+        .map(|f| {
+            if !single || !(f.binary || wants_preview(f)) || f.too_large || f.is_submodule {
+                return None;
+            }
+            let keep = wants_preview(f) && image_format_ext(f.path()).is_some();
+            let (old, new) = no_index::side_files(sides, f);
+            let read = |p: Option<std::path::PathBuf>| {
+                let Some(p) = p else {
+                    return BlobSide::default();
+                };
+                let Ok(meta) = std::fs::metadata(&p) else {
+                    return BlobSide::default();
+                };
+                let size = meta.len();
+                BlobSide {
+                    size: Some(size),
+                    image: (keep && size <= MAX_PREVIEW_BYTES)
+                        .then(|| std::fs::read(&p).ok())
+                        .flatten(),
+                }
+            };
+            Some(BinaryInfo {
+                old: read(old),
+                new: read(new),
+            })
+        })
+        .collect();
     Ok(Loaded { files, binary })
 }
 

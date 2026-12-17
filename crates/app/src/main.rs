@@ -3,7 +3,9 @@
 //!
 //! Usage: `fuji [--new-window] [PATH…]` (see [`cli::USAGE`]). When Fuji is
 //! already running, the paths go to it over `<config>/fuji/instance.sock`
-//! and this process exits. See `docs/app-architecture.md`.
+//! and this process exits. `fuji difftool|mergetool|setup|uninstall` are
+//! the git tool modes (see [`tool_cli`]): their own process and window,
+//! which git waits for. See `docs/app-architecture.md`.
 
 mod actions;
 mod app_icon;
@@ -44,6 +46,8 @@ mod status_bar;
 mod tab_groups;
 mod terminal;
 mod theme;
+mod tool_cli;
+mod tool_window;
 mod toolbar;
 mod ui;
 mod updates;
@@ -67,11 +71,70 @@ use crate::instance::{InstanceServer, Request, Sent};
 use crate::state::AppState;
 use crate::workspace::Workspace;
 
+/// Runs a git tool subcommand; returns the exit code (the GUI modes exit
+/// the process themselves when their window closes).
+fn run_tool(parsed: Result<tool_cli::ToolCommand, String>) -> i32 {
+    use tool_cli::ToolCommand;
+    let cmd = match parsed {
+        Ok(cmd) => cmd,
+        Err(e) => {
+            eprintln!("fuji: {e}");
+            return 2;
+        }
+    };
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    match cmd {
+        ToolCommand::Help(text) => {
+            println!("{text}");
+            0
+        }
+        ToolCommand::Setup(ref args) | ToolCommand::Uninstall(ref args) => {
+            let install = matches!(cmd, ToolCommand::Setup(_));
+            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("fuji"));
+            tool_cli::run_setup(args, install, &exe, &cwd)
+        }
+        ToolCommand::Diff(args) => {
+            let args = args.absolute(&cwd);
+            if let Err(e) = tool_cli::check_diff(&args) {
+                eprintln!("fuji difftool: {e}");
+                return 2;
+            }
+            if tool_cli::headless() {
+                return tool_cli::diff_in_terminal(&args);
+            }
+            tool_window::run_diff(args);
+            0
+        }
+        ToolCommand::Merge(args) => {
+            let display = args.merged.display().to_string();
+            let args = args.absolute(&cwd);
+            if let Err(e) = tool_cli::check_merge(&args) {
+                eprintln!("fuji mergetool: {e}");
+                return 2;
+            }
+            if tool_cli::headless() {
+                eprintln!(
+                    "fuji mergetool: no display here, so the merge window can't open. \
+                     Resolve {display} in an editor, or set FUJI_FORCE_GUI=1."
+                );
+                return 1;
+            }
+            tool_window::run_merge(args, display);
+            1
+        }
+    }
+}
+
 fn main() {
     // When git runs us as GIT_ASKPASS / SSH_ASKPASS, forward the prompt to
     // the running app and exit.
     if let Some(code) = git_core::askpass::client_main() {
         std::process::exit(code);
+    }
+
+    let argv: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if let Some(parsed) = tool_cli::parse(&argv) {
+        std::process::exit(run_tool(parsed));
     }
 
     let args = match cli::parse(std::env::args_os().skip(1)) {

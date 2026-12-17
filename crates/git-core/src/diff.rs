@@ -108,6 +108,15 @@ impl FileDiff {
         }
     }
 
+    /// An unchanged entry (no hunks) with these paths.
+    pub fn new_named(old_path: &str, new_path: &str) -> Self {
+        Self {
+            old_path: old_path.to_string(),
+            new_path: new_path.to_string(),
+            ..Self::empty()
+        }
+    }
+
     /// The path to show for this file (the new path, or the old one for deletions).
     pub fn path(&self) -> &str {
         if self.change == ChangeKind::Deleted {

@@ -90,6 +90,9 @@ pub enum DiffSource {
         to: Oid,
         path: Option<String>,
     },
+    /// Two files or two directories outside any repository
+    /// (`fuji difftool`); only for a view made with [`DiffView::standalone`].
+    Paths(git_core::no_index::Sides),
 }
 
 /// Which side of the working copy the staging controls act on.
@@ -235,7 +238,8 @@ enum LoadState {
 }
 
 pub struct DiffView {
-    repo: Entity<RepoView>,
+    /// None for a standalone view (`fuji difftool`).
+    repo: Option<Entity<RepoView>>,
     window: AnyWindowHandle,
     source: Option<DiffSource>,
     prefs: DiffPrefs,
@@ -271,13 +275,24 @@ impl Focusable for DiffView {
 
 impl DiffView {
     pub fn new(repo: Entity<RepoView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let subs = vec![
+        Self::build(Some(repo), window, cx)
+    }
+
+    /// A view with no repository, for [`DiffSource::Paths`].
+    pub fn standalone(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::build(None, window, cx)
+    }
+
+    fn build(repo: Option<Entity<RepoView>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut subs = vec![
             // Settings ▸ Diff writes the same preferences as the toolbar.
             cx.observe_global::<crate::state::UiPrefsStore>(|this, cx| {
                 let prefs = prefs_from_state(&crate::state::ui_prefs(cx).diff);
                 this.update_prefs(cx, |p| *p = prefs);
             }),
-            cx.subscribe(&repo, |this, _, ev: &RepoEvent, cx| {
+        ];
+        if let Some(repo) = &repo {
+            subs.push(cx.subscribe(repo, |this, _, ev: &RepoEvent, cx| {
                 if matches!(ev, RepoEvent::ModelChanged)
                     && matches!(
                         this.source,
@@ -286,8 +301,8 @@ impl DiffView {
                 {
                     this.reload(false, cx);
                 }
-            }),
-        ];
+            }));
+        }
         Self {
             repo,
             window: window.window_handle(),
@@ -425,20 +440,36 @@ impl DiffView {
         if self.content.is_none() {
             self.state = LoadState::Loading;
         }
-        let repo = self.repo.read(cx).repo().clone();
+        let repo = self.repo.as_ref().map(|r| r.read(cx).repo().clone());
         let opts = self.diff_options();
         let syntax = self.prefs.syntax.then_some(self.prefs.context.value());
         let window = self.window;
         self._load_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let mut l = load::load(&repo, &source, &opts)?;
-                    let missing = match syntax {
-                        Some(context) => {
-                            load::apply_syntax(&repo, &source, &mut l.files, context)?
-                                == load::SyntaxOutcome::Missing
+                    let (l, missing) = match (&source, &repo) {
+                        (DiffSource::Paths(sides), _) => {
+                            let mut l = load::load_paths(sides, &opts)?;
+                            let missing = syntax.is_some_and(|context| {
+                                load::apply_syntax_paths(sides, &mut l.files, context)
+                                    == load::SyntaxOutcome::Missing
+                            });
+                            (l, missing)
                         }
-                        None => false,
+                        (_, Some(repo)) => {
+                            let mut l = load::load(repo, &source, &opts)?;
+                            let missing = match syntax {
+                                Some(context) => {
+                                    load::apply_syntax(repo, &source, &mut l.files, context)?
+                                        == load::SyntaxOutcome::Missing
+                                }
+                                None => false,
+                            };
+                            (l, missing)
+                        }
+                        (_, None) => {
+                            return Err(git_core::Error::Other("no repository".into()));
+                        }
                     };
                     let binary = l.binary.into_iter().map(|b| b.map(decode)).collect();
                     Ok::<_, git_core::Error>((l.files, binary, missing))
@@ -2001,6 +2032,13 @@ fn source_title(source: Option<&DiffSource>) -> String {
             Some(f) => format!("{}..{}", f.short(), to.short()),
             None => format!("root..{}", to.short()),
         }),
+        Some(DiffSource::Paths(sides)) => {
+            if sides.is_dir_diff() {
+                format!("{} → {}", sides.left.display(), sides.right.display())
+            } else {
+                sides.display_name()
+            }
+        }
     }
 }
 

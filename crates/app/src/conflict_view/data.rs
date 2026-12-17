@@ -1,12 +1,15 @@
 //! Reading one conflicted file and writing its resolution. Everything here
 //! blocks on git or the disk: call it from the background executor.
 
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use git_core::conflict::{self, ConflictFile, ConflictKind, Region};
+use git_core::ops::OpState;
 use git_core::refs::RefsSnapshot;
 use git_core::{Oid, Repo, status};
 
+use super::MergeFiles;
 use super::labels::Keeper;
 use super::resolution::Resolution;
 
@@ -173,28 +176,114 @@ pub fn load_file(repo: &Repo, path: &str, kind: ConflictKind) -> git_core::Resul
     );
     // The worktree file is the truth (it keeps manual edits); rebuild the
     // markers from the stages only when it is gone.
-    let mut file = match v.merged_worktree.as_deref().and_then(as_text) {
+    let worktree_text = v.merged_worktree.as_deref().and_then(as_text);
+    let file = text_file(repo, worktree_text, v.base.as_deref(), ours, theirs);
+    Ok(data(Content::Text(Resolution::new(file))))
+}
+
+/// The regions of a conflicted text file: parsed from `worktree` when it
+/// is there, else re-merged from the versions; each conflict gets its base
+/// section when one can be recovered.
+fn text_file(
+    repo: &Repo,
+    worktree: Option<&str>,
+    base: Option<&[u8]>,
+    ours: &[u8],
+    theirs: &[u8],
+) -> ConflictFile {
+    let mut file = match worktree {
         Some(text) => conflict::parse_markers(text),
-        None => {
-            let base = v.base.as_deref().unwrap_or(&[]);
-            match merge_file(repo, "diff3", base, ours, theirs) {
-                Some(text) => conflict::parse_markers(&text),
-                None => conflict::parse_markers(&String::from_utf8_lossy(ours)),
-            }
-        }
+        None => match merge_file(repo, "diff3", base.unwrap_or(&[]), ours, theirs) {
+            Some(text) => conflict::parse_markers(&text),
+            None => conflict::parse_markers(&String::from_utf8_lossy(ours)),
+        },
     };
     let needs_base = file
         .regions
         .iter()
         .any(|r| matches!(r, Region::Conflict { base: None, .. }));
-    if needs_base && let Some(base) = v.base.as_deref() {
+    if needs_base && let Some(base) = base {
         for style in ["zdiff3", "diff3"] {
             if let Some(text) = merge_file(repo, style, base, ours, theirs) {
                 attach_bases(&mut file, &conflict::parse_markers(&text));
             }
         }
     }
+    file
+}
+
+/// A [`Repo`] value for running repository-free git commands
+/// (`git merge-file`) in `dir`.
+pub fn scratch_repo(dir: &Path) -> Repo {
+    Repo {
+        workdir: dir.to_path_buf(),
+        git_dir: dir.to_path_buf(),
+        common_dir: dir.to_path_buf(),
+    }
+}
+
+fn read_file(p: &Path) -> git_core::Result<Vec<u8>> {
+    if git_core::no_index::is_null(p) {
+        return Ok(Vec::new());
+    }
+    std::fs::read(p).map_err(|e| git_core::Error::Other(format!("{}: {e}", p.display())))
+}
+
+/// Loads the files git hands a merge tool (`fuji mergetool`). The merged
+/// file is what git wrote into the working tree (with conflict markers);
+/// it is parsed like a conflicted worktree file.
+pub fn load_merge_files(f: &MergeFiles) -> git_core::Result<FileData> {
+    let local = read_file(&f.local)?;
+    let remote = read_file(&f.remote)?;
+    let base = f.base.as_deref().map(read_file).transpose()?;
+    let merged = std::fs::read(&f.merged).ok();
+    let kind = if base.is_some() {
+        ConflictKind::BothModified
+    } else {
+        ConflictKind::BothAdded
+    };
+    let data = |content| FileData {
+        path: f.display.clone(),
+        kind,
+        content,
+        worktree: merged.clone(),
+    };
+    let binary = [Some(&local), Some(&remote), base.as_ref(), merged.as_ref()]
+        .iter()
+        .any(|b| b.is_some_and(|b| as_text(b).is_none()));
+    if binary {
+        return Ok(data(Content::Binary {
+            ours: Some(local.len()),
+            theirs: Some(remote.len()),
+        }));
+    }
+    let dir = f
+        .merged
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
+    let repo = scratch_repo(&dir);
+    let worktree_text = merged.as_deref().and_then(as_text);
+    let file = text_file(&repo, worktree_text, base.as_deref(), &local, &remote);
     Ok(data(Content::Text(Resolution::new(file))))
+}
+
+/// What the repository around a merged file says about the merge in
+/// progress, for naming the sides. Empty outside a repository.
+#[derive(Debug, Clone, Default)]
+pub struct MergeFacts {
+    pub op: Option<OpState>,
+    pub refs: Option<RefsSnapshot>,
+}
+
+pub fn merge_facts(merged: &Path) -> MergeFacts {
+    let Some(repo) = merged.parent().and_then(|d| Repo::open(d).ok()) else {
+        return MergeFacts::default();
+    };
+    MergeFacts {
+        op: git_core::ops::operation_state(&repo).ok().flatten(),
+        refs: git_core::refs::list_refs(&repo).ok(),
+    }
 }
 
 /// Writes the merged text; with `stage`, also marks the file resolved.

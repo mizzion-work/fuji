@@ -17,7 +17,13 @@ running Fuji, or starts Fuji.
 Options:
   -n, --new-window   open the paths in a new window
   -h, --help         show this help
-  -V, --version      show the version";
+  -V, --version      show the version
+
+Git tools (see `fuji <command> --help`):
+  fuji setup         make Fuji git's difftool and mergetool
+  fuji uninstall     put git's previous difftool/mergetool back
+  fuji difftool      compare two files or folders (git difftool runs this)
+  fuji mergetool     resolve one conflicted file (git mergetool runs this)";
 
 /// Set by the launcher script: start the GUI detached from the terminal.
 pub const DETACH_ENV: &str = "FUJI_DETACH";

@@ -39,6 +39,19 @@ Shortcuts: ⌘O เปิด repo, ⌘R refresh, ⌘Q ออก
 
 โหมด **Syntax** ใน diff (diff ตาม syntax ของภาษา) ใช้ [difftastic](https://difftastic.wilfred.me.uk) ต้องลงเพิ่ม: `brew install difftastic` (หรือชี้ path เองด้วย env `FUJI_DIFFT`)
 
+### ใช้เป็น git difftool / mergetool
+
+```sh
+fuji setup              # ตั้งใน ~/.gitconfig (--local = repo นี้, --dry-run = ดูคำสั่งก่อน)
+git difftool            # เปิด diff ทีละไฟล์ใน window ของ Fuji (git difftool -d = ทั้ง folder)
+git mergetool           # ตอน merge conflict: เปิด conflict view, Mark Resolved = บันทึกแล้วไปไฟล์ถัดไป
+fuji uninstall          # คืนค่า diff.tool / merge.tool เดิม
+```
+
+`fuji setup` เขียน path ของ binary ที่รันอยู่ลง git config ถ้าย้ายแอป (เช่นจาก `target/debug` ไป `/Applications/Fuji.app`) ให้รัน `fuji setup` ใหม่จากที่ใหม่
+ปิด window โดยไม่ Mark Resolved = exit 1 (git ถือว่ายังไม่ resolve) ถ้าไม่มีหน้าจอ (SSH) difftool จะพิมพ์ diff ใน terminal แทน
+เรียกตรงได้ด้วย: `fuji difftool A B`, `fuji mergetool --base B --local L --remote R --merged M` (รับรูปแบบ argument แบบ KDiff3 และ Meld ด้วย ดู `fuji mergetool --help`)
+
 ## Test
 
 ```sh

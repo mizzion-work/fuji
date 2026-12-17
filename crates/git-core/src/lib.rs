@@ -10,6 +10,7 @@ pub mod cli;
 pub mod error;
 pub mod identity;
 pub mod repo;
+pub mod tool_config;
 pub mod tools;
 pub mod types;
 
@@ -22,6 +23,7 @@ pub mod graph;
 pub mod hidden;
 pub mod history;
 pub mod log;
+pub mod no_index;
 pub mod refs;
 pub mod signature;
 pub mod status;

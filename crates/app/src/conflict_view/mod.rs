@@ -44,6 +44,7 @@ mod session;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use git_core::Repo;
 use git_core::conflict::{ConflictKind, Region};
@@ -178,6 +179,34 @@ fn open_now(repo: Entity<RepoView>, path: Option<String>, window: &mut Window, c
     });
 }
 
+/// The files git hands a merge tool (`fuji mergetool`): the view works on
+/// them alone, without a repository tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeFiles {
+    /// Shown as the file's name (git's `$MERGED`, relative to the
+    /// repository root).
+    pub display: String,
+    /// None when the file has no common ancestor.
+    pub base: Option<PathBuf>,
+    pub local: PathBuf,
+    pub remote: PathBuf,
+    /// Where the result goes.
+    pub merged: PathBuf,
+    /// Names for the sides given on the command line.
+    pub local_label: Option<String>,
+    pub remote_label: Option<String>,
+}
+
+/// Ends a standalone session with a process exit code: 0 = resolved,
+/// 1 = closed without resolving.
+pub type Finish = Rc<dyn Fn(i32, &mut Window, &mut App)>;
+
+struct Standalone {
+    files: MergeFiles,
+    facts: data::MergeFacts,
+    finish: Finish,
+}
+
 /// Where the selected file is.
 enum FileState {
     /// Nothing selected, or a resolved file (nothing to load).
@@ -190,6 +219,8 @@ enum FileState {
 /// The conflict tool of one repository tab.
 pub struct ConflictView {
     repo: WeakEntity<RepoView>,
+    /// Set for `fuji mergetool`: one file, no repository tab.
+    standalone: Option<Standalone>,
     git: Repo,
     focus: FocusHandle,
     files: Vec<FileEntry>,
@@ -286,6 +317,56 @@ impl ConflictView {
                 }
             }),
         ];
+        Self::build(repo.downgrade(), git, subs, None, cx)
+    }
+
+    /// The tool for one file git hands over (`fuji mergetool`). Call
+    /// [`ConflictView::start`] once it is in a window.
+    pub fn standalone(files: MergeFiles, finish: Finish, cx: &mut Context<Self>) -> Self {
+        ensure_keys(cx);
+        let dir = files
+            .merged
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(std::env::temp_dir);
+        let kind = if files.base.is_some() {
+            ConflictKind::BothModified
+        } else {
+            ConflictKind::BothAdded
+        };
+        let entry = FileEntry {
+            path: files.display.clone(),
+            kind,
+            resolved: false,
+        };
+        let mut v = Self::build(
+            WeakEntity::new_invalid(),
+            data::scratch_repo(&dir),
+            Vec::new(),
+            Some(Standalone {
+                files,
+                facts: data::MergeFacts::default(),
+                finish,
+            }),
+            cx,
+        );
+        v.files = vec![entry];
+        v.selected = Some(0);
+        v
+    }
+
+    /// Loads the file of a standalone view.
+    pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_selected(false, window, cx);
+    }
+
+    fn build(
+        repo: WeakEntity<RepoView>,
+        git: Repo,
+        subs: Vec<Subscription>,
+        standalone: Option<Standalone>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let labels = labels::side_labels(&LabelFacts {
             op: None,
             head_branch: None,
@@ -293,7 +374,8 @@ impl ConflictView {
             markers: None,
         });
         Self {
-            repo: repo.downgrade(),
+            repo,
+            standalone,
             git,
             focus: cx.focus_handle(),
             files: Vec::new(),
@@ -415,6 +497,36 @@ impl ConflictView {
     }
 
     fn relabel(&mut self, cx: &App) {
+        if let Some(s) = &self.standalone {
+            let refs = s.facts.refs.as_ref();
+            let branch_at = |o: &git_core::Oid| refs.and_then(|r| data::branch_at(r, o));
+            let markers = self.resolution().and_then(Resolution::marker_labels);
+            let mut l = labels::side_labels(&LabelFacts {
+                op: s.facts.op.as_ref(),
+                head_branch: refs.and_then(|r| r.head.branch()),
+                branch_at: &branch_at,
+                markers,
+            });
+            if s.facts.op.is_none() {
+                let side = |name: &str| labels::SideLabel {
+                    name: name.to_string(),
+                    note: None,
+                };
+                let plain = refs.is_none() && markers.is_none();
+                match &s.files.local_label {
+                    Some(n) => l.ours = side(n),
+                    None if plain => l.ours = side("Local"),
+                    None => {}
+                }
+                match &s.files.remote_label {
+                    Some(n) => l.theirs = side(n),
+                    None if plain => l.theirs = side("Remote"),
+                    None => {}
+                }
+            }
+            self.labels = l;
+            return;
+        }
         let Some(rv) = self.repo.upgrade() else {
             return;
         };
@@ -492,7 +604,16 @@ impl ConflictView {
         }
         let git = self.git.clone();
         let (path, kind) = (entry.path.clone(), entry.kind);
-        let task = cx.background_spawn(async move { data::load_file(&git, &path, kind) });
+        let files = self.standalone.as_ref().map(|s| s.files.clone());
+        let task = cx.background_spawn(async move {
+            match files {
+                Some(f) => {
+                    let d = data::load_merge_files(&f)?;
+                    Ok((d, Some(data::merge_facts(&f.merged))))
+                }
+                None => data::load_file(&git, &path, kind).map(|d| (d, None)),
+            }
+        });
         self._load = Some(cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |this, window, cx| {
@@ -504,7 +625,10 @@ impl ConflictView {
                     return;
                 }
                 match result {
-                    Ok(mut d) => {
+                    Ok((mut d, facts)) => {
+                        if let (Some(s), Some(f)) = (this.standalone.as_mut(), facts) {
+                            s.facts = f;
+                        }
                         if let Some(cur) = this.loaded()
                             && cur.path == d.path
                             && cur.worktree == d.worktree
@@ -719,6 +843,10 @@ impl ConflictView {
         let Some(text) = self.resolution().map(Resolution::result_text) else {
             return;
         };
+        if self.standalone.is_some() {
+            self.standalone_write(text.into_bytes(), stage, window, cx);
+            return;
+        }
         let path = self
             .selected_entry()
             .map(|e| e.path.clone())
@@ -775,6 +903,7 @@ impl ConflictView {
                     },
                 );
             }
+            None if self.standalone.is_some() => self.finish(0, window, cx),
             None => self.run_file_op(
                 format!("Mark {} resolved", entry.path),
                 true,
@@ -798,6 +927,21 @@ impl ConflictView {
             .unwrap_or_default();
         let label = format!("Take {side}'s {path}");
         let run = move |v: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            if let Some(s) = &v.standalone {
+                let from = if ours {
+                    &s.files.local
+                } else {
+                    &s.files.remote
+                };
+                match std::fs::read(from) {
+                    Ok(bytes) => v.standalone_write(bytes, true, window, cx),
+                    Err(e) => {
+                        let msg = format!("Couldn't read {}: {e}", from.display());
+                        v.notify_error(msg, window, cx)
+                    }
+                }
+                return;
+            }
             v.run_file_op(
                 label.clone(),
                 true,
@@ -857,6 +1001,9 @@ impl ConflictView {
     }
 
     fn reset_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.standalone.is_some() {
+            return;
+        }
         let Some(entry) = self.selected_entry().cloned() else {
             return;
         };
@@ -888,6 +1035,9 @@ impl ConflictView {
     }
 
     fn open_external(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.standalone.is_some() {
+            return;
+        }
         let Some(entry) = self.selected_entry().cloned() else {
             return;
         };
@@ -958,8 +1108,49 @@ impl ConflictView {
         }
     }
 
+    /// Standalone: writes `bytes` to the merged file; with `done`, ends the
+    /// session as resolved, else reloads the file.
+    fn standalone_write(
+        &mut self,
+        bytes: Vec<u8>,
+        done: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(s) = &self.standalone else {
+            return;
+        };
+        let merged = s.files.merged.clone();
+        let display = s.files.display.clone();
+        match std::fs::write(&merged, &bytes) {
+            Ok(()) if done => self.finish(0, window, cx),
+            Ok(()) => self.after_file_op(&display, false, window, cx),
+            Err(e) => {
+                let msg = format!("Couldn't write {}: {e}", merged.display());
+                self.notify_error(msg, window, cx)
+            }
+        }
+    }
+
+    fn notify_error(&mut self, msg: String, window: &mut Window, cx: &mut Context<Self>) {
+        window.push_notification(Notification::error(msg), cx);
+        cx.notify();
+    }
+
+    /// Standalone: ends the process (see [`Finish`]).
+    fn finish(&mut self, code: i32, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(s) = &self.standalone {
+            let finish = s.finish.clone();
+            finish(code, window, cx);
+        }
+    }
+
     /// Ends the session and closes the sheet if it shows this view.
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.standalone.is_some() {
+            self.finish(1, window, cx);
+            return;
+        }
         end_session(&self.repo, cx);
         if window.has_active_sheet(cx) && self.focus.is_rendered(window) {
             window.close_sheet(cx);
@@ -1416,6 +1607,7 @@ impl ConflictView {
             self.labels.theirs.name.clone(),
         );
         let resolved = entry.resolved;
+        let standalone = self.standalone.is_some();
         bar = bar.child(
             Button::new("conflict-more")
                 .small()
@@ -1430,33 +1622,43 @@ impl ConflictView {
                         this.clone(),
                         this.clone(),
                     );
-                    menu.item(
-                        PopupMenuItem::new(format!("Resolve Remaining Conflicts with {ours_name}"))
+                    let menu = menu
+                        .item(
+                            PopupMenuItem::new(format!(
+                                "Resolve Remaining Conflicts with {ours_name}"
+                            ))
                             .disabled(!has_unresolved)
                             .on_click(move |_, w, cx| {
                                 t1.update(cx, |v, cx| v.pick_remaining(Pick::Ours, w, cx))
                                     .ok();
                             }),
-                    )
-                    .item(
-                        PopupMenuItem::new(format!(
-                            "Resolve Remaining Conflicts with {theirs_name}"
-                        ))
-                        .disabled(!has_unresolved)
-                        .on_click(move |_, w, cx| {
-                            t2.update(cx, |v, cx| v.pick_remaining(Pick::Theirs, w, cx))
-                                .ok();
-                        }),
-                    )
-                    .separator()
-                    .item(
-                        PopupMenuItem::new("Save Without Marking Resolved")
+                        )
+                        .item(
+                            PopupMenuItem::new(format!(
+                                "Resolve Remaining Conflicts with {theirs_name}"
+                            ))
+                            .disabled(!has_unresolved)
+                            .on_click(move |_, w, cx| {
+                                t2.update(cx, |v, cx| v.pick_remaining(Pick::Theirs, w, cx))
+                                    .ok();
+                            }),
+                        )
+                        .separator()
+                        .item(
+                            PopupMenuItem::new(if standalone {
+                                "Save Without Finishing"
+                            } else {
+                                "Save Without Marking Resolved"
+                            })
                             .disabled(!is_text)
                             .on_click(move |_, w, cx| {
                                 t3.update(cx, |v, cx| v.save(false, w, cx)).ok();
                             }),
-                    )
-                    .item(PopupMenuItem::new("Open in External Editor").on_click(
+                        );
+                    if standalone {
+                        return menu;
+                    }
+                    menu.item(PopupMenuItem::new("Open in External Editor").on_click(
                         move |_, w, cx| {
                             t4.update(cx, |v, cx| v.open_external(w, cx)).ok();
                         },
@@ -1478,7 +1680,11 @@ impl ConflictView {
                     .primary()
                     .icon(IconName::Check)
                     .label("Mark Resolved")
-                    .tooltip("Write the result and stage it (git add)")
+                    .tooltip(if standalone {
+                        "Write the result to the file and close (git mergetool goes on)"
+                    } else {
+                        "Write the result and stage it (git add)"
+                    })
                     .on_click(cx.listener(|this, _, w, cx| this.mark_resolved(w, cx))),
             );
         }
@@ -2213,7 +2419,9 @@ impl Render for ConflictView {
             .overflow_hidden()
             .on_action(cx.listener(|this, _: &NextConflict, w, cx| this.navigate(true, w, cx)))
             .on_action(cx.listener(|this, _: &PreviousConflict, w, cx| this.navigate(false, w, cx)))
-            .child(div().w(px(LIST_W)).flex_none().h_full().child(list))
+            .when(self.standalone.is_none(), |d| {
+                d.child(div().w(px(LIST_W)).flex_none().h_full().child(list))
+            })
             .child(
                 v_flex()
                     .flex_1()
