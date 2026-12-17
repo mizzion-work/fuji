@@ -3,16 +3,18 @@
 use std::sync::Arc;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
+    AppContext as _, ClickEvent, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, WeakEntity, Window, div, px,
 };
 
 use super::FilesPane;
-use super::files::parent;
+use super::files::{file_icon, parent};
+use crate::icons::IconName;
+use crate::ui::kbd;
 use super::fuzzy;
 
 const MAX_ROWS: usize = 12;
@@ -107,6 +109,7 @@ impl Render for QuickOpenView {
                 let path = &self.files[ix];
                 let name = path.rsplit('/').next().unwrap_or(path).to_string();
                 let dir = parent(path).to_string();
+                let selected = row == self.selected;
                 h_flex()
                     .id(("quick-open-row", ix))
                     .h(px(30.))
@@ -114,9 +117,18 @@ impl Render for QuickOpenView {
                     .gap_2()
                     .rounded_md()
                     .text_sm()
-                    .when(row == self.selected, |d| d.bg(theme.list_active))
-                    .hover(|s| s.bg(theme.list_hover))
-                    .child(div().flex_none().child(name))
+                    .when(selected, |d| d.bg(theme.list_active))
+                    .when(!selected, |d| d.hover(|s| s.bg(theme.list_hover)))
+                    .child(
+                        Icon::new(file_icon(&name))
+                            .size(px(14.))
+                            .text_color(if selected {
+                                theme.primary
+                            } else {
+                                theme.muted_foreground
+                            }),
+                    )
+                    .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(name))
                     .child(
                         div()
                             .flex_1()
@@ -144,8 +156,14 @@ impl Render for QuickOpenView {
                 this.step(1, cx);
                 cx.stop_propagation();
             }))
-            .child(Input::new(&self.input).cleanable(true))
-            .child(v_flex().children(rows))
+            .child(
+                Input::new(&self.input).cleanable(true).prefix(
+                    Icon::new(IconName::Search)
+                        .size(px(16.))
+                        .text_color(theme.muted_foreground),
+                ),
+            )
+            .child(v_flex().gap_px().children(rows))
             .when(empty, |d| {
                 d.child(
                     div()
@@ -159,5 +177,17 @@ impl Render for QuickOpenView {
                         })),
                 )
             })
+            .child(
+                h_flex()
+                    .pt_2()
+                    .gap_3()
+                    .border_t_1()
+                    .border_color(crate::theme::hairline(cx))
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(h_flex().gap_1().child(kbd("↑↓", cx)).child("move"))
+                    .child(h_flex().gap_1().child(kbd("↵", cx)).child("open"))
+                    .child(h_flex().gap_1().child(kbd("esc", cx)).child("close")),
+            )
     }
 }

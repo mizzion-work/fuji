@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use git_core::Worktree;
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -24,6 +25,7 @@ use super::{
     ClearTerminal, CloseTerminalTab, NewAgent, NewTerminal, NextTerminalTab, PreviousTerminalTab,
     ShowAgents,
 };
+use crate::icons::IconName;
 use crate::repo_view::{RepoEvent, RepoView};
 
 /// Label for the worktree that contains `cwd`: its branch, `detached
@@ -298,86 +300,87 @@ impl TerminalPanel {
         let theme = cx.theme();
         let color = status_color(status, cx);
         let label = self.label(tab, cx);
+        let accent = crate::theme::accent(cx);
+        let muted = theme.muted_foreground;
+        let close_hover = theme.secondary_hover;
+        let hover = theme.list_hover;
         div()
             .id(("terminal-tab", id))
+            .relative()
             .flex()
             .flex_none()
+            .h_full()
+            .max_w(px(320.))
             .items_center()
-            .gap_1()
-            .pl_2()
-            .pr_1()
-            .py_0p5()
-            .rounded_sm()
+            .gap_1p5()
+            .pl(crate::theme::PAD_X)
+            .pr_1p5()
+            .border_r_1()
+            .border_color(crate::theme::hairline(cx))
             .text_xs()
             .cursor_pointer()
-            .border_1()
-            .border_color(if selected {
-                theme.border
-            } else {
-                gpui_kit::transparent_black()
-            })
             .when(selected, |d| {
-                d.bg(theme.secondary)
-                    .text_color(theme.foreground)
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                d.bg(theme.background).text_color(theme.foreground).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .top_0()
+                        .h(px(2.))
+                        .bg(accent),
+                )
             })
-            .when(!selected, |d| d.text_color(theme.muted_foreground))
+            .when(!selected, |d| d.text_color(muted).hover(move |s| s.bg(hover)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if let Some(i) = this.index_of(id) {
                     this.activate(i, cx);
                 }
             }))
-            .child(div().text_color(color).child(status.glyph()))
-            .child(label)
+            .child(
+                Icon::new(if tab.is_agent {
+                    IconName::Bot
+                } else {
+                    IconName::SquareTerminal
+                })
+                .size(px(14.))
+                .text_color(if selected { accent } else { muted }),
+            )
             .child(
                 div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .when(selected, |d| d.font_weight(gpui_kit::FontWeight::MEDIUM))
+                    .child(label),
+            )
+            // The status glyph always pairs with its word.
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap_1()
                     .text_color(color)
-                    .font_weight(gpui_kit::FontWeight::NORMAL)
+                    .child(status.glyph())
                     .child(status.word()),
             )
             .child(
                 div()
                     .id(("terminal-tab-close", id))
-                    .px_1()
+                    .size(px(18.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .rounded_sm()
-                    .text_color(theme.muted_foreground)
-                    .hover(|s| s.bg(theme.muted))
+                    .hover(move |s| s.bg(close_hover))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         if let Some(i) = this.index_of(id) {
                             this.close(i, cx);
                         }
                     }))
-                    .child("×"),
+                    .child(Icon::new(IconName::Close).size(px(12.)).text_color(muted)),
             )
-            .into_any_element()
-    }
-
-    fn header_button(
-        id: &'static str,
-        label: impl Into<SharedString>,
-        active: bool,
-        cx: &mut Context<Self>,
-        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> AnyElement {
-        let theme = cx.theme();
-        div()
-            .id(id)
-            .flex_none()
-            .px_2()
-            .py_0p5()
-            .rounded_sm()
-            .text_xs()
-            .cursor_pointer()
-            .text_color(if active {
-                theme.foreground
-            } else {
-                theme.muted_foreground
-            })
-            .when(active, |d| d.bg(theme.secondary))
-            .hover(|s| s.bg(theme.muted))
-            .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)))
-            .child(label.into())
             .into_any_element()
     }
 
@@ -515,62 +518,67 @@ impl Render for TerminalPanel {
             .collect();
         let header = h_flex()
             .flex_none()
+            .h(px(32.))
+            .pr_1p5()
             .gap_1()
-            .px_1()
-            .py_0p5()
+            .bg(crate::theme::surface_chrome(cx))
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(crate::theme::hairline(cx))
             .child(
                 h_flex()
                     .id("terminal-tabs")
+                    .h_full()
                     .flex_1()
                     .min_w_0()
-                    .gap_1()
                     .overflow_x_scroll()
                     .children(tabs),
             )
-            .child(Self::header_button(
-                "terminal-new",
-                "+",
-                false,
-                cx,
-                |this, window, cx| {
-                    if let Some(root) = this.repo_root.clone() {
-                        this.open(root, None, None, window, cx);
-                    }
-                },
-            ))
-            .child(Self::header_button(
-                "terminal-agent",
-                "Agent…",
-                false,
-                cx,
-                |_, window, cx| {
-                    window.dispatch_action(Box::new(NewAgent), cx);
-                },
-            ))
-            .child(Self::header_button(
-                "terminal-agents",
-                agents_label,
-                self.show_agents,
-                cx,
-                |this, _, cx| this.toggle_agents(cx),
-            ));
+            .child(
+                Button::new("terminal-new")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Plus))
+                    .tooltip("New Terminal")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if let Some(root) = this.repo_root.clone() {
+                            this.open(root, None, None, window, cx);
+                        }
+                    })),
+            )
+            .child(
+                Button::new("terminal-agent")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Bot))
+                    .label("Agent…")
+                    .tooltip("Start a coding agent in a terminal")
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(NewAgent), cx);
+                    }),
+            )
+            .child(
+                Button::new("terminal-agents")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Terminal))
+                    .label(agents_label)
+                    .selected(self.show_agents)
+                    .tooltip("Overview of every terminal and agent")
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_agents(cx))),
+            );
 
         let body = if self.show_agents {
             self.render_overview(&statuses, cx)
         } else if let Some(tab) = self.tabs.get(self.active) {
             tab.view.clone().into_any_element()
         } else {
-            div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("No terminal open. Press + for a shell or Agent… to start an agent.")
-                .into_any_element()
+            crate::ui::empty_state(
+                IconName::SquareTerminal,
+                "No terminal open",
+                Some("Press + for a shell, or Agent… to start an agent.".into()),
+                cx,
+            )
+            .into_any_element()
         };
 
         v_flex()
