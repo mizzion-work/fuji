@@ -138,8 +138,13 @@ pub fn save(
         g = g.arg("--keep-index");
     }
     if !paths.is_empty() {
-        // On stdin so any number of paths fits.
-        let specs: Vec<String> = paths.iter().map(|p| format!(":(literal){p}")).collect();
+        // On stdin so any number of paths fits our command line. git itself
+        // passes them on to child gits' command lines, which Windows caps at
+        // 32,767 characters, so a long list is folded into folders first.
+        let specs: Vec<String> = stash_specs(repo, paths, include_untracked)?
+            .iter()
+            .map(|p| format!(":(literal){p}"))
+            .collect();
         g = g
             .args(["--pathspec-from-file=-", "--pathspec-file-nul"])
             .stdin(crate::cli::nul_join(&specs));
@@ -147,6 +152,68 @@ pub fn save(
     run_checked(g, "stash push")?;
     let after = top_oid(repo)?;
     Ok(if after != before { after } else { None })
+}
+
+/// The pathspecs for stashing `paths`. Short lists are used as given. A
+/// long one is folded: a folder whose changed files are all picked becomes
+/// one pathspec. On Windows a list that is still too long is refused with a
+/// plain message, since git would fail to start its helpers.
+fn stash_specs(repo: &Repo, paths: &[&str], include_untracked: bool) -> Result<Vec<String>> {
+    let bytes = |v: &[String]| v.iter().map(|p| p.len() + 1).sum::<usize>();
+    let given: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+    if bytes(&given) <= crate::cli::MAX_PATH_ARG_BYTES {
+        return Ok(given);
+    }
+    let st = crate::status::status(repo, &crate::status::StatusOptions::default())?;
+    let mut changed: Vec<&str> = Vec::new();
+    for e in &st.entries {
+        if e.worktree == crate::status::FileState::Untracked && !include_untracked {
+            continue;
+        }
+        changed.push(&e.path);
+        if let Some(o) = &e.orig_path {
+            changed.push(o);
+        }
+    }
+    let folded = fold_paths(paths, &changed);
+    if cfg!(windows) && bytes(&folded) > crate::cli::MAX_PATH_ARG_BYTES {
+        return Err(Error::Other(format!(
+            "Too many files picked to stash at once on Windows ({}). \
+             Pick whole folders, fewer files, or stash everything.",
+            paths.len()
+        )));
+    }
+    Ok(folded)
+}
+
+/// Folds `picked` paths into folders: each path becomes its highest parent
+/// folder whose `changed` files are all picked, or stays as it is.
+fn fold_paths(picked: &[&str], changed: &[&str]) -> Vec<String> {
+    use std::collections::{BTreeSet, HashMap, HashSet};
+    let picked_set: HashSet<&str> = picked.iter().copied().collect();
+    // Per folder: changed files under it, and how many of those are picked.
+    let mut under: HashMap<&str, (usize, usize)> = HashMap::new();
+    for c in changed.iter().copied().collect::<HashSet<&str>>() {
+        let is_picked = picked_set.contains(c);
+        for (i, b) in c.char_indices() {
+            if b == '/' {
+                let e = under.entry(&c[..i]).or_default();
+                e.0 += 1;
+                e.1 += usize::from(is_picked);
+            }
+        }
+    }
+    let full = |d: &str| under.get(d).is_some_and(|&(all, got)| all == got);
+    let mut out = BTreeSet::new();
+    for &p in picked {
+        let top = p
+            .char_indices()
+            .filter(|&(_, b)| b == '/')
+            .map(|(i, _)| &p[..i])
+            .find(|d| full(d));
+        out.insert(top.unwrap_or(p).to_string());
+    }
+    out.into_iter().collect()
 }
 
 fn apply_like(repo: &Repo, cmd: &str, index: usize) -> Result<OpOutcome> {
@@ -466,6 +533,15 @@ mod tests {
         let subject = t.git(&["log", "-1", "--format=%s", "refs/stash"]);
         assert_eq!(stash_message(&subject), "my message");
         assert_eq!(list(&t.repo).unwrap()[0].message, stash_message(&subject));
+    }
+
+    #[test]
+    fn fold_paths_keeps_partly_picked_folders() {
+        let changed = ["a/x", "a/y", "b/c/x", "b/c/y", "b/z", "top"];
+        let got = fold_paths(&["a/x", "a/y", "b/c/x", "b/c/y", "top"], &changed);
+        // b/z isn't picked, so b stays split but b/c folds.
+        assert_eq!(got, ["a", "b/c", "top"]);
+        assert_eq!(fold_paths(&["a/x"], &changed), ["a/x"]);
     }
 
     #[test]
