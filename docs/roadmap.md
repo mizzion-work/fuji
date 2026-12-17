@@ -26,3 +26,8 @@ PR providers ทดสอบกับ mock server เท่านั้น ย�
 - GitLab: "request changes" ผ่าน API ไม่ได้ (โพสต์ comment แล้วแจ้ง)
 - Review threads ใน diff แสดงเป็น badge บรรทัดเดียว ข้อความเต็มอยู่ใน panel ด้านล่าง
 - Split diff ไม่มี horizontal scroll, ไม่มี image swipe
+
+## M8 — UI polish ✅
+Fuji Light/Dark palettes (slate surfaces, indigo accent; git-state colours unchanged), Lucide git icons (`icons.rs`), shared `ui.rs` helpers, main toolbar (Fetch/Pull/Push with counts, Branch, Stash, Pop, Undo/Redo, Graph/Files/PRs segmented control, Terminal, Palette, Settings), new tab bar and status bar, restyled sidebar, working copy, commit box, graph (16px lanes, author avatars, ref chips), commit details, PR views, diff toolbar and hunks, conflict resolver, rebase editor, blame, file history, dialogs, settings, palette.
+Checked by screenshots on Linux (Xvfb + lavapipe, DejaVu fonts): `scripts`-style harness `shot.sh` + `mkdemo.sh`. Not yet compared on a Mac (SF Pro metrics, Retina hairlines).
+Fixed on the way: Settings (⌘,) and the conflict resolver opened from the palette panicked with "already being updated".
