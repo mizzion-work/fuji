@@ -21,11 +21,12 @@ use std::collections::HashSet;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::ContextMenuExt as _;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, Render,
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     UniformListScrollHandle, Window, div, px, uniform_list,
 };
@@ -33,10 +34,10 @@ use gpui_kit::{
 use crate::actions::{Confirm, SelectNext, SelectPrevious};
 use crate::branch_ops::drag::{self, BranchDrag, DropMenu, DropTarget};
 use crate::repo_view::{RepoEvent, RepoView};
+use crate::icons::IconName;
 use crate::theme;
 use tree::{Row, RowKind};
 
-const ROW_HEIGHT: f32 = 24.;
 const INDENT: f32 = 12.;
 
 pub struct Sidebar {
@@ -97,7 +98,7 @@ impl Sidebar {
     /// `repo` may still be under construction: nothing is read here; the
     /// rows arrive with the first `RepoEvent::ModelChanged`.
     pub fn new(repo: Entity<RepoView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
+        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter branches, tags…"));
         let subs = vec![
             cx.subscribe(&repo, |this, _, ev: &RepoEvent, cx| {
                 if matches!(ev, RepoEvent::ModelChanged) {
@@ -221,20 +222,9 @@ impl Sidebar {
         let theme = cx.theme();
         let selected = self.selected.as_deref() == Some(row.key.as_str());
         let muted = theme.muted_foreground;
-        let (glyph, glyph_color): (&str, Hsla) = match &row.kind {
-            RowKind::Section { expanded, .. }
-            | RowKind::Folder { expanded, .. }
-            | RowKind::Remote { expanded, .. } => (if *expanded { "▾" } else { "▸" }, muted),
-            RowKind::Branch { is_head: true, .. } => ("✓", theme::added(cx)),
-            RowKind::Branch { .. } | RowKind::RemoteBranch { .. } => ("⑂", muted),
-            RowKind::Tag { .. } => ("◆", muted),
-            RowKind::Stash { .. } => ("≡", muted),
-            RowKind::Worktree {
-                is_current: true, ..
-            } => ("●", theme::added(cx)),
-            RowKind::Worktree { .. } => ("▢", muted),
-            RowKind::Submodule { .. } => ("⧉", muted),
-        };
+        let fg = theme.sidebar_foreground;
+        let accent = theme::accent(cx);
+        let visual = row_visual(&row.kind);
 
         let mut label = div()
             .flex_1()
@@ -244,10 +234,11 @@ impl Sidebar {
             .text_ellipsis()
             .child(row.label.clone());
         let mut badges: Vec<AnyElement> = Vec::new();
-        let badge = |text: String, color: Hsla| {
+        let plain = |text: String| {
             div()
+                .flex_none()
                 .text_xs()
-                .text_color(color)
+                .text_color(muted)
                 .child(text)
                 .into_any_element()
         };
@@ -257,10 +248,10 @@ impl Sidebar {
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(muted);
-                badges.push(badge(count.to_string(), muted));
+                badges.push(crate::ui::chip(count.to_string(), cx).into_any_element());
             }
             RowKind::Folder { count, .. } | RowKind::Remote { count, .. } => {
-                badges.push(badge(count.to_string(), muted))
+                badges.push(plain(count.to_string()))
             }
             RowKind::Branch {
                 is_head,
@@ -270,53 +261,101 @@ impl Sidebar {
                 ..
             } => {
                 if *is_head {
-                    label = label.font_weight(FontWeight::BOLD);
+                    label = label.font_weight(FontWeight::SEMIBOLD);
                 }
                 if *ahead > 0 {
-                    badges.push(badge(format!("↑{ahead}"), theme::ahead(cx)));
+                    badges.push(tint_chip(format!("↑{ahead}"), theme::ahead(cx), cx));
                 }
                 if *behind > 0 {
-                    badges.push(badge(format!("↓{behind}"), theme::behind(cx)));
+                    badges.push(tint_chip(format!("↓{behind}"), theme::behind(cx), cx));
                 }
                 if *upstream_gone {
-                    badges.push(badge("gone".into(), muted));
+                    badges.push(crate::ui::chip("gone", cx).into_any_element());
                 }
             }
             RowKind::Tag {
                 annotated: true, ..
-            } => badges.push(badge("annotated".into(), muted)),
-            RowKind::Stash { index, .. } => badges.push(badge(format!("@{{{index}}}"), muted)),
+            } => badges.push(plain("annotated".into())),
+            RowKind::Stash { index, .. } => badges.push(
+                div()
+                    .flex_none()
+                    .text_xs()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .text_color(muted)
+                    .child(format!("@{{{index}}}"))
+                    .into_any_element(),
+            ),
             RowKind::Worktree {
                 branch,
                 changed,
                 locked,
                 prunable,
+                is_current,
                 ..
             } => {
+                if *is_current {
+                    label = label.font_weight(FontWeight::SEMIBOLD);
+                }
                 if branch.is_none() {
-                    badges.push(badge("detached".into(), muted));
+                    badges.push(crate::ui::chip("detached", cx).into_any_element());
                 }
                 if let Some(n) = changed.filter(|n| *n > 0) {
-                    badges.push(badge(format!("{n} changed"), theme::modified(cx)));
+                    badges.push(tint_chip(format!("{n} changed"), theme::modified(cx), cx));
                 }
                 if *locked {
-                    badges.push(badge("locked".into(), muted));
+                    badges.push(crate::ui::chip("locked", cx).into_any_element());
                 }
                 if *prunable {
-                    badges.push(badge("missing".into(), theme::conflict(cx)));
+                    badges.push(tint_chip("missing".into(), theme::conflict(cx), cx));
                 }
             }
             RowKind::Submodule {
                 initialized: false, ..
-            } => badges.push(badge("not initialized".into(), muted)),
+            } => badges.push(plain("not initialized".into())),
             _ => {}
         }
+
+        let icon_color = if visual.accent { accent } else { muted };
+        let chevron = div()
+            .w(px(14.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when_some(visual.chevron, |d, open| {
+                d.child(
+                    Icon::new(if open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .size(px(12.))
+                    .text_color(muted),
+                )
+            });
+        let icon = visual.icon.map(|name| {
+            div()
+                .w(px(16.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(name).size(px(14.)).text_color(icon_color))
+        });
 
         let repo = self.repo.clone();
         let menu_row = row.clone();
         let tooltip_text: Option<SharedString> = match &row.kind {
             RowKind::Worktree { path, .. } => Some(path.display().to_string().into()),
             RowKind::Stash { message, .. } => Some(message.clone().into()),
+            RowKind::Branch {
+                is_head: true,
+                upstream,
+                ..
+            } => Some(match upstream {
+                Some(up) => format!("Current branch · tracks {up}").into(),
+                None => "Current branch".into(),
+            }),
             _ => None,
         };
         let hover = theme.list_hover;
@@ -328,15 +367,31 @@ impl Sidebar {
             _ => false,
         };
         let (drop_bg, ring) = (theme.drop_target, theme.ring);
+        let is_section = matches!(row.kind, RowKind::Section { .. });
         h_flex()
             .id(SharedString::from(row.key.clone()))
-            .h(px(ROW_HEIGHT))
+            .relative()
+            .h(theme::ROW_H)
             .w_full()
             .gap_1()
-            .pl(px(8. + row.depth as f32 * INDENT))
-            .pr_2()
+            .pl(px(6. + row.depth as f32 * INDENT))
+            .pr(theme::PAD_X)
             .text_sm()
-            .when(selected, |d| d.bg(active))
+            .text_color(fg)
+            .when(is_section && ix > 0, |d| {
+                d.border_t_1().border_color(theme::hairline(cx).opacity(0.6))
+            })
+            .when(selected, |d| {
+                d.bg(active).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.))
+                        .bg(accent),
+                )
+            })
             .when(!selected, |d| d.hover(move |s| s.bg(hover)))
             .when(candidate, |d| d.border_1().border_color(ring.opacity(0.5)))
             .when_some(dnd, |d, (value, target)| {
@@ -360,22 +415,92 @@ impl Sidebar {
                     gpui_kit::component::tooltip::Tooltip::new(t.clone()).build(window, cx)
                 })
             })
-            .child(
-                div()
-                    .w(px(12.))
-                    .flex_none()
-                    .text_xs()
-                    .text_color(glyph_color)
-                    .child(glyph),
-            )
+            .child(chevron)
+            .children(icon)
             .child(label)
-            .children(badges)
+            .child(h_flex().flex_none().gap_1().children(badges))
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 this.click_row(ix, ev, window, cx)
             }))
+            // Mark the row a context menu is about (without revealing it).
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    if let Some(row) = this.rows.get(ix) {
+                        this.selected = Some(row.key.clone());
+                        cx.notify();
+                    }
+                }),
+            )
             .context_menu(move |menu, _, cx| ops::context_menu(&repo, &menu_row, menu, cx))
             .into_any_element()
     }
+}
+
+/// How a row is drawn: an optional expand chevron (`Some(open)`), its icon
+/// and whether the icon uses the accent (current branch / worktree).
+struct RowVisual {
+    chevron: Option<bool>,
+    icon: Option<IconName>,
+    accent: bool,
+}
+
+fn row_visual(kind: &RowKind) -> RowVisual {
+    let (chevron, icon, accent) = match kind {
+        RowKind::Section {
+            section, expanded, ..
+        } => (Some(*expanded), Some(section_icon(*section)), false),
+        RowKind::Folder { expanded, .. } => (
+            Some(*expanded),
+            Some(if *expanded {
+                IconName::FolderOpen
+            } else {
+                IconName::Folder
+            }),
+            false,
+        ),
+        RowKind::Remote { expanded, .. } => (Some(*expanded), Some(IconName::Cloud), false),
+        // The current branch: a check mark (not only a colour) plus semibold.
+        RowKind::Branch { is_head: true, .. } => (None, Some(IconName::Check), true),
+        RowKind::Branch { .. } | RowKind::RemoteBranch { .. } => {
+            (None, Some(IconName::GitBranch), false)
+        }
+        RowKind::Tag { .. } => (None, Some(IconName::Tag), false),
+        RowKind::Stash { .. } => (None, Some(IconName::Archive), false),
+        RowKind::Worktree { is_current, .. } => (None, Some(IconName::FolderGit2), *is_current),
+        RowKind::Submodule { .. } => (None, Some(IconName::Package), false),
+    };
+    RowVisual {
+        chevron,
+        icon,
+        accent,
+    }
+}
+
+fn section_icon(section: tree::Section) -> IconName {
+    match section {
+        tree::Section::Branches => IconName::GitBranch,
+        tree::Section::Remotes => IconName::Cloud,
+        tree::Section::Tags => IconName::Tag,
+        tree::Section::Stashes => IconName::Archive,
+        tree::Section::Worktrees => IconName::FolderGit2,
+        tree::Section::Submodules => IconName::Package,
+    }
+}
+
+/// A small chip tinted with a state colour; the text always carries the
+/// meaning too (`↑2`, `↓1`, `3 changed`).
+fn tint_chip(text: String, color: Hsla, cx: &App) -> AnyElement {
+    div()
+        .flex_none()
+        .px_1p5()
+        .rounded(theme::CHIP_RADIUS)
+        .bg(color.opacity(if theme::is_dark(cx) { 0.18 } else { 0.12 }))
+        .text_xs()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(color)
+        .child(text)
+        .into_any_element()
 }
 
 impl Render for Sidebar {
@@ -386,26 +511,41 @@ impl Render for Sidebar {
             .key_context("Sidebar")
             .track_focus(&self.focus_handle)
             .size_full()
-            .bg(theme.sidebar)
+            .bg(theme::surface_side(cx))
             .text_color(theme.sidebar_foreground)
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx)))
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx)))
             .on_action(cx.listener(|this, _: &Confirm, window, cx| this.confirm(window, cx)))
             .children(drag::render_drop_menu(&self.drop_menu))
             .child(
-                div()
-                    .p_2()
-                    .child(Input::new(&self.filter).small().cleanable(true)),
+                h_flex()
+                    .flex_none()
+                    .h(theme::HEADER_H)
+                    .px_2()
+                    .border_b_1()
+                    .border_color(theme::hairline(cx))
+                    .child(
+                    Input::new(&self.filter)
+                        .small()
+                        .cleanable(true)
+                        .prefix(
+                            Icon::new(IconName::Search)
+                                .size(px(14.))
+                                .text_color(theme.muted_foreground),
+                        ),
+                ),
             )
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .when(empty && !self.filter_text.is_empty(), |d| {
-                        d.p_3()
-                            .text_sm()
-                            .text_color(theme.muted_foreground)
-                            .child("No matches")
+                        d.child(crate::ui::empty_state(
+                            IconName::Search,
+                            "No matches",
+                            Some(format!("Nothing in the sidebar matches “{}”.", self.filter_text).into()),
+                            cx,
+                        ))
                     })
                     .when(!empty, |d| {
                         d.child(

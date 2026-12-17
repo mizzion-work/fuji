@@ -46,12 +46,12 @@ use std::path::PathBuf;
 
 use git_core::commit::CommitOptions;
 use git_core::ops::OpState;
-use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _, DropdownButton};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, ResizableState, Selectable as _, Sizable as _, h_flex,
+    ActiveTheme as _, Disableable as _, Icon, ResizableState, Selectable as _, Sizable as _, h_flex,
     resizable_panel, v_flex, v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -66,6 +66,7 @@ use gpui_kit::{
 use crate::actions::{Confirm, SelectNext, SelectPrevious};
 use crate::diff_view::{DiffSource, DiffView, DiffViewEvent, StagingMode};
 use crate::repo_view::{FileOrigin, GitOp, RepoEvent, RepoView, Selection, push_branch};
+use crate::icons::IconName;
 use crate::theme;
 use commit_box::{
     ButtonState, CommitContext, Concluding, CounterLevel, DraftState, DraftStore, button_state,
@@ -75,7 +76,7 @@ use lists::{FileItem, Row, RowKind, Section, SortMode, ViewMode};
 use menu::{MenuCmd, MenuEntry};
 use selection::{ClickMods, FlatRow, ListSelection};
 
-const ROW_HEIGHT: f32 = 24.;
+const ROW_HEIGHT: f32 = 26.;
 const HEADER_HEIGHT: f32 = 28.;
 const INDENT: f32 = 14.;
 const KEY_CONTEXT: &str = "ChangesList";
@@ -798,57 +799,48 @@ impl ChangesPane {
     // ------------------------------------------------------------- render
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
         let total: usize = Section::ALL.iter().map(|s| self.items[ix(*s)].len()).sum();
         let sort = self.sort;
         let pane = cx.entity().downgrade();
-        h_flex()
-            .h(px(32.))
-            .px_2()
-            .gap_1()
-            .border_b_1()
-            .border_color(theme.border)
+        crate::ui::pane_header("Working Copy", cx)
+            .child(crate::ui::chip(
+                if total == 1 {
+                    "1 change".to_string()
+                } else {
+                    format!("{total} changes")
+                },
+                cx,
+            ))
+            .child(div().flex_1())
             .child(
-                div()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Working Copy"),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(if total == 1 {
-                        "1 change".to_string()
-                    } else {
-                        format!("{total} changes")
-                    }),
-            )
-            .child(
-                Button::new("view-list")
-                    .label("List")
+                ButtonGroup::new("changes-view")
                     .ghost()
                     .xsmall()
-                    .selected(self.view == ViewMode::List)
-                    .tooltip("Show files as a flat list")
-                    .on_click(cx.listener(|this, _, _, cx| this.set_view(ViewMode::List, cx))),
-            )
-            .child(
-                Button::new("view-tree")
-                    .label("Tree")
-                    .ghost()
-                    .xsmall()
-                    .selected(self.view == ViewMode::Tree)
-                    .tooltip("Group files by folder")
-                    .on_click(cx.listener(|this, _, _, cx| this.set_view(ViewMode::Tree, cx))),
+                    .child(
+                        Button::new("view-list")
+                            .icon(Icon::new(IconName::List))
+                            .selected(self.view == ViewMode::List)
+                            .tooltip("Flat list")
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.set_view(ViewMode::List, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("view-tree")
+                            .icon(Icon::new(IconName::ListTree))
+                            .selected(self.view == ViewMode::Tree)
+                            .tooltip("Group by folder")
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.set_view(ViewMode::Tree, cx)),
+                            ),
+                    ),
             )
             .child(
                 Button::new("sort")
-                    .label("Sort")
+                    .icon(Icon::new(IconName::ArrowUpDown))
                     .ghost()
                     .xsmall()
-                    .dropdown_caret(true)
+                    .tooltip(SharedString::from(format!("Sort: {}", sort.label())))
                     .dropdown_menu(move |menu, _, _| {
                         let mut menu = menu;
                         for mode in SortMode::ALL {
@@ -871,26 +863,39 @@ impl ChangesPane {
         let theme = cx.theme();
         let count = self.items[ix(s)].len();
         let collapsed = self.collapsed_sections.contains(&s);
+        let muted = theme.muted_foreground;
         let title_color = if s == Section::Conflicts {
             theme::conflict(cx)
         } else {
             theme.foreground
         };
+        let hover = theme.list_hover;
         let mut row = h_flex()
             .id(SharedString::from(format!("header-{}", s.title())))
             .h(px(HEADER_HEIGHT))
             .flex_none()
-            .px_2()
-            .gap_1()
-            .bg(theme.secondary)
+            .pl(px(6.))
+            .pr(px(6.))
+            .gap_1p5()
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(theme::hairline(cx))
+            .hover(move |st| st.bg(hover))
             .child(
                 div()
-                    .w(px(12.))
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(if collapsed { "▸" } else { "▾" }),
+                    .w(px(14.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(if collapsed {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .size(px(12.))
+                        .text_color(muted),
+                    ),
             )
             .when(s == Section::Conflicts, |d| {
                 d.child(status_badge("U", theme::conflict(cx)))
@@ -902,22 +907,19 @@ impl ChangesPane {
                     .text_color(title_color)
                     .child(s.title()),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(count.to_string()),
-            )
+            .child(crate::ui::chip(count.to_string(), cx))
+            .child(div().flex_1())
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(s, cx)));
         match s {
             Section::Unstaged => {
                 row = row.child(
                     Button::new("stage-all")
+                        .icon(Icon::new(IconName::Plus))
                         .label("Stage All")
                         .ghost()
                         .xsmall()
                         .disabled(count == 0)
+                        .tooltip("Stage every unstaged file")
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.repo
@@ -928,10 +930,12 @@ impl ChangesPane {
             Section::Staged => {
                 row = row.child(
                     Button::new("unstage-all")
+                        .icon(Icon::new(IconName::Minus))
                         .label("Unstage All")
                         .ghost()
                         .xsmall()
                         .disabled(count == 0)
+                        .tooltip("Move every staged file back to unstaged")
                         .on_click(cx.listener(|this, _, window, cx| {
                             cx.stop_propagation();
                             this.repo
@@ -943,7 +947,7 @@ impl ChangesPane {
                 row = row.child(
                     div()
                         .text_xs()
-                        .text_color(theme.muted_foreground)
+                        .text_color(muted)
                         .child("double-click to resolve"),
                 );
             }
@@ -973,16 +977,29 @@ impl ChangesPane {
             theme.list_active.opacity(0.6)
         };
         let hover = theme.list_hover;
+        let accent = theme::accent(cx);
 
         let mut el = h_flex()
             .id(SharedString::from(row.key.clone()))
+            .relative()
             .h(px(ROW_HEIGHT))
             .w_full()
             .gap_1p5()
-            .pl(px(8. + row.depth as f32 * INDENT))
-            .pr_2()
+            .pl(px(6. + row.depth as f32 * INDENT))
+            .pr(theme::PAD_X)
             .text_sm()
-            .when(selected, |d| d.bg(bg))
+            .when(selected, |d| {
+                d.bg(bg).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.))
+                        .when(focused, |d| d.bg(accent))
+                        .when(!focused, |d| d.bg(accent.opacity(0.5))),
+                )
+            })
             .when(!selected, |d| d.hover(move |st| st.bg(hover)));
 
         let mut tooltip: Option<SharedString> = None;
@@ -998,15 +1015,33 @@ impl ChangesPane {
                     .child(
                         div()
                             .id(SharedString::from(format!("chev-{}", row.key)))
-                            .w(px(12.))
+                            .w(px(14.))
                             .flex_none()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(if *expanded { "▾" } else { "▸" })
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Icon::new(if *expanded {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .size(px(12.))
+                                .text_color(muted),
+                            )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.toggle_folder(&key, cx);
                             })),
+                    )
+                    .child(
+                        Icon::new(if *expanded {
+                            IconName::FolderOpen
+                        } else {
+                            IconName::Folder
+                        })
+                        .size(px(14.))
+                        .text_color(muted),
                     )
                     .child(
                         div()
@@ -1053,7 +1088,7 @@ impl ChangesPane {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_weight(FontWeight::MEDIUM)
                             .when(f.state == git_core::status::FileState::Deleted, |d| {
                                 d.line_through()
                             })
@@ -1129,7 +1164,8 @@ impl ChangesPane {
                 div()
                     .h(px(ROW_HEIGHT + 8.))
                     .flex_none()
-                    .px_3()
+                    .pl(px(26.))
+                    .pr(theme::PAD_X)
                     .flex()
                     .items_center()
                     .text_xs()
@@ -1222,20 +1258,24 @@ impl ChangesPane {
         if self.single_selected_file().is_some() {
             return self.diff.clone().into_any_element();
         }
-        let text = match self.selection.len() {
-            0 => "Select a file to see its changes.".to_string(),
-            1 => "Folder selected. Space stages or unstages its files.".to_string(),
-            n => format!("{n} items selected. Space stages or unstages them."),
+        let (icon, title, hint): (IconName, String, &str) = match self.selection.len() {
+            0 => (
+                IconName::FileDiff,
+                "Select a file to see its changes".into(),
+                "Pick one in the lists above.",
+            ),
+            1 => (
+                IconName::Folder,
+                "Folder selected".into(),
+                "Space stages or unstages its files.",
+            ),
+            n => (
+                IconName::Files,
+                format!("{n} items selected"),
+                "Space stages or unstages them.",
+            ),
         };
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(text)
-            .into_any_element()
+        crate::ui::empty_state(icon, title, Some(hint.into()), cx).into_any_element()
     }
 
     fn render_commit_box(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1275,12 +1315,15 @@ impl ChangesPane {
         let can_push = state.can_push;
         let commit_button = Button::new("commit")
             .primary()
+            .flex_1()
+            .icon(Icon::new(IconName::Check))
             .label(state.label.clone())
             .disabled(!state.enabled)
             .tooltip("Commit (⌘↩)")
             .on_click(cx.listener(|this, _, window, cx| this.commit(false, window, cx)));
         let pane = cx.entity().downgrade();
         let commit = DropdownButton::new("commit-dropdown")
+            .w_full()
             .button(commit_button)
             .disabled(!state.enabled)
             .dropdown_menu(move |menu, _, _| {
@@ -1293,43 +1336,49 @@ impl ChangesPane {
                         }),
                 )
             });
+        let note = |text: String, color: Hsla| {
+            div()
+                .text_xs()
+                .text_color(color)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .child(text)
+        };
 
         v_flex()
             .flex_none()
-            .p_2()
-            .gap_1p5()
+            .px(theme::PAD_X)
+            .pt_2p5()
+            .pb(theme::PAD_X)
+            .gap_2()
             .border_t_1()
-            .border_color(theme.border)
+            .border_color(theme::hairline(cx))
+            .bg(theme::surface_side(cx))
             .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.summary).small()))
-                    .child(
-                        div()
-                            .min_w(px(28.))
-                            .text_xs()
-                            .text_color(counter_color)
-                            .when(level != CounterLevel::Normal, |d| {
-                                d.font_weight(FontWeight::BOLD)
-                            })
-                            .child(count.to_string()),
-                    ),
-            )
-            .when_some(counter_hint(level), |d, hint| {
-                d.child(
+                Input::new(&self.summary).small().suffix(
                     div()
+                        .flex_none()
                         .text_xs()
                         .text_color(counter_color)
-                        .child(format!("Summary {hint} characters")),
-                )
+                        .when(level != CounterLevel::Normal, |d| {
+                            d.font_weight(FontWeight::SEMIBOLD)
+                        })
+                        .child(count.to_string()),
+                ),
+            )
+            .when_some(counter_hint(level), |d, hint| {
+                d.child(note(format!("Summary {hint} characters"), counter_color))
             })
             .child(Textarea::new(&self.description).small())
             .child(
                 h_flex()
-                    .gap_3()
+                    .gap_4()
                     .flex_wrap()
+                    .text_sm()
                     .child(
                         Checkbox::new("amend")
+                            .small()
                             .label("Amend")
                             .checked(draft.amend)
                             .on_click(cx.listener(|this, checked: &bool, window, cx| {
@@ -1338,6 +1387,7 @@ impl ChangesPane {
                     )
                     .child(
                         Checkbox::new("signoff")
+                            .small()
                             .label("Sign-off")
                             .checked(draft.signoff)
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -1348,6 +1398,7 @@ impl ChangesPane {
                     )
                     .child(
                         Checkbox::new("no-verify")
+                            .small()
                             .label("Skip hooks")
                             .checked(draft.no_verify)
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
@@ -1357,28 +1408,19 @@ impl ChangesPane {
                             })),
                     ),
             )
-            .when_some(amend_note, |d, note| {
-                d.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme::modified(cx))
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(note),
-                )
+            .when_some(amend_note, |d, text| {
+                d.child(note(text, theme::modified(cx)))
             })
-            .when_some(concluding_note, |d, note| {
-                d.child(div().text_xs().text_color(theme::conflict(cx)).child(note))
+            .when_some(concluding_note, |d, text| {
+                d.child(note(text.to_string(), theme::conflict(cx)))
             })
-            .child(h_flex().justify_end().child(commit))
+            .child(commit)
             .when_some(state.reason, |d, reason| {
                 d.child(
                     div()
                         .text_xs()
                         .text_color(muted)
-                        .flex()
-                        .justify_end()
+                        .text_center()
                         .child(reason),
                 )
             })
@@ -1411,7 +1453,7 @@ impl Render for ChangesPane {
         let commit_box = self.render_commit_box(cx);
         v_flex()
             .size_full()
-            .bg(cx.theme().background)
+            .bg(theme::surface_side(cx))
             .child(self.render_toolbar(cx))
             .child(
                 div().flex_1().min_h_0().child(

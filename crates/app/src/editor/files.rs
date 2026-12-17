@@ -307,6 +307,34 @@ pub fn status_marks(status: &Status) -> StatusMarks {
     out
 }
 
+/// The icon for a file in the tree, the editor tabs and Quick Open, by its
+/// name: code, prose, images, config, or a plain file.
+pub fn file_icon(name: &str) -> crate::icons::IconName {
+    use crate::icons::IconName;
+    let lower = name.to_ascii_lowercase();
+    let ext = lower.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+    match ext {
+        "rs" | "go" | "c" | "h" | "cc" | "cpp" | "hpp" | "js" | "jsx" | "ts" | "tsx" | "mjs"
+        | "py" | "rb" | "java" | "kt" | "swift" | "zig" | "dart" | "sh" | "bash" | "zsh"
+        | "fish" | "lua" | "php" | "cs" | "scala" | "ex" | "exs" | "hs" | "ml" | "sql"
+        | "html" | "css" | "scss" | "vue" | "svelte" => IconName::FileCode,
+        "md" | "markdown" | "txt" | "rst" | "adoc" | "org" => IconName::FileText,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" | "tiff" | "avif" => {
+            IconName::FileImage
+        }
+        "toml" | "json" | "yaml" | "yml" | "ini" | "cfg" | "conf" | "lock" | "xml" | "env" => {
+            IconName::FileCog
+        }
+        _ if lower.starts_with('.') || lower == "makefile" || lower == "dockerfile" => {
+            IconName::FileCog
+        }
+        _ if lower == "license" || lower == "readme" || lower == "changelog" => {
+            IconName::FileText
+        }
+        _ => IconName::File,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -435,5 +463,17 @@ mod tests {
         assert_eq!(marks.files["c.txt"].color, MarkColor::Deleted);
         assert!(!marks.files.contains_key("dir/b.txt"));
         assert!(marks.dirs.contains("dir"));
+    }
+
+    #[test]
+    fn file_icons_by_kind() {
+        use crate::icons::IconName;
+        assert_eq!(file_icon("main.rs"), IconName::FileCode);
+        assert_eq!(file_icon("README.md"), IconName::FileText);
+        assert_eq!(file_icon("LICENSE"), IconName::FileText);
+        assert_eq!(file_icon("logo.PNG"), IconName::FileImage);
+        assert_eq!(file_icon("Cargo.toml"), IconName::FileCog);
+        assert_eq!(file_icon(".gitignore"), IconName::FileCog);
+        assert_eq!(file_icon("notes"), IconName::File);
     }
 }

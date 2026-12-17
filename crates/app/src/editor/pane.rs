@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonGroup, ButtonVariants as _};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState, Position};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{
-    ActiveTheme as _, ResizableState, Sizable as _, WindowExt as _, h_flex, h_resizable,
+    ActiveTheme as _, Icon, ResizableState, Selectable as _, Sizable as _, WindowExt as _, h_flex, h_resizable,
     resizable_panel, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder as _;
@@ -32,10 +32,12 @@ use super::{
 };
 use crate::actions::{Confirm, SelectNext, SelectPrevious};
 use crate::repo_view::{RepoEvent, RepoView};
+use crate::icons::IconName;
 use crate::theme;
 
-const ROW_HEIGHT: f32 = 24.;
 const INDENT: f32 = 14.;
+/// Left padding of the tree rows (before the first chevron column).
+const TREE_PAD: f32 = 6.;
 const PREVIEW_DEBOUNCE: Duration = Duration::from_millis(250);
 
 /// Why a tab shows no editor.
@@ -1085,27 +1087,75 @@ impl FilesPane {
             theme.list_active.opacity(0.6)
         };
         let hover = theme.list_hover;
+        let accent = theme::accent(cx);
+        let guide = theme::hairline(cx);
+        // Indent guides: one hairline per ancestor level, through the
+        // middle of that level's chevron column.
+        let guides = (0..row.depth).map(move |d| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(TREE_PAD + d as f32 * INDENT + 7.))
+                .w(px(1.))
+                .bg(guide)
+        });
+        let slot = |w: f32| {
+            div()
+                .w(px(w))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+        };
         let mut el = h_flex()
             .id(SharedString::from(format!("file-row-{}", row.path)))
-            .h(px(ROW_HEIGHT))
+            .relative()
+            .h(theme::ROW_H)
             .w_full()
             .gap_1()
-            .pl(px(6. + row.depth as f32 * INDENT))
-            .pr_2()
+            .pl(px(TREE_PAD + row.depth as f32 * INDENT))
+            .pr(px(8.))
             .text_sm()
-            .when(selected, |d| d.bg(bg))
+            .children(guides)
+            .when(selected, |d| {
+                d.bg(bg).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.))
+                        .when(focused, |d| d.bg(accent))
+                        .when(!focused, |d| d.bg(accent.opacity(0.5))),
+                )
+            })
             .when(!selected, |d| d.hover(move |s| s.bg(hover)));
         match row.kind {
             RowKind::Dir { expanded } => {
                 let changed = self.marks.dirs.contains(&row.path);
                 el = el
                     .child(
-                        div()
-                            .w(px(12.))
-                            .flex_none()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(if expanded { "▾" } else { "▸" }),
+                        slot(14.).child(
+                            Icon::new(if expanded {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .size(px(12.))
+                            .text_color(muted),
+                        ),
+                    )
+                    .child(
+                        slot(16.).child(
+                            Icon::new(if expanded {
+                                IconName::FolderOpen
+                            } else {
+                                IconName::Folder
+                            })
+                            .size(px(14.))
+                            .text_color(muted),
+                        ),
                     )
                     .child(
                         div()
@@ -1116,22 +1166,28 @@ impl FilesPane {
                             .text_ellipsis()
                             .child(row.name.clone()),
                     )
-                    .when(changed, |d| {
+                    .child(slot(14.).when(changed, |d| {
                         // A dot (not just a colour) for "something changed inside".
                         d.child(
                             div()
-                                .flex_none()
-                                .text_xs()
-                                .text_color(theme::modified(cx))
-                                .child("•"),
+                                .size(px(6.))
+                                .rounded_full()
+                                .bg(theme::modified(cx)),
                         )
-                    });
+                    }));
             }
             RowKind::File => {
                 let mark = self.marks.files.get(&row.path).copied();
                 let open = self.tabs.iter().any(|t| t.path == row.path);
                 el = el
-                    .child(div().w(px(12.)).flex_none())
+                    .child(slot(14.))
+                    .child(
+                        slot(16.).child(
+                            Icon::new(files::file_icon(&row.name))
+                                .size(px(14.))
+                                .text_color(muted),
+                        ),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -1139,24 +1195,20 @@ impl FilesPane {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .when(open, |d| d.font_weight(FontWeight::SEMIBOLD))
+                            .when(open, |d| d.font_weight(FontWeight::MEDIUM))
                             .when(mark.is_some_and(|m| m.color == MarkColor::Deleted), |d| {
                                 d.line_through()
                             })
                             .child(row.name.clone()),
                     )
+                    .child(slot(14.).when_some(mark, |d, m| {
+                        d.text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(mark_color(m, cx))
+                            .child(m.letter)
+                    }))
                     .when_some(mark, |d, m| {
-                        let color = mark_color(m, cx);
-                        d.child(
-                            div()
-                                .flex_none()
-                                .w(px(14.))
-                                .text_xs()
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(color)
-                                .child(m.letter),
-                        )
-                        .tooltip(move |window, cx| {
+                        d.tooltip(move |window, cx| {
                             gpui_kit::component::tooltip::Tooltip::new(m.label()).build(window, cx)
                         })
                     });
@@ -1242,16 +1294,24 @@ impl FilesPane {
             .track_scroll(&self.tree_scroll)
             .into_any_element()
         };
+        let muted = theme.muted_foreground;
         v_flex()
             .size_full()
-            .bg(theme.sidebar)
+            .bg(theme::surface_side(cx))
             .child(
-                div()
+                h_flex()
                     .flex_none()
-                    .p_1p5()
+                    .h(theme::HEADER_H)
+                    .px_2()
                     .border_b_1()
-                    .border_color(theme.border)
-                    .child(Input::new(&self.filter).small().cleanable(true)),
+                    .border_color(theme::hairline(cx))
+                    .child(
+                        Input::new(&self.filter).small().cleanable(true).prefix(
+                            Icon::new(IconName::Search)
+                                .size(px(14.))
+                                .text_color(muted),
+                        ),
+                    ),
             )
             .child(
                 div()
@@ -1282,6 +1342,8 @@ impl FilesPane {
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        let accent = theme::accent(cx);
+        let hairline = theme::hairline(cx);
         let tabs = self.tabs.iter().enumerate().map(|(ix, tab)| {
             let active = self.active == Some(ix);
             let dirty = tab.is_dirty();
@@ -1292,31 +1354,69 @@ impl FilesPane {
             };
             let path: SharedString = tab.path.clone().into();
             let pane = cx.entity().downgrade();
+            let close_hover = theme.secondary_hover;
             h_flex()
                 .id(("editor-tab", tab.id))
+                .relative()
                 .flex_none()
                 .h_full()
-                .px_2()
+                .max_w(px(220.))
+                .pl(theme::PAD_X)
+                .pr_1p5()
                 .gap_1p5()
                 .border_r_1()
-                .border_color(theme.border)
+                .border_color(hairline)
                 .text_sm()
                 .text_color(fg)
                 .cursor_pointer()
-                .when(active, |d| d.bg(theme.background))
+                .when(active, |d| {
+                    d.bg(theme.background).child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .right_0()
+                            .top_0()
+                            .h(px(2.))
+                            .bg(accent),
+                    )
+                })
                 .when(!active, |d| d.hover(|s| s.bg(theme.list_hover)))
-                .child(tab.name().to_string())
+                .child(
+                    Icon::new(files::file_icon(tab.name()))
+                        .size(px(14.))
+                        .text_color(if active { accent } else { theme.muted_foreground }),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(tab.name().to_string()),
+                )
                 .child(
                     div()
                         .id(("editor-tab-close", tab.id))
-                        .w(px(14.))
+                        .size(px(18.))
+                        .flex_none()
                         .flex()
+                        .items_center()
                         .justify_center()
                         .rounded_sm()
-                        .text_xs()
-                        .hover(|s| s.bg(theme.secondary))
+                        .hover(move |s| s.bg(close_hover))
                         // A filled dot for unsaved changes, × otherwise.
-                        .child(if dirty { "●" } else { "×" })
+                        .child(if dirty {
+                            div()
+                                .size(px(8.))
+                                .rounded_full()
+                                .bg(fg)
+                                .into_any_element()
+                        } else {
+                            Icon::new(IconName::Close)
+                                .size(px(12.))
+                                .text_color(theme.muted_foreground)
+                                .into_any_element()
+                        })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.request_close(ix, window, cx);
@@ -1357,42 +1457,81 @@ impl FilesPane {
         h_flex()
             .id("editor-tabs")
             .flex_none()
-            .h(px(32.))
+            .h(theme::HEADER_H)
             .w_full()
             .overflow_x_scroll()
-            .bg(theme.tab_bar)
+            .bg(theme::surface_chrome(cx))
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(hairline)
             .children(tabs)
             .into_any_element()
     }
 
-    fn render_md_switch(&self, ix: usize, mode: MdMode, cx: &mut Context<Self>) -> AnyElement {
+    /// The strip under the tabs: the file's folder path, and for Markdown
+    /// the Edit / Preview / Split switch.
+    fn render_path_bar(&self, ix: usize, mode: Option<MdMode>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        let tab = &self.tabs[ix];
+        let dir = files::parent(&tab.path);
+        let crumbs: Vec<String> = dir
+            .split('/')
+            .filter(|p| !p.is_empty())
+            .map(str::to_string)
+            .chain(std::iter::once(tab.name().to_string()))
+            .collect();
+        let last = crumbs.len().saturating_sub(1);
+        let muted = theme.muted_foreground;
+        let fg = theme.foreground;
         h_flex()
             .flex_none()
+            .h(px(30.))
+            .pl(theme::PAD_X)
+            .pr_2()
             .gap_1()
-            .px_2()
-            .py_1()
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(theme::hairline(cx))
+            .bg(theme.background)
+            .text_xs()
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .overflow_hidden()
+                    .children(crumbs.into_iter().enumerate().flat_map(move |(i, part)| {
+                        let sep = (i > 0).then(|| {
+                            Icon::new(IconName::ChevronRight)
+                                .size(px(10.))
+                                .text_color(muted)
+                                .into_any_element()
+                        });
+                        let text = div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_color(if i == last { fg } else { muted })
+                            .child(part)
+                            .into_any_element();
+                        sep.into_iter().chain(std::iter::once(text))
+                    })),
+            )
+            .when_some(mode, |d, mode| d.child(self.render_md_switch(ix, mode, cx)))
+            .into_any_element()
+    }
+
+    fn render_md_switch(&self, ix: usize, mode: MdMode, cx: &mut Context<Self>) -> AnyElement {
+        ButtonGroup::new(("md-mode", ix))
+            .ghost()
+            .xsmall()
             .children(MdMode::ALL.into_iter().map(|m| {
-                let selected = m == mode;
-                div()
-                    .id(m.label())
-                    .px_2()
-                    .py_0p5()
-                    .rounded_sm()
-                    .text_xs()
-                    .cursor_pointer()
-                    .when(selected, |d| {
-                        d.bg(theme.secondary)
-                            .text_color(theme.foreground)
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(!selected, |d| d.text_color(theme.muted_foreground))
+                Button::new(m.label())
+                    .icon(Icon::new(match m {
+                        MdMode::Edit => IconName::FileCode,
+                        MdMode::Preview => IconName::Eye,
+                        MdMode::Split => IconName::Columns2,
+                    }))
+                    .label(m.label())
+                    .selected(m == mode)
                     .on_click(cx.listener(move |this, _, _, cx| this.set_md_mode(ix, m, cx)))
-                    .child(m.label())
             }))
             .into_any_element()
     }
@@ -1403,7 +1542,6 @@ impl FilesPane {
         notice: &DiskNotice,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
         let (text, primary): (&str, &str) = match notice {
             DiskNotice::Changed(_) => ("Changed on disk", "Reload"),
             DiskNotice::Deleted => ("Deleted on disk", "Close"),
@@ -1412,17 +1550,22 @@ impl FilesPane {
         h_flex()
             .flex_none()
             .gap_2()
-            .px_2()
-            .py_1()
+            .h(px(34.))
+            .px(theme::PAD_X)
             .border_b_1()
-            .border_color(theme.border)
-            .bg(theme::modified(cx).opacity(0.15))
+            .border_color(theme::hairline(cx))
+            .bg(theme::modified(cx).opacity(0.12))
             .text_sm()
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("⚠"))
+            .child(
+                Icon::new(IconName::TriangleAlert)
+                    .size(px(14.))
+                    .text_color(theme::modified(cx)),
+            )
             .child(div().flex_1().child(text))
             .child(
                 Button::new("disk-primary")
-                    .small()
+                    .xsmall()
+                    .primary()
                     .label(primary)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if deleted {
@@ -1434,7 +1577,8 @@ impl FilesPane {
             )
             .child(
                 Button::new("disk-keep")
-                    .small()
+                    .xsmall()
+                    .ghost()
                     .label("Keep mine")
                     .on_click(cx.listener(move |this, _, _, cx| this.keep_mine(ix, cx))),
             )
@@ -1460,7 +1604,7 @@ impl FilesPane {
                 )
                 .into_any_element(),
             Content::Text(doc) => {
-                let border = cx.theme().border;
+                let border = theme::hairline(cx);
                 let editor = div()
                     .flex_1()
                     .min_w_0()
@@ -1470,6 +1614,7 @@ impl FilesPane {
                 let Some(md) = &doc.markdown else {
                     return v_flex()
                         .size_full()
+                        .child(self.render_path_bar(ix, None, cx))
                         .when_some(doc.disk.as_ref(), |d, n| {
                             d.child(self.render_disk_bar(ix, n, cx))
                         })
@@ -1484,12 +1629,12 @@ impl FilesPane {
                     .w_full()
                     .when(mode.shows_editor(), |d| d.child(editor))
                     .when(mode == MdMode::Split, |d| {
-                        d.child(div().w(px(1.)).h_full().bg(border))
+                        d.child(div().w(px(1.)).h_full().flex_none().bg(border))
                     })
                     .when(mode.shows_preview(), |d| d.child(preview));
                 v_flex()
                     .size_full()
-                    .child(self.render_md_switch(ix, mode, cx))
+                    .child(self.render_path_bar(ix, Some(mode), cx))
                     .when_some(doc.disk.as_ref(), |d, n| {
                         d.child(self.render_disk_bar(ix, n, cx))
                     })
@@ -1525,16 +1670,31 @@ impl FilesPane {
             .flex_1()
             .min_w_0()
             .h_full()
-            .px_4()
-            .py_2()
-            .child(view)
+            .pl(px(28.))
+            .pr(px(20.))
+            .pt_4()
+            // A comfortable reading width on wide windows.
+            .child(div().size_full().max_w(px(860.)).child(view))
             .into_any_element()
     }
 
     fn render_editor_area(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let body = match self.active {
             Some(ix) if ix < self.tabs.len() => self.render_content(ix, cx),
-            _ => empty_text("Open a file from the tree, or press ⌘P to find one.", cx),
+            _ => {
+                let muted = cx.theme().muted_foreground;
+                crate::ui::empty_state(IconName::Files, "No file open", None, cx)
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .text_xs()
+                            .text_color(muted)
+                            .child("Pick a file in the tree, or press")
+                            .child(crate::ui::kbd("⌘P", cx))
+                            .child("to find one."),
+                    )
+                    .into_any_element()
+            }
         };
         v_flex()
             .key_context(EDITOR_CONTEXT)
@@ -1553,6 +1713,7 @@ fn empty_text(text: impl Into<SharedString>, cx: &App) -> AnyElement {
         .items_center()
         .justify_center()
         .text_sm()
+        .text_align(gpui_kit::TextAlign::Center)
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
         .into_any_element()
