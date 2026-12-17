@@ -64,6 +64,8 @@ pub struct AppState {
     pub sidebar_width: f32,
     pub sidebar_collapsed: bool,
     pub detail_width: f32,
+    /// The right-hand details panel is hidden.
+    pub details_collapsed: bool,
     pub theme: ThemePref,
     /// Pane preferences. A malformed value falls back to defaults on its own
     /// without losing the rest of the file.
@@ -142,6 +144,7 @@ impl Default for AppState {
             sidebar_width: 260.0,
             sidebar_collapsed: false,
             detail_width: 420.0,
+            details_collapsed: false,
             theme: ThemePref::System,
             ui: UiPrefs::default(),
             tab_groups: Vec::new(),

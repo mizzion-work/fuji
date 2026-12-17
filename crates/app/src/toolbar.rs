@@ -219,6 +219,30 @@ fn dispatch<A: Action + Clone>(
     }
 }
 
+/// A show/hide toggle for one of the window's panels: accent-coloured and
+/// selected while the panel is shown, so the same button closes it again.
+fn panel_toggle<A: Action + Clone>(
+    id: &'static str,
+    icon_name: IconName,
+    open: bool,
+    (hide, show): (&'static str, &'static str),
+    action: &A,
+    focus: &FocusHandle,
+    cx: &App,
+) -> Button {
+    Button::new(id)
+        .ghost()
+        .small()
+        .icon(Icon::new(icon_name).text_color(if open {
+            theme::accent(cx)
+        } else {
+            cx.theme().muted_foreground
+        }))
+        .selected(open)
+        .tooltip_with_action(if open { hide } else { show }, action, Some("RepoView"))
+        .on_click(dispatch(focus, action.clone()))
+}
+
 /// A thin vertical divider between toolbar groups.
 fn divider(cx: &App) -> impl IntoElement {
     div().w(px(1.)).h(px(18.)).mx_1().bg(theme::hairline(cx))
@@ -420,29 +444,34 @@ pub fn render(
     let right = h_flex()
         .gap_0p5()
         .items_center()
-        .child(
-            Button::new("tb-terminal")
-                .ghost()
-                .small()
-                .icon(
-                    Icon::new(IconName::SquareTerminal).text_color(if terminal_open {
-                        theme::accent(cx)
-                    } else {
-                        cx.theme().muted_foreground
-                    }),
-                )
-                .selected(terminal_open)
-                .tooltip_with_action(
-                    if terminal_open {
-                        "Hide Terminal"
-                    } else {
-                        "Show Terminal"
-                    },
-                    &ToggleTerminal,
-                    Some("RepoView"),
-                )
-                .on_click(dispatch(&focus, ToggleTerminal)),
-        )
+        .child(panel_toggle(
+            "tb-sidebar",
+            IconName::PanelLeft,
+            view.sidebar_visible(),
+            ("Hide Sidebar", "Show Sidebar"),
+            &ToggleSidebar,
+            &focus,
+            cx,
+        ))
+        .child(panel_toggle(
+            "tb-terminal",
+            IconName::PanelBottom,
+            terminal_open,
+            ("Hide Terminal", "Show Terminal"),
+            &ToggleTerminal,
+            &focus,
+            cx,
+        ))
+        .child(panel_toggle(
+            "tb-details",
+            IconName::PanelRight,
+            view.detail_visible(),
+            ("Hide Details", "Show Details"),
+            &ToggleDetails,
+            &focus,
+            cx,
+        ))
+        .child(divider(cx))
         .child(
             icon_button(
                 "tb-palette",

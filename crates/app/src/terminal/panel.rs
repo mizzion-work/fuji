@@ -27,6 +27,7 @@ use super::{
 };
 use crate::icons::IconName;
 use crate::repo_view::{RepoEvent, RepoView};
+use crate::actions::ToggleTerminal;
 
 /// Label for the worktree that contains `cwd`: its branch, `detached
 /// <short>` or its folder name; the folder name of `cwd` when no worktree
@@ -565,6 +566,16 @@ impl Render for TerminalPanel {
                     .selected(self.show_agents)
                     .tooltip("Overview of every terminal and agent")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_agents(cx))),
+            )
+            .child(
+                Button::new("terminal-hide")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::PanelBottomClose))
+                    .tooltip_with_action("Hide Terminal", &ToggleTerminal, Some("RepoView"))
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(ToggleTerminal), cx);
+                    }),
             );
 
         let body = if self.show_agents {

@@ -164,6 +164,7 @@ pub struct PaneLayout {
     pub sidebar_width: f32,
     pub detail_width: f32,
     pub sidebar_visible: bool,
+    pub detail_visible: bool,
 }
 
 pub struct RepoView {
@@ -173,6 +174,7 @@ pub struct RepoView {
     layout: Entity<ResizableState>,
     initial: PaneLayout,
     sidebar_visible: bool,
+    detail_visible: bool,
     sidebar: Entity<Sidebar>,
     graph: Entity<GraphPane>,
     changes: Entity<ChangesPane>,
@@ -246,6 +248,7 @@ impl RepoView {
             layout: cx.new(|_| ResizableState::default()),
             initial: layout,
             sidebar_visible: layout.sidebar_visible,
+            detail_visible: layout.detail_visible,
             sidebar,
             graph,
             changes,
@@ -367,21 +370,28 @@ impl RepoView {
     pub fn pane_sizes(&self, cx: &App) -> PaneSizes {
         let sizes = self.layout.read(cx).sizes();
         let get = |i: usize| sizes.get(i).map(|p| f32::from(*p)).filter(|w| *w > 0.0);
-        if self.sidebar_visible {
-            PaneSizes {
-                sidebar: get(0),
-                detail: get(2),
-            }
-        } else {
-            PaneSizes {
-                sidebar: None,
-                detail: get(2),
-            }
+        PaneSizes {
+            sidebar: if self.sidebar_visible { get(0) } else { None },
+            detail: if self.detail_visible { get(2) } else { None },
         }
+    }
+
+    pub fn sidebar_visible(&self) -> bool {
+        self.sidebar_visible
     }
 
     pub fn set_sidebar_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
         self.sidebar_visible = visible;
+        cx.notify();
+    }
+
+    /// Whether the right-hand details panel is shown.
+    pub fn detail_visible(&self) -> bool {
+        self.detail_visible
+    }
+
+    pub fn set_detail_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.detail_visible = visible;
         cx.notify();
     }
 
@@ -974,6 +984,7 @@ impl Render for RepoView {
                     .size(px(self.initial.detail_width))
                     .size_range(px(300.)..px(1600.))
                     .fixed()
+                    .visible(self.detail_visible)
                     .child(
                         div()
                             .size_full()

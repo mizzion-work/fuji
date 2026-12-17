@@ -545,6 +545,7 @@ impl Workspace {
             sidebar_width: self.state.sidebar_width,
             detail_width: self.state.detail_width,
             sidebar_visible: !self.state.sidebar_collapsed,
+            detail_visible: !self.state.details_collapsed,
         };
         let net = self.net.clone();
         let view = cx.new(|cx| RepoView::new(repo, net, layout, window, cx));
@@ -1152,6 +1153,16 @@ impl Workspace {
         self.schedule_save(cx);
     }
 
+    fn toggle_details(&mut self, _: &ToggleDetails, _: &mut Window, cx: &mut Context<Self>) {
+        self.state.details_collapsed = !self.state.details_collapsed;
+        let visible = !self.state.details_collapsed;
+        for tab in &self.tabs {
+            tab.view
+                .update(cx, |rv, cx| rv.set_detail_visible(visible, cx));
+        }
+        self.schedule_save(cx);
+    }
+
     fn toggle_appearance(
         &mut self,
         _: &ToggleAppearance,
@@ -1639,6 +1650,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::install_command))
             .on_action(cx.listener(|this, _: &CloseTab, w, cx| this.close_tab(this.active, w, cx)))
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::toggle_details))
             .on_action(cx.listener(Self::toggle_appearance))
             .on_action(cx.listener(|this, _: &NextTab, w, cx| this.step_tab(1, w, cx)))
             .on_action(cx.listener(|this, _: &PreviousTab, w, cx| this.step_tab(-1, w, cx)))
