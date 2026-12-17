@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::error::{Error, Result};
@@ -192,8 +192,15 @@ pub fn split_nul(s: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Upper bound on the bytes of path arguments passed on one command line.
-/// macOS allows ~1 MiB of argv + environment; stay well below it.
-pub(crate) const MAX_PATH_ARG_BYTES: usize = 96 * 1024;
+/// macOS allows ~1 MiB of argv + environment; stay well below it. Windows
+/// allows 32,767 characters for the whole command line.
+pub(crate) const MAX_PATH_ARG_BYTES: usize = if cfg!(windows) { 24 * 1024 } else { 96 * 1024 };
+
+/// What one path argument adds to the command line: the path and a space,
+/// and on Windows the quotes around a path with spaces.
+fn arg_cost(path: &str) -> usize {
+    path.len() + if cfg!(windows) { 3 } else { 1 }
+}
 
 /// Splits `paths` into consecutive chunks whose combined length stays under
 /// [`MAX_PATH_ARG_BYTES`], for subcommands without `--pathspec-from-file`
@@ -204,7 +211,7 @@ pub(crate) fn path_chunks<S: AsRef<str>>(paths: &[S]) -> Vec<&[S]> {
     let mut start = 0;
     let mut bytes = 0;
     for (i, p) in paths.iter().enumerate() {
-        let n = p.as_ref().len() + 1;
+        let n = arg_cost(p.as_ref());
         if i > start && bytes + n > MAX_PATH_ARG_BYTES {
             out.push(&paths[start..i]);
             start = i;
@@ -214,6 +221,29 @@ pub(crate) fn path_chunks<S: AsRef<str>>(paths: &[S]) -> Vec<&[S]> {
     }
     out.push(&paths[start..]);
     out
+}
+
+/// `std::fs::canonicalize` without the `\\?\` prefix it adds on Windows,
+/// which git and most programs don't accept. Elsewhere the same call.
+pub fn canonicalize(path: &Path) -> std::io::Result<PathBuf> {
+    std::fs::canonicalize(path).map(|p| plain_path(&p))
+}
+
+/// `\\?\C:\x` as `C:\x` and `\\?\UNC\host\share` as `\\host\share`
+/// on Windows; other paths unchanged.
+pub fn plain_path(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if cfg!(windows) {
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\")
+            && rest.as_bytes().get(1) == Some(&b':')
+        {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
 }
 
 /// Paths joined NUL-terminated, for `--pathspec-from-file=- --pathspec-file-nul`.
@@ -280,5 +310,17 @@ mod tests {
         let huge = vec!["x".repeat(MAX_PATH_ARG_BYTES + 5), "y".into()];
         assert_eq!(path_chunks(&huge).len(), 2);
         assert_eq!(nul_join(&small), b"a\0b\0");
+    }
+
+    #[test]
+    fn plain_paths() {
+        let p = |s: &str| plain_path(Path::new(s));
+        if cfg!(windows) {
+            assert_eq!(p(r"\\?\C:\x\y"), PathBuf::from(r"C:\x\y"));
+            assert_eq!(p(r"\\?\UNC\host\share\x"), PathBuf::from(r"\\host\share\x"));
+        }
+        assert_eq!(p("/tmp/x"), PathBuf::from("/tmp/x"));
+        let here = canonicalize(Path::new(".")).unwrap();
+        assert!(!here.to_string_lossy().starts_with(r"\\?\"));
     }
 }

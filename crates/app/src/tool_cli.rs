@@ -467,7 +467,7 @@ fn scope_of(arg: &ScopeArg, cwd: &Path) -> Result<Scope, String> {
         ScopeArg::File(f) => Scope::File(absolute(f, cwd)),
         ScopeArg::Repo(d) => {
             let dir = absolute(d, cwd);
-            let dir = std::fs::canonicalize(&dir)
+            let dir = git_core::cli::canonicalize(&dir)
                 .map_err(|e| format!("{}: {}", dir.display(), e.to_string().to_lowercase()))?;
             let root = crate::cli::repo_root(&dir)
                 .ok_or_else(|| format!("{} is not inside a git repository", dir.display()))?;

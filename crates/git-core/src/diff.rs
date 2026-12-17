@@ -1670,7 +1670,13 @@ mod tests {
     #[test]
     fn read_blob_specs() {
         let t = TestRepo::new();
-        let c = t.commit("one", &[("img.png", "v1"), ("1:odd", "o")]);
+        // `1:odd` looks like an index stage spec; Windows has no `:` in
+        // file names.
+        let mut files = vec![("img.png", "v1")];
+        if cfg!(unix) {
+            files.push(("1:odd", "o"));
+        }
+        let c = t.commit("one", &files);
         t.write("img.png", "v2");
         t.git(&["add", "img.png"]);
         t.write("img.png", "v3");
@@ -1698,12 +1704,14 @@ mod tests {
                 .unwrap(),
             b"v1"
         );
-        assert_eq!(
-            read_blob(&t.repo, &BlobSpec::Index("1:odd".into()))
-                .unwrap()
-                .unwrap(),
-            b"o"
-        );
+        if cfg!(unix) {
+            assert_eq!(
+                read_blob(&t.repo, &BlobSpec::Index("1:odd".into()))
+                    .unwrap()
+                    .unwrap(),
+                b"o"
+            );
+        }
         assert_eq!(
             read_blob(&t.repo, &BlobSpec::Head("missing".into())).unwrap(),
             None
@@ -1719,6 +1727,8 @@ mod tests {
         );
     }
 
+    /// Unix only: uses file names Windows doesn't allow (`*`, `"`, `:`, tabs).
+    #[cfg(unix)]
     #[test]
     fn real_git_edge_cases_round_trip() {
         let t = TestRepo::new();

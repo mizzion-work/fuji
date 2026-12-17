@@ -773,6 +773,8 @@ mod tests {
         assert_eq!(changes(&cached(&t)), vec!["+Y"]);
     }
 
+    /// Unix only: uses file names Windows doesn't allow (`*`, `"`, `:`, tabs).
+    #[cfg(unix)]
     #[test]
     fn stage_part_of_new_untracked_file() {
         let t = TestRepo::new();
@@ -1046,6 +1048,8 @@ mod tests {
         assert!(stage_lines(&t.repo, &b, &LineSelection::whole_hunk(0)).is_err());
     }
 
+    /// Unix only: uses file names Windows doesn't allow (`*`, `"`, `:`, tabs).
+    #[cfg(unix)]
     #[test]
     fn file_level_operations() {
         let t = TestRepo::new();

@@ -1225,7 +1225,7 @@ impl Workspace {
             return;
         };
         let exe = match std::env::current_exe() {
-            Ok(e) => e.canonicalize().unwrap_or(e),
+            Ok(e) => git_core::cli::canonicalize(&e).unwrap_or(e),
             Err(e) => {
                 window.push_notification(
                     Notification::error(e.to_string()).title("Install 'fuji' Command"),

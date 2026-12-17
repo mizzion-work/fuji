@@ -372,15 +372,17 @@ mod tests {
         );
         t.git(&["reset", "-q", "--hard"]);
 
-        // Paths are literal, not globs.
-        t.commit("globby", &[("x*.txt", "1\n"), ("xy.txt", "1\n")]);
-        t.write("x*.txt", "2\n");
-        t.write("xy.txt", "2\n");
-        save(&t.repo, None, false, false, &["x*.txt"])
-            .unwrap()
-            .unwrap();
-        assert_eq!(t.read("xy.txt"), "2\n");
-        assert_eq!(t.read("x*.txt"), "1\n");
+        // Paths are literal, not globs. (Windows has no `*` in file names.)
+        if cfg!(unix) {
+            t.commit("globby", &[("x*.txt", "1\n"), ("xy.txt", "1\n")]);
+            t.write("x*.txt", "2\n");
+            t.write("xy.txt", "2\n");
+            save(&t.repo, None, false, false, &["x*.txt"])
+                .unwrap()
+                .unwrap();
+            assert_eq!(t.read("xy.txt"), "2\n");
+            assert_eq!(t.read("x*.txt"), "1\n");
+        }
     }
 
     #[test]
@@ -470,11 +472,12 @@ mod tests {
     fn save_many_paths_via_stdin() {
         let t = repo();
         let mut files = Vec::new();
-        for i in 0..600 {
-            files.push(format!(
-                "{}/file number {i:04}.txt",
-                "long directory name ".repeat(9)
-            ));
+        // Short enough for Windows' 260-character path limit, numerous
+        // enough to pass the command line limit.
+        let dir = "long directory name ".repeat(4);
+        let n = crate::cli::MAX_PATH_ARG_BYTES / dir.len() + 100;
+        for i in 0..n {
+            files.push(format!("{dir}/file number {i:04}.txt"));
         }
         // More path bytes than fit on one command line.
         let refs: Vec<(&str, &str)> = files.iter().map(|f| (f.as_str(), "1\n")).collect();

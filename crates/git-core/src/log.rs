@@ -1406,6 +1406,8 @@ mod tests {
         assert!(log(&t.repo, &bad).is_err());
     }
 
+    /// Unix only: uses file names Windows doesn't allow (`*`, `"`, `:`, tabs).
+    #[cfg(unix)]
     #[test]
     fn details_of_root_normal_merge_and_rename() {
         let t = TestRepo::new();

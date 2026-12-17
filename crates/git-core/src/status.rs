@@ -424,6 +424,8 @@ mod tests {
         assert_eq!(s.unstaged().len(), 1);
     }
 
+    /// Unix only: uses file names Windows doesn't allow (`*`, `"`, `:`, tabs).
+    #[cfg(unix)]
     #[test]
     fn modified_deleted_untracked_with_odd_names() {
         let t = TestRepo::new();

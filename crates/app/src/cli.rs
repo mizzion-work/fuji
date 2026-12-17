@@ -82,7 +82,7 @@ pub fn resolve(arg: &Path, cwd: &Path) -> Result<PathBuf, String> {
     } else {
         cwd.join(arg)
     };
-    let canon = std::fs::canonicalize(&abs)
+    let canon = git_core::cli::canonicalize(&abs)
         .map_err(|e| format!("{}: {}", abs.display(), e.to_string().to_lowercase()))?;
     let dir = if canon.is_dir() {
         canon
@@ -332,7 +332,7 @@ mod tests {
     #[test]
     fn resolves_paths_to_repo_roots() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().canonicalize().unwrap();
+        let root = git_core::cli::canonicalize(tmp.path()).unwrap();
         let repo = root.join("proj");
         std::fs::create_dir_all(repo.join(".git")).unwrap();
         std::fs::create_dir_all(repo.join("src/deep")).unwrap();

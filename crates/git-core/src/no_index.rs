@@ -160,7 +160,7 @@ fn diff_files(sides: &Sides, opts: &DiffOptions) -> Result<Vec<FileDiff>> {
         if is_null(p) {
             p.to_path_buf()
         } else {
-            std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
+            crate::cli::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())
         }
     };
     let (left, right) = (resolve(&sides.left), resolve(&sides.right));
@@ -254,7 +254,7 @@ fn diff_dirs(sides: &Sides, opts: &DiffOptions) -> Result<Vec<FileDiff>> {
             copy_resolved(p, &dst).map_err(io)?;
             Ok(dst)
         } else {
-            std::fs::canonicalize(p).map_err(io)
+            crate::cli::canonicalize(p).map_err(io)
         }
     };
     let left = place(&sides.left, "left")?;
@@ -437,7 +437,7 @@ mod tests {
     #[test]
     fn side_files_point_at_the_real_files() {
         let tmp = tempfile::tempdir().unwrap();
-        let d = std::fs::canonicalize(tmp.path()).unwrap();
+        let d = crate::cli::canonicalize(tmp.path()).unwrap();
         let (l, r) = (d.join("l"), d.join("r"));
         std::fs::create_dir_all(&l).unwrap();
         std::fs::create_dir_all(&r).unwrap();

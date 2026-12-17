@@ -634,6 +634,8 @@ mod tests {
         assert!(branches_containing(&t.repo, "nope").is_err());
     }
 
+    /// Unix only: uses file names Windows doesn't allow (`*`, `"`, `:`, tabs).
+    #[cfg(unix)]
     #[test]
     fn checkout_file_version_restores_and_stages() {
         let t = TestRepo::new();
