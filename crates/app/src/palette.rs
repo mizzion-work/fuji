@@ -17,9 +17,9 @@
 
 use std::rc::Rc;
 
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::{ActiveTheme as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable as _,
@@ -28,6 +28,7 @@ use gpui_kit::{
 };
 
 use crate::actions::{CommandEntry, all_commands};
+use crate::icons::IconName;
 use crate::repo_view::RepoView;
 
 /// Max rows shown at once.
@@ -104,7 +105,12 @@ fn show(target: Option<FocusHandle>, window: &mut Window, cx: &mut App) {
     let input = pane.read(cx).input.clone();
     input.update(cx, |s, cx| s.focus(window, cx));
     window.open_dialog(cx, move |dialog, _, _| {
-        dialog.w(px(560.)).close_button(false).child(pane.clone())
+        dialog
+            .w(px(600.))
+            .p_0()
+            .margin_top(px(96.))
+            .close_button(false)
+            .child(pane.clone())
     });
 }
 
@@ -161,9 +167,22 @@ impl PalettePane {
     }
 }
 
+impl PalettePane {
+    /// Moves the highlighted row by `delta`, wrapping at the ends.
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let n = self.matches.len().min(MAX_ROWS);
+        if n > 0 {
+            self.selected = (self.selected as isize + delta).rem_euclid(n as isize) as usize;
+            cx.notify();
+        }
+    }
+}
+
 impl Render for PalettePane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let accent = crate::theme::accent(cx);
         let rows =
             self.matches
                 .iter()
@@ -176,42 +195,119 @@ impl Render for PalettePane {
                         Some(t) => Kbd::binding_for_action_in(&*action, t, window),
                         None => Kbd::binding_for_action(&*action, None, window),
                     };
+                    let selected = row == self.selected;
                     h_flex()
                         .id(("palette-row", ix))
-                        .h(px(30.))
-                        .px_2()
-                        .gap_2()
-                        .rounded_md()
+                        .relative()
+                        .h(px(32.))
+                        .px_3()
+                        .gap_3()
+                        .items_center()
+                        .rounded(px(6.))
                         .text_sm()
-                        .when(row == self.selected, |d| d.bg(theme.list_active))
-                        .hover(|s| s.bg(theme.list_hover))
+                        .when(selected, |d| {
+                            d.bg(theme.list_active).child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top(px(7.))
+                                    .bottom(px(7.))
+                                    .w(px(2.))
+                                    .rounded_full()
+                                    .bg(accent),
+                            )
+                        })
+                        .when(!selected, |d| d.hover(|s| s.bg(theme.list_hover)))
                         .child(
                             div()
-                                .w(px(84.))
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .text_color(theme.foreground)
+                                .child(entry.name),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
                                 .text_xs()
-                                .text_color(theme.muted_foreground)
+                                .text_color(muted)
                                 .child(entry.category),
                         )
-                        .child(div().flex_1().child(entry.name))
-                        .when_some(kbd, |d, k| d.child(k))
+                        .child(
+                            div()
+                                .flex_none()
+                                .w(px(112.))
+                                .flex()
+                                .justify_end()
+                                .when_some(kbd, |d, k| d.child(k)),
+                        )
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.run(ix, window, cx)
                         }))
                 });
         let empty = self.matches.is_empty();
+        let count = self.matches.len();
+        let hint = |keys: &'static str, what: &'static str| {
+            h_flex()
+                .gap_1()
+                .items_center()
+                .child(crate::ui::kbd(keys, cx))
+                .child(div().child(what))
+        };
         v_flex()
-            .gap_2()
-            .child(Input::new(&self.input).cleanable(true))
-            .child(v_flex().children(rows))
-            .when(empty, |d| {
-                d.child(
-                    div()
-                        .p_2()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child(SharedString::from("No commands")),
-                )
-            })
+            .overflow_hidden()
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                this.step(1, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                this.step(-1, cx);
+                cx.stop_propagation();
+            }))
+            .child(
+                div().p_2().child(
+                    Input::new(&self.input)
+                        .appearance(false)
+                        .prefix(
+                            Icon::new(IconName::Search)
+                                .size(px(16.))
+                                .text_color(muted)
+                                .mr_1(),
+                        )
+                        .cleanable(true),
+                ),
+            )
+            .child(div().h(px(1.)).bg(crate::theme::hairline(cx)))
+            .child(v_flex().p_1p5().gap_px().children(rows).when(empty, |d| {
+                d.child(div().h(px(120.)).child(crate::ui::empty_state(
+                    IconName::Search,
+                    "No matching commands",
+                    None,
+                    cx,
+                )))
+            }))
+            .child(
+                h_flex()
+                    .h(px(32.))
+                    .px_3()
+                    .gap_4()
+                    .items_center()
+                    .border_t_1()
+                    .border_color(crate::theme::hairline(cx))
+                    .bg(crate::theme::surface_side(cx))
+                    .text_xs()
+                    .text_color(muted)
+                    .child(hint("↑↓", "Navigate"))
+                    .child(hint("↵", "Run"))
+                    .child(hint("esc", "Close"))
+                    .child(div().flex_1())
+                    .child(div().child(SharedString::from(match count {
+                        1 => "1 command".to_string(),
+                        n => format!("{n} commands"),
+                    }))),
+            )
     }
 }
 

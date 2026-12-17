@@ -51,6 +51,7 @@ gpui_kit::assets::icon_assets!(
         RotateCcw,
         Layers,
         ListTree,
+        Monitor,
         Rows2,
         ScrollText,
         Sparkles,

@@ -101,3 +101,60 @@ pub fn kbd(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
 }
+
+/// App shell: the recessed track of a segmented control. Add
+/// [`shell_segment`]s as children.
+pub fn shell_segment_track(
+    id: impl Into<gpui_kit::ElementId>,
+    cx: &App,
+) -> gpui_kit::Stateful<Div> {
+    use gpui_kit::InteractiveElement as _;
+    h_flex()
+        .id(id)
+        .h(px(28.))
+        .p(px(2.))
+        .gap(px(2.))
+        .items_center()
+        .rounded(px(7.))
+        .bg(theme::surface_raised(cx))
+        .border_1()
+        .border_color(theme::hairline(cx))
+}
+
+/// App shell: one segment of a segmented control (icon + label); the
+/// selected one is raised on the track with an accent icon. The caller adds
+/// `on_click` / `tooltip`.
+pub fn shell_segment(
+    id: impl Into<gpui_kit::ElementId>,
+    icon: IconName,
+    label: impl Into<SharedString>,
+    selected: bool,
+    cx: &App,
+) -> gpui_kit::Stateful<Div> {
+    use gpui_kit::InteractiveElement as _;
+    let theme = cx.theme();
+    let (fg, muted, raised) = (theme.foreground, theme.muted_foreground, theme.background);
+    h_flex()
+        .id(id)
+        .h_full()
+        .px_2p5()
+        .gap_1p5()
+        .items_center()
+        .rounded(px(5.))
+        .text_sm()
+        .when(selected, |d| {
+            d.bg(raised)
+                .shadow_xs()
+                .text_color(fg)
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+        })
+        .when(!selected, |d| {
+            d.text_color(muted).hover(move |s| s.text_color(fg))
+        })
+        .child(Icon::new(icon).size(px(14.)).text_color(if selected {
+            theme::accent(cx)
+        } else {
+            muted
+        }))
+        .child(label.into())
+}

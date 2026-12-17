@@ -8,14 +8,15 @@ use git_core::refs::HeadState;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    Context, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 
 use crate::background_fetch::FetchBadge;
+use crate::icons::IconName;
 use crate::repo_view::{RepoView, op_state_name};
 use crate::theme;
 
@@ -64,6 +65,20 @@ pub fn paused_text(state: &OpState, conflicts: usize) -> Option<String> {
     }
 }
 
+/// Height of the status bar.
+pub const STATUS_BAR_H: gpui_kit::Pixels = px(26.);
+
+/// An icon + text item of the status bar.
+fn item(icon: IconName, text: impl Into<SharedString>, color: Hsla, icon_color: Hsla) -> Div {
+    h_flex()
+        .flex_none()
+        .gap_1()
+        .items_center()
+        .text_color(color)
+        .child(Icon::new(icon).size(px(12.)).text_color(icon_color))
+        .child(div().whitespace_nowrap().child(text.into()))
+}
+
 pub fn render(
     view: &RepoView,
     _window: &mut Window,
@@ -71,11 +86,22 @@ pub fn render(
 ) -> impl IntoElement {
     let model = view.model();
     let muted = cx.theme().muted_foreground;
-    let head: SharedString = match model.refs.as_ref().map(|r| &r.head) {
-        Some(HeadState::Branch(b)) => format!("⎇ {b}").into(),
-        Some(HeadState::Detached(oid)) => format!("⎇ detached at {}", oid.short()).into(),
-        Some(HeadState::Unborn(b)) => format!("⎇ {b} (no commits yet)").into(),
-        None => "Loading…".into(),
+    let fg = cx.theme().foreground;
+    let head = match model.refs.as_ref().map(|r| &r.head) {
+        Some(HeadState::Branch(b)) => item(IconName::GitBranch, b.clone(), fg, muted),
+        Some(HeadState::Detached(oid)) => item(
+            IconName::GitCommitHorizontal,
+            format!("detached at {}", oid.short()),
+            fg,
+            muted,
+        ),
+        Some(HeadState::Unborn(b)) => item(
+            IconName::GitBranch,
+            format!("{b} (no commits yet)"),
+            fg,
+            muted,
+        ),
+        None => item(IconName::GitBranch, "Loading…", muted, muted),
     };
     let ab = model
         .refs
@@ -86,43 +112,60 @@ pub fn render(
     let changes = model.status.entries.len();
 
     let mut bar = h_flex()
-        .h(px(26.))
-        .px_2()
-        .gap_3()
+        .h(STATUS_BAR_H)
+        .px(theme::PAD_X)
+        .gap_4()
         .flex_none()
+        .items_center()
         .border_t_1()
-        .border_color(cx.theme().border)
+        .border_color(theme::hairline(cx))
         .bg(cx.theme().status_bar)
         .text_xs()
-        .child(div().child(head))
-        .when_some(ab.filter(|ab| ab.ahead > 0), |el, ab| {
+        .text_color(muted)
+        .child(head)
+        .when_some(ab.filter(|ab| ab.ahead > 0 || ab.behind > 0), |el, ab| {
             el.child(
-                div()
-                    .text_color(theme::ahead(cx))
-                    .child(format!("↑{} ahead", ab.ahead)),
-            )
-        })
-        .when_some(ab.filter(|ab| ab.behind > 0), |el, ab| {
-            el.child(
-                div()
-                    .text_color(theme::behind(cx))
-                    .child(format!("↓{} behind", ab.behind)),
+                h_flex()
+                    .flex_none()
+                    .gap_2()
+                    .when(ab.ahead > 0, |d| {
+                        d.child(
+                            div()
+                                .text_color(theme::ahead(cx))
+                                .child(format!("↑{} ahead", ab.ahead)),
+                        )
+                    })
+                    .when(ab.behind > 0, |d| {
+                        d.child(
+                            div()
+                                .text_color(theme::behind(cx))
+                                .child(format!("↓{} behind", ab.behind)),
+                        )
+                    }),
             )
         })
         .when(changes > 0, |el| {
-            el.child(div().text_color(muted).child(format!("{changes} changed")))
+            el.child(item(
+                IconName::FileDiff,
+                format!("{changes} changed"),
+                muted,
+                muted,
+            ))
         });
 
     if let Some(state) = &model.op_state {
         let name = op_state_name(Some(state));
         bar = bar.child(
             h_flex()
+                .flex_none()
                 .gap_1()
-                .child(
-                    div().text_color(theme::conflict(cx)).child(
-                        paused_text(state, conflicts).unwrap_or_else(|| op_state_text(state)),
-                    ),
-                )
+                .items_center()
+                .child(item(
+                    IconName::GitMergeConflict,
+                    paused_text(state, conflicts).unwrap_or_else(|| op_state_text(state)),
+                    theme::conflict(cx),
+                    theme::conflict(cx),
+                ))
                 .when(conflicts > 0, |el| {
                     el.child(
                         div()
@@ -175,12 +218,15 @@ pub fn render(
         // Conflicts left by a stash apply / pop or `checkout -m`.
         bar = bar.child(
             h_flex()
+                .flex_none()
                 .gap_1()
-                .child(
-                    div()
-                        .text_color(theme::conflict(cx))
-                        .child(format!("{conflicts} conflicted")),
-                )
+                .items_center()
+                .child(item(
+                    IconName::GitMergeConflict,
+                    format!("{conflicts} conflicted"),
+                    theme::conflict(cx),
+                    theme::conflict(cx),
+                ))
                 .child(
                     Button::new("op-resolve")
                         .xsmall()
@@ -193,13 +239,22 @@ pub fn render(
         );
     }
 
-    bar = bar.child(div().flex_1());
+    bar = bar.child(div().flex_1().min_w_0());
 
     if let Some(err) = view.load_error() {
+        let tip: SharedString = err.clone();
         bar = bar.child(
             div()
-                .text_color(theme::removed(cx))
-                .child(format!("⚠ {err}")),
+                .id("load-error")
+                .min_w_0()
+                .overflow_hidden()
+                .child(item(
+                    IconName::TriangleAlert,
+                    err.clone(),
+                    theme::removed(cx),
+                    theme::removed(cx),
+                ))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
         );
     }
     for op in view.running_ops() {
@@ -209,43 +264,70 @@ pub fn render(
         };
         bar = bar.child(
             h_flex()
+                .flex_none()
                 .gap_1()
-                .child(Spinner::new().xsmall())
-                .child(div().child(text)),
+                .items_center()
+                .text_color(fg)
+                .child(Spinner::new().xsmall().color(theme::accent(cx)))
+                .child(div().whitespace_nowrap().child(text)),
         );
     }
     if view.is_loading() && view.running_ops().is_empty() {
         bar = bar.child(
             h_flex()
+                .flex_none()
                 .gap_1()
-                .child(Spinner::new().xsmall())
-                .child(div().text_color(muted).child("Refreshing")),
+                .items_center()
+                .child(Spinner::new().xsmall().color(muted))
+                .child(div().child("Refreshing")),
         );
     }
-    match view.background_fetch.badge(std::time::Instant::now()) {
-        Some(FetchBadge::Fetched(text)) => {
-            bar = bar.child(div().text_color(muted).child(text));
-        }
-        Some(FetchBadge::Failed { text, error }) => {
-            let tip: SharedString = format!("Background fetch failed:\n{error}").into();
-            bar = bar.child(
-                div()
-                    .id("fetch-failed")
-                    .text_color(theme::modified(cx))
-                    .child(text)
-                    .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
-            );
-        }
-        None => {}
-    }
     if view.background_fetch.running && view.running_ops().is_empty() {
-        bar = bar.child(div().text_color(muted).child("Fetching…"));
+        bar = bar.child(
+            h_flex()
+                .flex_none()
+                .gap_1()
+                .items_center()
+                .child(Spinner::new().xsmall().color(muted))
+                .child(div().child("Fetching…")),
+        );
+    } else {
+        match view.background_fetch.badge(std::time::Instant::now()) {
+            Some(FetchBadge::Fetched(text)) => {
+                bar = bar.child(item(IconName::CloudDownload, text, muted, muted));
+            }
+            Some(FetchBadge::Failed { text, error }) => {
+                let tip: SharedString = format!("Background fetch failed:\n{error}").into();
+                bar = bar.child(
+                    div()
+                        .id("fetch-failed")
+                        .child(item(
+                            IconName::TriangleAlert,
+                            text.trim_start_matches('⚠').trim_start().to_string(),
+                            theme::modified(cx),
+                            theme::modified(cx),
+                        ))
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
+                );
+            }
+            None => {}
+        }
     }
     if let Some(label) = &model.undo.undo_label {
         bar = bar.child(
-            div()
-                .text_color(muted)
-                .child(format!("⌘Z undoes “{label}”")),
+            h_flex()
+                .flex_none()
+                .gap_1()
+                .items_center()
+                .child(crate::ui::kbd("⌘Z", cx))
+                .child(
+                    div()
+                        .max_w(px(260.))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(format!("undoes “{label}”")),
+                ),
         );
     }
     bar

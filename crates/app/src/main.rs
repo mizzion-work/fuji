@@ -35,6 +35,7 @@ mod tab_groups;
 mod ui;
 mod terminal;
 mod theme;
+mod toolbar;
 mod watcher;
 mod workspace;
 

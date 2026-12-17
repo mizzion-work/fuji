@@ -11,13 +11,13 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, WindowExt as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Entity, ParentElement as _, PathPromptOptions, SharedString, Styled as _,
-    Subscription, Window, div, px,
+    App, AppContext as _, Entity, IntoElement as _, ParentElement as _, PathPromptOptions,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
 };
 
 use crate::actions::InstallCommand;
+use crate::icons::IconName;
 use crate::state::{MAX_FETCH_MINUTES, ThemePref};
 use crate::workspace::Workspace;
 
@@ -37,8 +37,17 @@ pub fn interval_text(minutes: u32) -> String {
     }
 }
 
-/// Opens the Settings dialog for `workspace`.
+/// Opens the Settings dialog for `workspace`. Safe to call from inside a
+/// `Workspace` update (the action handler): the dialog opens on the next
+/// effect cycle, when the workspace can be read.
 pub fn open(workspace: Entity<Workspace>, window: &mut Window, cx: &mut App) {
+    window.defer(cx, move |window, cx| show(workspace, window, cx));
+}
+
+fn show(workspace: Entity<Workspace>, window: &mut Window, cx: &mut App) {
+    if window.has_active_dialog(cx) {
+        return;
+    }
     let (fetch, clone_dir) = {
         let ws = workspace.read(cx);
         let s = ws.settings();
@@ -105,34 +114,49 @@ pub fn open(workspace: Entity<Workspace>, window: &mut Window, cx: &mut App) {
                 (ws.theme_pref(), ws.settings().fetch_interval_minutes)
             })
             .unwrap_or((ThemePref::System, 0));
-        let label = |t: &'static str| {
-            div()
-                .text_sm()
-                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                .child(t)
+        let hairline = crate::theme::hairline(cx);
+        // One settings row: name + hint on the left, the control on the right.
+        let row = |title: &'static str, hint: SharedString, control: gpui_kit::AnyElement| {
+            h_flex()
+                .py_3()
+                .gap_4()
+                .items_start()
+                .child(
+                    v_flex()
+                        .w(px(200.))
+                        .flex_none()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .child(title),
+                        )
+                        .child(div().text_xs().text_color(muted).child(hint)),
+                )
+                .child(div().flex_1().min_w_0().child(control))
         };
-        let hint = |t: SharedString| div().text_xs().text_color(muted).child(t);
+        let rule = || div().h(px(1.)).bg(hairline);
 
-        let appearance = h_flex().gap_1().children(
-            [
-                (ThemePref::System, "System"),
-                (ThemePref::Light, "Light"),
-                (ThemePref::Dark, "Dark"),
-            ]
-            .into_iter()
-            .map(|(pref, name)| {
+        let prefs = [
+            (ThemePref::System, "System", IconName::Monitor),
+            (ThemePref::Light, "Light", IconName::Sun),
+            (ThemePref::Dark, "Dark", IconName::Moon),
+        ];
+        let appearance = crate::ui::shell_segment_track("appearance", cx).children(
+            prefs.iter().map(|(pref, name, icon)| {
                 let w = weak.clone();
-                Button::new(SharedString::from(format!("appearance-{name}")))
-                    .small()
-                    .label(if pref == theme {
-                        format!("✓ {name}")
-                    } else {
-                        name.to_string()
-                    })
-                    .when(pref == theme, |b| b.primary())
-                    .on_click(move |_, window, cx| {
-                        w.update(cx, |ws, cx| ws.set_theme(pref, window, cx)).ok();
-                    })
+                let pref = *pref;
+                crate::ui::shell_segment(
+                    SharedString::from(format!("appearance-{name}")),
+                    *icon,
+                    *name,
+                    pref == theme,
+                    cx,
+                )
+                .on_click(move |_, window, cx| {
+                    w.update(cx, |ws, cx| ws.set_theme(pref, window, cx)).ok();
+                })
             }),
         );
 
@@ -140,6 +164,7 @@ pub fn open(workspace: Entity<Workspace>, window: &mut Window, cx: &mut App) {
             let clone_input = clone_input.clone();
             Button::new("choose-clone-dir")
                 .small()
+                .icon(IconName::FolderOpen)
                 .label("Choose…")
                 .on_click(move |_, window, cx| {
                     let paths = cx.prompt_for_paths(PathPromptOptions {
@@ -168,65 +193,65 @@ pub fn open(workspace: Entity<Workspace>, window: &mut Window, cx: &mut App) {
 
         dialog
             .title("Settings")
-            .w(px(520.))
+            .w(px(640.))
             .child(
                 v_flex()
-                    .gap_4()
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(label("Appearance"))
-                            .child(appearance),
-                    )
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(label("Background fetch"))
+                    .child(row(
+                        "Appearance",
+                        "Follow the system or pick a theme.".into(),
+                        h_flex().child(appearance).into_any_element(),
+                    ))
+                    .child(rule())
+                    .child(row(
+                        "Background fetch",
+                        format!(
+                            "{}. Fetches all remotes with prune and never asks for \
+                             credentials. 0 turns it off.",
+                            interval_text(minutes)
+                        )
+                        .into(),
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(div().w(px(96.)).child(Input::new(&fetch_input).small()))
+                            .child(div().text_sm().text_color(muted).child("minutes"))
+                            .into_any_element(),
+                    ))
+                    .child(rule())
+                    .child(row(
+                        "Default clone folder",
+                        "Where Clone Repository… puts new clones.".into(),
+                        h_flex()
+                            .gap_2()
+                            .items_center()
                             .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(div().w(px(120.)).child(Input::new(&fetch_input)))
-                                    .child(div().text_sm().child("minutes")),
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&clone_input).small()),
                             )
-                            .child(hint(
-                                format!(
-                                    "{} · fetches all remotes with prune, never asks for \
-                                     credentials. 0 turns it off.",
-                                    interval_text(minutes)
-                                )
-                                .into(),
-                            )),
-                    )
-                    .child(
-                        v_flex().gap_1().child(label("Default clone folder")).child(
-                            h_flex()
-                                .gap_2()
-                                .child(div().flex_1().child(Input::new(&clone_input)))
-                                .child(choose),
-                        ),
-                    )
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(label("Command line"))
+                            .child(choose)
+                            .into_any_element(),
+                    ))
+                    .child(rule())
+                    .child(row(
+                        "Command line",
+                        format!("Writes a `fuji` launcher to {target}.").into(),
+                        h_flex()
                             .child(
-                                h_flex().child(
-                                    Button::new("install-cli")
-                                        .small()
-                                        .label("Install command line tool")
-                                        .on_click(|_, window, cx| {
-                                            window.dispatch_action(Box::new(InstallCommand), cx)
-                                        }),
-                                ),
+                                Button::new("install-cli")
+                                    .small()
+                                    .icon(IconName::SquareTerminal)
+                                    .label("Install Command Line Tool")
+                                    .on_click(|_, window, cx| {
+                                        window.dispatch_action(Box::new(InstallCommand), cx)
+                                    }),
                             )
-                            .child(hint(
-                                format!("Writes a `fuji` launcher to {target}.").into(),
-                            )),
-                    ),
+                            .into_any_element(),
+                    )),
             )
             .footer(
-                h_flex().justify_end().child(
+                h_flex().w_full().justify_end().child(
                     Button::new("settings-done")
                         .primary()
                         .label("Done")

@@ -141,7 +141,7 @@ impl Default for AppState {
             window: None,
             sidebar_width: 260.0,
             sidebar_collapsed: false,
-            detail_width: 480.0,
+            detail_width: 420.0,
             theme: ThemePref::System,
             ui: UiPrefs::default(),
             tab_groups: Vec::new(),

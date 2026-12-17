@@ -17,14 +17,14 @@ use git_core::remote::{FetchOptions, NetOptions, Progress, PullMode, PushOptions
 use git_core::{Oid, Repo};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{
-    ActiveTheme as _, ResizableState, WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex,
+    ActiveTheme as _, ResizableState, WindowExt as _, h_resizable, resizable_panel, v_flex,
     v_resizable,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, div, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _,
+    Task, Window, div, px,
 };
 
 use crate::actions::*;
@@ -834,64 +834,38 @@ impl RepoView {
             DetailKind::Changes { .. } => self.changes.clone().into_any_element(),
             DetailKind::Commit { .. } => self.details.clone().into_any_element(),
             DetailKind::MultipleCommits(_) => self.details.clone().into_any_element(),
-            DetailKind::Empty => placeholder("Select a commit or the working copy.", cx),
+            DetailKind::Empty => placeholder("Nothing selected", cx),
         }
     }
 }
 
 impl RepoView {
-    /// The centre pane: a small mode switcher above the graph, the file
-    /// browser/editor or the pull requests.
+    /// The centre pane: the graph, the file browser/editor or the pull
+    /// requests. The mode switch lives in the toolbar (`toolbar.rs`).
     fn render_center(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let current = self.center;
-        let switcher = h_flex()
-            .flex_none()
-            .gap_1()
-            .px_2()
-            .py_1()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .children(CenterMode::ALL.into_iter().map(|mode| {
-                let selected = mode == current;
-                div()
-                    .id(mode.label())
-                    .px_2()
-                    .py_0p5()
-                    .rounded_sm()
-                    .text_xs()
-                    .cursor_pointer()
-                    .when(selected, |d| {
-                        d.bg(cx.theme().secondary)
-                            .text_color(cx.theme().foreground)
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    })
-                    .when(!selected, |d| d.text_color(cx.theme().muted_foreground))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_center_mode(mode, cx)))
-                    .child(mode.label())
-            }));
-        let content = match current {
+        let content = match self.center {
             CenterMode::Graph => self.graph.clone().into_any_element(),
             CenterMode::Files => self.files.clone().into_any_element(),
             CenterMode::PullRequests => self.prs.clone().into_any_element(),
         };
-        v_flex()
+        div()
             .size_full()
-            .child(switcher)
-            .child(div().flex_1().min_h_0().child(content))
+            .bg(cx.theme().background)
+            .child(content)
             .into_any_element()
     }
 }
 
 fn placeholder(text: impl Into<SharedString>, cx: &App) -> gpui_kit::AnyElement {
-    div()
-        .size_full()
-        .flex()
-        .items_center()
-        .justify_center()
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .child(text.into())
-        .into_any_element()
+    crate::ui::empty_state(
+        crate::icons::IconName::GitCommitHorizontal,
+        text,
+        Some(
+            "Pick a commit in the graph, or the working copy to review and commit changes.".into(),
+        ),
+        cx,
+    )
+    .into_any_element()
 }
 
 /// Push `branch`, setting the upstream when it has none.
@@ -983,19 +957,29 @@ impl Render for RepoView {
                     .size_range(px(160.)..px(640.))
                     .fixed()
                     .visible(self.sidebar_visible)
-                    .child(self.sidebar.clone()),
+                    .child(
+                        div()
+                            .size_full()
+                            .bg(crate::theme::surface_side(cx))
+                            .child(self.sidebar.clone()),
+                    ),
             )
             .child(
                 resizable_panel()
-                    .size_range(px(240.)..gpui_kit::Pixels::MAX)
+                    .size_range(px(360.)..gpui_kit::Pixels::MAX)
                     .child(self.render_center(cx)),
             )
             .child(
                 resizable_panel()
                     .size(px(self.initial.detail_width))
-                    .size_range(px(280.)..px(1600.))
+                    .size_range(px(300.)..px(1600.))
                     .fixed()
-                    .child(detail),
+                    .child(
+                        div()
+                            .size_full()
+                            .bg(crate::theme::surface_side(cx))
+                            .child(detail),
+                    ),
             );
 
         let body = if self.terminal_visible {
@@ -1061,6 +1045,8 @@ impl Render for RepoView {
             .map(|el| crate::pr::bind_actions(el, &self.prs))
             .map(|d| crate::terminal::repo_view_actions(d, cx))
             .map(|el| crate::editor::register_repo_actions(el, cx))
+            .bg(cx.theme().background)
+            .child(crate::toolbar::render(self, window, cx))
             .child(div().flex_1().min_h_0().child(body))
             .child(crate::status_bar::render(self, window, cx))
     }

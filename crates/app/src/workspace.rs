@@ -23,10 +23,9 @@ use futures::StreamExt as _;
 use git_core::Repo;
 use git_core::remote::NetOptions;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Sizable as _, Theme, ThemeMode, WindowExt as _, h_flex, v_flex,
@@ -51,6 +50,9 @@ use crate::tab_groups::{self, BarItem, GroupId, GroupSet, Member};
 use crate::theme;
 
 const SAVE_DEBOUNCE: Duration = Duration::from_millis(500);
+
+/// Height of the repository tab bar.
+const TAB_BAR_H: gpui_kit::Pixels = px(34.);
 
 struct OpenTab {
     view: Entity<RepoView>,
@@ -1177,7 +1179,7 @@ impl Workspace {
 
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let weak = cx.entity().downgrade();
-        let items = Rc::new(tab_groups::bar_items(&self.tabs, &self.groups, self.active));
+        let items = tab_groups::bar_items(&self.tabs, &self.groups, self.active);
         // (id, name, colour) of every group, for the "Move to Group" menu.
         let group_list: Rc<Vec<(GroupId, String, usize)>> = Rc::new(
             self.groups
@@ -1185,113 +1187,197 @@ impl Workspace {
                 .map(|g| (g.id, g.name.clone(), g.color))
                 .collect(),
         );
-        let children: Vec<Tab> = items
+        let children: Vec<gpui_kit::AnyElement> = items
             .iter()
             .map(|item| match *item {
                 BarItem::Chip(gid) => self.render_group_chip(gid, &weak, cx),
-                BarItem::Tab(ix) => self.render_tab(ix, &weak, cx),
+                BarItem::Tab(ix) => self.render_tab(ix, &weak, &group_list, cx),
             })
             .collect();
-        let selected = items
-            .iter()
-            .position(|i| *i == BarItem::Tab(self.active))
-            .unwrap_or(0);
-        let (w_click, items_click) = (weak.clone(), items.clone());
-        let (w_menu, items_menu) = (weak.clone(), items.clone());
-        let tab_groups_of: Rc<Vec<Option<GroupId>>> =
-            Rc::new(self.tabs.iter().map(|t| t.group).collect());
-        let collapsed_of: Rc<Vec<(GroupId, bool)>> =
-            Rc::new(self.groups.iter().map(|g| (g.id, g.collapsed)).collect());
-        let mut bar = TabBar::new("repo-tabs")
-            .children(children)
-            .selected_index(selected)
-            .on_click(move |bi, window, cx| {
-                let Some(item) = items_click.get(*bi).copied() else {
-                    return;
-                };
-                w_click
-                    .update(cx, |this, cx| match item {
-                        BarItem::Tab(ix) => this.activate(ix, window, cx),
-                        BarItem::Chip(g) => this.toggle_group(g, window, cx),
-                    })
-                    .ok();
-            })
-            .context_menu(
-                move |bi, menu, window, cx| match items_menu.get(bi).copied() {
-                    Some(BarItem::Tab(ix)) => tab_menu(
-                        ix,
-                        tab_groups_of.get(ix).copied().flatten(),
-                        &group_list,
-                        &w_menu,
-                        menu,
-                        window,
-                        cx,
-                    ),
-                    Some(BarItem::Chip(g)) => {
-                        let collapsed = collapsed_of
-                            .iter()
-                            .find(|(id, _)| *id == g)
-                            .is_some_and(|(_, c)| *c);
-                        chip_menu(g, collapsed, &w_menu, menu, window, cx)
-                    }
-                    None => menu,
-                },
-            );
         let clones = self.render_clones(cx);
-        bar = bar.suffix(
-            h_flex().when_some(clones, |d, c| d.child(c)).child(
-                Button::new("add-tab")
-                    .ghost()
-                    .small()
-                    .label("+")
-                    .on_click(|_, window, cx| window.dispatch_action(Box::new(OpenRepository), cx)),
-            ),
-        );
-        bar
+        h_flex()
+            .h(TAB_BAR_H)
+            .flex_none()
+            .w_full()
+            .items_center()
+            .bg(theme::surface_chrome(cx))
+            .border_b_1()
+            .border_color(theme::hairline(cx))
+            .child(
+                h_flex()
+                    .id("repo-tabs")
+                    .h_full()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .children(children),
+            )
+            .child(
+                div().flex_none().px_1().child(
+                    Button::new("add-tab")
+                        .ghost()
+                        .small()
+                        .icon(
+                            gpui_kit::component::Icon::new(crate::icons::IconName::Plus)
+                                .text_color(cx.theme().muted_foreground),
+                        )
+                        .tooltip_with_action("Open Repository…", &OpenRepository, None)
+                        .on_click(|_, window, cx| {
+                            window.dispatch_action(Box::new(OpenRepository), cx)
+                        }),
+                ),
+            )
+            .child(div().flex_1())
+            .when_some(clones, |d, c| d.child(c))
     }
 
-    /// A repository tab; tabs in a group carry the group's colour bar.
-    fn render_tab(&self, ix: usize, weak: &WeakEntity<Self>, cx: &mut Context<Self>) -> Tab {
+    /// A repository tab: repo icon, name, branch, close button (on hover or
+    /// when active; a dot while files are unsaved). Tabs in a group carry
+    /// the group's colour along their bottom edge.
+    fn render_tab(
+        &self,
+        ix: usize,
+        weak: &WeakEntity<Self>,
+        group_list: &Rc<Vec<(GroupId, String, usize)>>,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
         let tab = &self.tabs[ix];
         let rv = tab.view.read(cx);
         let label: SharedString = rv.title().into();
+        let branch: Option<SharedString> = rv.model().refs.as_ref().map(|r| match &r.head {
+            git_core::refs::HeadState::Branch(b) | git_core::refs::HeadState::Unborn(b) => {
+                b.clone().into()
+            }
+            git_core::refs::HeadState::Detached(oid) => oid.short().to_string().into(),
+        });
         let busy = !rv.running_ops().is_empty();
         let unsaved = rv.files_pane().read(cx).dirty_count();
         let color = tab
             .group
             .and_then(|g| self.groups.get(g))
             .map(|g| theme::lane(g.color, cx));
+        let active = ix == self.active;
+        let theme = cx.theme();
+        let (fg, muted) = (theme.foreground, theme.muted_foreground);
+        let hover_bg = theme.list_hover;
+        let group_name: SharedString = format!("repo-tab-{ix}").into();
+
         let close = {
             let weak = weak.clone();
             Button::new(("close-tab", ix))
                 .ghost()
                 .xsmall()
-                // Like editor tabs: a filled dot while files are unsaved.
-                .label(if unsaved > 0 { "●" } else { "×" })
+                .map(|b| {
+                    if unsaved > 0 {
+                        // Like editor tabs: a filled dot while files are unsaved.
+                        b.label("●")
+                    } else {
+                        b.icon(
+                            gpui_kit::component::Icon::new(crate::icons::IconName::Close)
+                                .text_color(muted),
+                        )
+                    }
+                })
                 .on_click(move |_, window, cx| {
                     cx.stop_propagation();
                     weak.update(cx, |this, cx| this.close_tab(ix, window, cx))
                         .ok();
                 })
         };
+        let show_close = active || unsaved > 0;
+        let tip: SharedString = if unsaved > 0 {
+            format!(
+                "{}\n{}",
+                tab.path.display(),
+                unsaved::unsaved_label(unsaved)
+            )
+            .into()
+        } else {
+            tab.path.display().to_string().into()
+        };
+        let activate_weak = weak.clone();
         let drop_weak = weak.clone();
         let middle_weak = weak.clone();
-        let prefix = h_flex()
-            .pl_2()
-            .gap_1()
+        let menu_weak = weak.clone();
+        let menu_group = tab.group;
+        let menu_groups = group_list.clone();
+        h_flex()
+            .id(("repo-tab", ix))
+            .group(group_name.clone())
+            .relative()
+            .h_full()
+            .flex_none()
+            .max_w(px(280.))
+            .pl_3()
+            .pr_1()
+            .gap_2()
             .items_center()
-            .when_some(color, |d, c| {
-                d.child(div().w(px(3.)).h(px(14.)).rounded_sm().bg(c))
+            .text_sm()
+            .border_r_1()
+            .border_color(theme::hairline(cx))
+            .when(active, |d| d.bg(theme.background).text_color(fg))
+            .when(!active, |d| {
+                d.text_color(muted).hover(move |s| s.bg(hover_bg))
             })
-            .when(busy, |d| d.child(div().text_xs().child("●")));
-        Tab::new()
-            .label(label.clone())
-            .prefix(prefix)
-            .suffix(close)
-            .when_some(color, |t, c| t.border_b_2().border_color(c))
-            .when(unsaved > 0, |t| {
-                let tip: SharedString = unsaved::unsaved_label(unsaved).into();
-                t.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .child(if busy {
+                gpui_kit::component::spinner::Spinner::new()
+                    .xsmall()
+                    .color(muted)
+                    .into_any_element()
+            } else {
+                gpui_kit::component::Icon::new(crate::icons::IconName::FolderGit2)
+                    .size(px(14.))
+                    .text_color(if active { theme::accent(cx) } else { muted })
+                    .into_any_element()
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(160.))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .when(active, |d| d.font_weight(gpui_kit::FontWeight::MEDIUM))
+                    .child(label.clone()),
+            )
+            .when_some(branch, |d, b| {
+                d.child(
+                    div()
+                        .min_w_0()
+                        .max_w(px(120.))
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .text_xs()
+                        .text_color(muted)
+                        .child(b),
+                )
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(20.))
+                    .when(!show_close, |d| {
+                        d.opacity(0.)
+                            .group_hover(group_name.clone(), |s| s.opacity(1.))
+                    })
+                    .child(close),
+            )
+            .when_some(color, |d, c| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .h(px(2.))
+                        .bg(c),
+                )
+            })
+            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .on_click(move |_, window, cx| {
+                activate_weak
+                    .update(cx, |this, cx| this.activate(ix, window, cx))
+                    .ok();
             })
             .on_mouse_down(
                 MouseButton::Middle,
@@ -1311,6 +1397,10 @@ impl Workspace {
                     .update(cx, |this, cx| this.move_tab(d.ix, ix, cx))
                     .ok();
             })
+            .context_menu(move |menu, window, cx| {
+                tab_menu(ix, menu_group, &menu_groups, &menu_weak, menu, window, cx)
+            })
+            .into_any_element()
     }
 
     /// A group's chip: colour + name (+ tab count when collapsed). Click
@@ -1320,37 +1410,65 @@ impl Workspace {
         gid: GroupId,
         weak: &WeakEntity<Self>,
         cx: &mut Context<Self>,
-    ) -> Tab {
+    ) -> gpui_kit::AnyElement {
         let Some(g) = self.groups.get(gid) else {
-            return Tab::new();
+            return div().into_any_element();
         };
         let color = theme::lane(g.color, cx);
         let count = self.tabs.iter().filter(|t| t.group == Some(gid)).count();
-        let label: SharedString = if g.collapsed {
-            format!("{} · {count}", g.name).into()
-        } else {
-            g.name.clone().into()
-        };
+        let collapsed = g.collapsed;
+        let name: SharedString = g.name.clone().into();
+        let muted = cx.theme().muted_foreground;
+        let click_weak = weak.clone();
         let drop_weak = weak.clone();
-        Tab::new()
-            .label(label)
-            .prefix(
+        let menu_weak = weak.clone();
+        h_flex()
+            .id(("group-chip", gid as usize))
+            .h_full()
+            .flex_none()
+            .px_1p5()
+            .items_center()
+            .border_r_1()
+            .border_color(theme::hairline(cx))
+            .child(
                 h_flex()
-                    .pl_2()
+                    .h(px(22.))
+                    .pl_1()
+                    .pr_2()
                     .gap_1()
                     .items_center()
+                    .rounded(theme::CHIP_RADIUS)
+                    .bg(color.opacity(0.16))
+                    .border_1()
+                    .border_color(color.opacity(0.5))
+                    .text_xs()
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .text_color(cx.theme().foreground)
                     .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(if g.collapsed { "▸" } else { "▾" }),
+                        gpui_kit::component::Icon::new(if collapsed {
+                            crate::icons::IconName::ChevronRight
+                        } else {
+                            crate::icons::IconName::ChevronDown
+                        })
+                        .size(px(12.))
+                        .text_color(muted),
                     )
-                    .child(div().size(px(10.)).rounded_full().bg(color)),
+                    .child(div().size(px(8.)).rounded_full().bg(color))
+                    .child(name)
+                    .when(collapsed, |d| {
+                        d.child(
+                            div()
+                                .text_color(muted)
+                                .font_weight(gpui_kit::FontWeight::NORMAL)
+                                .child(format!("{count}")),
+                        )
+                    }),
             )
-            .bg(color.opacity(0.16))
-            .border_b_2()
-            .border_color(color)
-            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+            .on_click(move |_, window, cx| {
+                click_weak
+                    .update(cx, |this, cx| this.toggle_group(gid, window, cx))
+                    .ok();
+            })
             .drag_over::<DraggedTab>(|s, _, _, cx| s.bg(cx.theme().drop_target))
             .on_drop(move |d: &DraggedTab, _, cx| {
                 drop_weak
@@ -1361,6 +1479,10 @@ impl Workspace {
                     })
                     .ok();
             })
+            .context_menu(move |menu, window, cx| {
+                chip_menu(gid, collapsed, &menu_weak, menu, window, cx)
+            })
+            .into_any_element()
     }
 
     fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
