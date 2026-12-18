@@ -44,7 +44,7 @@ jobs:
           fuji-tui --version
           bin=$(brew --prefix)/bin
           cat "$bin/fuji"
-          grep -q 'FUJI_DETACH=1 exec' "$bin/fuji"
+          grep -q FUJI_DETACH "$bin/fuji"
           test -x "$(readlink -f "$bin/fuji")"
       - name: Uninstall
         run: |

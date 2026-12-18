@@ -18,21 +18,15 @@ cask "fuji" do
 
   auto_updates true
   depends_on arch: :arm64
-  depends_on macos: ">= :monterey"
+  depends_on macos: :monterey
 
   app "Fuji.app"
   # `fuji` opens repositories in the running Fuji (same as the launcher that
   # Settings ▸ Install Command Line Tools writes); `fuji-tui` is the terminal app.
-  shimscript = "#{staged_path}/fuji.wrapper.sh"
-  binary shimscript, target: "fuji"
+  command_wrapper "fuji",
+                  executable: "#{appdir}/Fuji.app/Contents/MacOS/fuji",
+                  env:        { "FUJI_DETACH" => "1" }
   binary "#{appdir}/Fuji.app/Contents/MacOS/fuji-tui"
-
-  preflight do
-    File.write shimscript, <<~EOS
-      #!/bin/sh
-      FUJI_DETACH=1 exec '#{appdir}/Fuji.app/Contents/MacOS/fuji' "$@"
-    EOS
-  end
 
   zap trash: [
     "~/Library/Application Support/fuji",
