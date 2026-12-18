@@ -168,6 +168,8 @@ cargo install --path crates/yama   # ติดตั้ง binary yama
 
 Tab: `1` Log (graph, รายละเอียด commit, checkout/branch/tag/merge/rebase/revert/cherry-pick), `2` Status (stage/unstage ทั้งไฟล์, ทีละ hunk หรือทีละบรรทัด, commit/amend, conflict ours/theirs), `3` Branches, `4` Stash, `5` Worktrees, `6` Board (worktree board: start agent, review, approve, assign, estimate, cycle, land) กด `f`/`p`/`P` fetch/pull/push, `z`/`Z` undo/redo, `?` ดู key ทั้งหมด Status ใช้ตัวอักษรและสัญลักษณ์ (`M A D ?`, `+ -`, `↑↓`) ไม่ได้ใช้แค่สีแดง/เขียว `NO_COLOR=1` ปิดสี
 
+yama ใช้ theme ของ Fuji โดยค่าเริ่มต้นจะตาม theme ที่แอป Fuji แสดงอยู่ (ทั้ง light/dark/system และ theme ที่เลือกไว้ และเช็กใหม่ทุกครั้งที่ terminal กลับมา focus) กด `T` เพื่อเลือก theme อื่น (theme ที่มากับแอป, ไฟล์ของคุณในโฟลเดอร์ themes หรือสีของ terminal เอง) พร้อม preview ทันที yama จำค่าไว้ใน `yama.json` ข้าง `state.json` ของ Fuji ส่วน `--theme Nord` ใช้ theme นั้นแค่รอบเดียว theme กำหนดพื้นหลัง ตัวอักษร เส้นขอบ และ cursor ส่วนสีของ added/removed/conflict และ graph ยังเป็นชุดสีของ Fuji ที่ปลอดภัยกับคนตาบอดสีแดง-เขียว สีเป็น 24-bit ถ้า terminal บอกว่ารองรับ (`COLORTERM=truecolor`) ไม่อย่างนั้นใช้สีที่ใกล้ที่สุดใน 256 สี
+
 ## Test
 
 ```sh

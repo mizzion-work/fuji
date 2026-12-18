@@ -74,6 +74,13 @@ pub enum Modal {
     Help {
         scroll: usize,
     },
+    /// The theme picker: moving previews, enter keeps, esc puts `before`
+    /// back.
+    Themes {
+        entries: Vec<crate::themes::Entry>,
+        cursor: usize,
+        before: crate::themes::Choice,
+    },
 }
 
 impl Modal {
@@ -145,6 +152,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
             ("c", "commit · C amend last commit"),
             ("z Z", "undo · redo (shared with the fuji app)"),
             ("O", "merge/rebase in progress: continue · skip · abort"),
+            ("T", "pick a theme (Fuji's themes; kept for next time)"),
             ("ctrl-l", "refresh"),
             ("?", "this help · q quit"),
         ],

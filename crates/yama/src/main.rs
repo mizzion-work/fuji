@@ -12,6 +12,7 @@ mod jobs;
 mod load;
 mod modal;
 mod theme;
+mod themes;
 mod ui;
 
 #[cfg(test)]
@@ -39,12 +40,15 @@ use crate::jobs::Msg;
 const USAGE: &str = "\
 yama: Fuji in the terminal, a git client
 
-usage: yama [path]
+usage: yama [--theme NAME] [path]
        yama mcp
 
-  path   a folder inside the repository (default: the current folder)
-  mcp    serve the worktree board to coding agents over stdio (MCP), like
-         `fuji mcp`; the board's Start agent connects agents to it
+  path          a folder inside the repository (default: the current folder)
+  --theme NAME  colours for this run: a Fuji theme (e.g. Nord), fuji (follow
+                the Fuji app, the default) or terminal (the terminal's own);
+                press T inside to pick one and keep it
+  mcp           serve the worktree board to coding agents over stdio (MCP),
+                like `fuji mcp`; the board's Start agent connects agents to it
 
 Press ? inside for every key. NO_COLOR=1 turns colours off.";
 
@@ -79,8 +83,15 @@ fn run() -> Result<()> {
         return serve_mcp();
     }
     let mut path: Option<PathBuf> = None;
-    for arg in std::env::args_os().skip(1) {
+    let mut theme: Option<String> = None;
+    let mut args = std::env::args_os().skip(1);
+    while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--theme") => match args.next().and_then(|a| a.into_string().ok()) {
+                Some(name) => theme = Some(name),
+                None => anyhow::bail!("--theme needs a name\n\n{USAGE}"),
+            },
+            Some(s) if s.starts_with("--theme=") => theme = Some(s["--theme=".len()..].to_string()),
             Some("-h" | "--help") => {
                 println!("{USAGE}");
                 return Ok(());
@@ -98,6 +109,7 @@ fn run() -> Result<()> {
         Some(p) => p,
         None => std::env::current_dir().context("no current folder")?,
     };
+    themes::init(theme.as_deref()).map_err(anyhow::Error::msg)?;
     git_core::tools::find("git").context("git is not installed or not on PATH")?;
     let repo = Repo::open(&path)
         .with_context(|| format!("{} is not inside a git repository", path.display()))?;

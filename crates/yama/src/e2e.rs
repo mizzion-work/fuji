@@ -358,3 +358,35 @@ fn board_review_plan_and_land() {
         .unwrap();
     assert!(String::from_utf8_lossy(&log.stdout).contains("Agent adds b"));
 }
+
+#[test]
+fn theme_picker_previews_and_cancels() {
+    crate::themes::init_for_test(crate::themes::Choice::Terminal);
+    let dir = repo();
+    let mut h = Harness::new(dir.path());
+    h.wait_for("log", |s| s.contains("Add four"));
+    h.key(KeyCode::Char('T'));
+    let s = h.screen();
+    for name in [
+        "Follow Fuji",
+        "Terminal colours",
+        "Fuji Dark",
+        "Nord",
+        "Solarized Light",
+    ] {
+        assert!(s.contains(name), "{name} in picker:\n{s}");
+    }
+    // The cursor starts on the current choice; moving previews the next one.
+    h.key(KeyCode::Char('j'));
+    h.screen();
+    let fuji_dark_bg = h.term.backend().buffer()[(139, 1)].bg;
+    assert_eq!(fuji_dark_bg, ratatui::style::Color::Rgb(0x11, 0x1a, 0x24));
+    // Esc puts the terminal's colours back.
+    h.key(KeyCode::Esc);
+    assert!(h.app.modal.is_none());
+    h.screen();
+    assert_eq!(
+        h.term.backend().buffer()[(139, 1)].bg,
+        ratatui::style::Color::Reset
+    );
+}

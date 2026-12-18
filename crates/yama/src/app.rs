@@ -1107,7 +1107,11 @@ impl App {
                 MouseEventKind::ScrollUp => self.scroll_wheel(-3),
                 _ => {}
             },
-            Event::FocusGained => self.refresh_all(),
+            Event::FocusGained => {
+                // The Fuji app's theme (or the OS appearance) may have changed.
+                crate::themes::refresh();
+                self.refresh_all();
+            }
             _ => {}
         }
     }
@@ -1211,6 +1215,7 @@ impl App {
             KeyCode::Char('z') => self.undo(),
             KeyCode::Char('Z') => self.redo(),
             KeyCode::Char('O') => self.op_menu(),
+            KeyCode::Char('T') => self.open_themes(),
             KeyCode::Esc => {
                 if self.focus == Focus::Diff {
                     self.focus = Focus::List;
@@ -2562,7 +2567,70 @@ impl App {
                 }
                 _ => {}
             },
+            Modal::Themes {
+                entries,
+                mut cursor,
+                before,
+            } => {
+                let last = entries.len().saturating_sub(1);
+                let moved = match key.code {
+                    KeyCode::Down | KeyCode::Char('j') => Some((cursor + 1).min(last)),
+                    KeyCode::Up | KeyCode::Char('k') => Some(cursor.saturating_sub(1)),
+                    KeyCode::Home | KeyCode::Char('g') => Some(0),
+                    KeyCode::End | KeyCode::Char('G') => Some(last),
+                    _ => None,
+                };
+                if let Some(to) = moved {
+                    cursor = to;
+                    if let Some(e) = entries.get(cursor) {
+                        crate::themes::preview(&e.choice);
+                    }
+                    self.modal = Some(Modal::Themes {
+                        entries,
+                        cursor,
+                        before,
+                    });
+                    return;
+                }
+                match key.code {
+                    KeyCode::Enter | KeyCode::Char(' ') => {
+                        let Some(e) = entries.into_iter().nth(cursor) else {
+                            return;
+                        };
+                        let label = e.label.clone();
+                        match crate::themes::choose(e.choice) {
+                            Ok(()) => self.toast(format!("Theme: {label}")),
+                            Err(err) => {
+                                self.toast_warn(format!("Theme: {label}, but can't save it: {err}"))
+                            }
+                        }
+                    }
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('T') => {
+                        crate::themes::preview(&before);
+                    }
+                    _ => {
+                        self.modal = Some(Modal::Themes {
+                            entries,
+                            cursor,
+                            before,
+                        })
+                    }
+                }
+            }
         }
+    }
+
+    /// T: the theme picker, on the current choice.
+    fn open_themes(&mut self) {
+        let (entries, cursor) = crate::themes::entries();
+        if entries.is_empty() {
+            return;
+        }
+        self.modal = Some(Modal::Themes {
+            entries,
+            cursor,
+            before: crate::themes::current(),
+        });
     }
 }
 

@@ -20,6 +20,8 @@ const SPINNER: [&str; 8] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "�
 
 pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
+    // The theme's background and text under everything.
+    f.render_widget(Block::new().style(theme::base()), area);
     let [header, tabs, body, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
@@ -666,6 +668,12 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
+/// Empties `rect` for a dialog, back to the theme's background.
+fn clear(f: &mut Frame, rect: Rect) {
+    f.render_widget(Clear, rect);
+    f.render_widget(Block::new().style(theme::base()), rect);
+}
+
 fn modal_block(title: String, error: bool) -> Block<'static> {
     Block::default()
         .borders(Borders::ALL)
@@ -704,7 +712,7 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
                 .unwrap_or(30)
                 .min(90) as u16;
             let rect = centered(area, width, items.len() as u16 + 4);
-            f.render_widget(Clear, rect);
+            clear(f, rect);
             let block = modal_block(String::new(), false);
             let inner = block.inner(rect);
             f.render_widget(block, rect);
@@ -727,7 +735,7 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
             let width = 64u16;
             let h = wrapped_height(body, width - 2) + 5;
             let rect = centered(area, width, h);
-            f.render_widget(Clear, rect);
+            clear(f, rect);
             let block = modal_block(title.clone(), false);
             let inner = block.inner(rect);
             f.render_widget(block, rect);
@@ -747,7 +755,7 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
             title, hint, input, ..
         } => {
             let rect = centered(area, 70, 6);
-            f.render_widget(Clear, rect);
+            clear(f, rect);
             let block = modal_block(title.clone(), false);
             let inner = block.inner(rect);
             f.render_widget(block, rect);
@@ -763,7 +771,7 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
         Modal::Askpass { prompt, input } => {
             let text = prompt.request.prompt.trim().to_string();
             let rect = centered(area, 72, wrapped_height(&text, 70) + 5);
-            f.render_widget(Clear, rect);
+            clear(f, rect);
             let block = modal_block("git asks".into(), false);
             let inner = block.inner(rect);
             f.render_widget(block, rect);
@@ -783,7 +791,7 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
         }
         Modal::Commit(ed) => {
             let rect = centered(area, 80, 20);
-            f.render_widget(Clear, rect);
+            clear(f, rect);
             let title = if ed.amend {
                 "Amend last commit"
             } else {
@@ -879,7 +887,7 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
             let width = 76u16;
             let h = (wrapped_height(body, width - 2) + 4).min(area.height.saturating_sub(4));
             let rect = centered(area, width, h);
-            f.render_widget(Clear, rect);
+            clear(f, rect);
             let block = modal_block(title.clone(), *error);
             let inner = block.inner(rect);
             f.render_widget(block, rect);
@@ -901,7 +909,7 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
         }
         Modal::Help { scroll } => {
             let rect = centered(area, 72, area.height.saturating_sub(4));
-            f.render_widget(Clear, rect);
+            clear(f, rect);
             let block = modal_block("Keys".into(), false);
             let inner = block.inner(rect);
             f.render_widget(block, rect);
@@ -919,6 +927,58 @@ fn draw_modal(f: &mut Frame, app: &mut App, area: Rect) {
             let max = lines.len().saturating_sub(inner.height as usize);
             *scroll = (*scroll).min(max);
             f.render_widget(Paragraph::new(lines).scroll((*scroll as u16, 0)), inner);
+        }
+        Modal::Themes {
+            entries, cursor, ..
+        } => {
+            // Swatch (11) + label + note, or the key line, plus the border.
+            let label_w = entries.iter().map(|e| e.label.width()).max().unwrap_or(10);
+            let note_w = entries.iter().map(|e| e.note.width()).max().unwrap_or(0);
+            let width = (label_w + note_w + 16).clamp(44, 76) as u16 + 2;
+            let rect = centered(area, width, entries.len() as u16 + 4);
+            clear(f, rect);
+            let block = modal_block("Theme".into(), false);
+            let inner = block.inner(rect);
+            f.render_widget(block, rect);
+            let [list, keys] =
+                Layout::vertical([Constraint::Min(1), Constraint::Length(2)]).areas(inner);
+            let rows = list.height as usize;
+            let top = (*cursor + 1).saturating_sub(rows);
+            let lines: Vec<Line> = entries
+                .iter()
+                .enumerate()
+                .skip(top)
+                .take(rows)
+                .map(|(i, e)| {
+                    let mut spans = theme::swatch(&e.palette);
+                    spans.push(Span::styled(
+                        format!(" {:<label_w$}  ", e.label),
+                        theme::text(),
+                    ));
+                    spans.push(Span::styled(e.note.clone(), theme::dim()));
+                    let l = Line::from(spans);
+                    if i == *cursor {
+                        pad(l, list.width as usize).patch_style(theme::cursor())
+                    } else {
+                        l
+                    }
+                })
+                .collect();
+            f.render_widget(Paragraph::new(lines), list);
+            f.render_widget(
+                Paragraph::new(vec![
+                    Line::default(),
+                    Line::from(vec![
+                        Span::styled(" j/k ", theme::key()),
+                        Span::styled(" preview   ", theme::text()),
+                        Span::styled(" enter ", theme::key()),
+                        Span::styled(" keep   ", theme::text()),
+                        Span::styled(" esc ", theme::key()),
+                        Span::styled(" cancel", theme::text()),
+                    ]),
+                ]),
+                keys,
+            );
         }
     }
 }

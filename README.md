@@ -169,6 +169,8 @@ Up to 1.2, yama was called `fuji-tui` (1.1 and 1.2 ship it under that name). Lat
 
 Tabs: `1` Log (graph, commit details, checkout/branch/tag/merge/rebase/revert/cherry-pick), `2` Status (stage/unstage whole files, by hunk or by line, commit/amend, conflict ours/theirs), `3` Branches, `4` Stash, `5` Worktrees, `6` Board (the worktree board: start agents, review, approve, assign, estimate, cycles, land). `f`/`p`/`P` fetch/pull/push, `z`/`Z` undo/redo, `?` shows all keys. Status uses letters and symbols (`M A D ?`, `+ -`, `↑↓`), not just red/green. `NO_COLOR=1` turns colour off.
 
+yama uses Fuji's themes: by default the one the Fuji app shows (its light/dark/system setting and theme picks, checked again when the terminal regains focus). `T` picks another (the bundled themes, your files in the themes folder, or the terminal's own colours) with a live preview, and yama keeps it in `yama.json` next to Fuji's `state.json`; `--theme Nord` picks one for a single run. Themes set the background, text, borders and cursor; added/removed/conflict and graph colours stay Fuji's red-green-safe ones. Colours are 24-bit where the terminal says it can (`COLORTERM=truecolor`) and the nearest 256-colour entry elsewhere.
+
 ## Test
 
 ```sh
