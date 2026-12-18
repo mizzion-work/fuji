@@ -220,6 +220,18 @@ pub struct LineComment {
     pub replies: Vec<Reply>,
 }
 
+/// Your answer to the question an agent asked when it reported `blocked`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answer {
+    pub body: String,
+    pub at: i64,
+    /// `at` of the blocked report it answers.
+    pub report_at: i64,
+    /// Where it was written when not on this computer (a paired phone's name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Activity {
     pub at: i64,
@@ -262,6 +274,9 @@ pub struct ItemMeta {
     /// How the board started an agent here (Start agent), if it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started: Option<StartedAgent>,
+    /// Answers to the agent's `blocked` questions, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<Answer>,
 }
 
 /// What Start agent did for a worktree: kept so the board can show the
@@ -288,6 +303,9 @@ pub struct StartedAgent {
     pub at: i64,
 }
 
+/// At most this many answers per worktree are kept.
+const MAX_ANSWERS: usize = 50;
+
 /// At most this many activity entries per worktree are kept.
 const MAX_ACTIVITY: usize = 200;
 
@@ -302,6 +320,69 @@ impl ItemMeta {
             let drop = self.activity.len() - MAX_ACTIVITY;
             self.activity.drain(..drop);
         }
+    }
+
+    /// The agent's report when it is `blocked` and waiting for an answer.
+    pub fn open_question(&self) -> Option<&AgentReport> {
+        self.agent
+            .as_ref()
+            .filter(|a| a.state == AgentState::Blocked && !self.answered(a))
+    }
+
+    /// Whether `report` has an answer.
+    fn answered(&self, report: &AgentReport) -> bool {
+        self.answers.iter().any(|a| a.report_at == report.at)
+    }
+
+    /// Answers to the agent's current report, oldest first (empty unless it
+    /// is `blocked`).
+    pub fn current_answers(&self) -> Vec<&Answer> {
+        match &self.agent {
+            Some(r) if r.state == AgentState::Blocked => self
+                .answers
+                .iter()
+                .filter(|a| a.report_at == r.at)
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Answers the agent's `blocked` question. Refused when it isn't blocked
+    /// or the body is empty.
+    pub fn answer(
+        &mut self,
+        body: &str,
+        via: Option<&str>,
+    ) -> std::result::Result<(), &'static str> {
+        let body = body.trim();
+        if body.is_empty() {
+            return Err("the answer is empty");
+        }
+        let Some(report) = self
+            .agent
+            .as_ref()
+            .filter(|a| a.state == AgentState::Blocked)
+        else {
+            return Err("the agent isn't waiting for an answer");
+        };
+        let report_at = report.at;
+        self.answers.push(Answer {
+            body: body.to_string(),
+            at: now(),
+            report_at,
+            via: via.map(str::to_string),
+        });
+        if self.answers.len() > MAX_ANSWERS {
+            let drop = self.answers.len() - MAX_ANSWERS;
+            self.answers.drain(..drop);
+        }
+        let first = body.lines().next().unwrap_or("");
+        let mut line = format!("Answered: {}", first.chars().take(140).collect::<String>());
+        if let Some(v) = via {
+            line += &format!(" (from {v})");
+        }
+        self.log(Actor::You, line);
+        Ok(())
     }
 
     pub fn open_comments(&self) -> usize {
@@ -704,7 +785,12 @@ pub fn derive_status(entry: &BoardEntry, meta: Option<&ItemMeta>) -> Status {
         };
     }
     if agent.is_some_and(|a| a.state == AgentState::Blocked) {
-        return Status::NeedsInput;
+        // Answered: the agent has what it asked for and carries on.
+        return if meta.and_then(ItemMeta::open_question).is_some() {
+            Status::NeedsInput
+        } else {
+            Status::InProgress
+        };
     }
     if entry.dirty() > 0 || entry.operation.is_some() {
         return Status::InProgress;
@@ -878,6 +964,48 @@ mod tests {
             operation: None,
             upstream: None,
         }
+    }
+
+    #[test]
+    fn answering_a_blocked_agent() {
+        let mut m = ItemMeta::default();
+        assert!(m.answer("yes", None).is_err(), "nothing asked");
+        m.agent = Some(AgentReport {
+            state: AgentState::Blocked,
+            title: String::new(),
+            summary: "Postgres or SQLite?".into(),
+            head: "a".into(),
+            at: 5,
+            agent: "claude-1".into(),
+        });
+        assert_eq!(
+            derive_status(&entry("a", 2, 0), Some(&m)),
+            Status::NeedsInput
+        );
+        assert!(m.open_question().is_some());
+        assert!(m.answer("   ", None).is_err());
+        m.answer("SQLite", Some("Mee's iPhone")).unwrap();
+        assert!(m.open_question().is_none());
+        assert_eq!(m.current_answers().len(), 1);
+        assert_eq!(m.current_answers()[0].via.as_deref(), Some("Mee's iPhone"));
+        // Answered: back in progress until the agent reports again.
+        assert_eq!(
+            derive_status(&entry("a", 2, 0), Some(&m)),
+            Status::InProgress
+        );
+        assert!(m.activity.last().unwrap().text.contains("SQLite"));
+        // A new question needs a new answer.
+        m.agent.as_mut().unwrap().at = 9;
+        assert!(m.open_question().is_some());
+        assert!(m.current_answers().is_empty());
+        assert_eq!(
+            derive_status(&entry("a", 2, 0), Some(&m)),
+            Status::NeedsInput
+        );
+        // Old files without answers still load.
+        let old: ItemMeta = serde_json::from_str("{}").unwrap();
+        assert!(old.answers.is_empty());
+        assert!(!serde_json::to_string(&old).unwrap().contains("answers"));
     }
 
     #[test]

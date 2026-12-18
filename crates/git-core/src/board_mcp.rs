@@ -29,7 +29,8 @@ const MAX_DIFF: usize = 200_000;
 const INSTRUCTIONS: &str = "Fuji's worktree board shows this worktree to the person who reviews \
 your work. Call report_status when you start (working), when you are stuck and need an answer \
 (blocked, with the question in summary) and when your work is committed and ready for review \
-(ready_for_review, with a short summary). Read get_review_comments after a review and answer \
+(ready_for_review, with a short summary). After reporting blocked, check get_answers every minute \
+or so until the answer comes; the person may answer from their phone. Read get_review_comments after a review and answer \
 each comment with reply_to_comment. You can't merge or delete anything through this server.";
 
 /// The server state: where tool calls run by default.
@@ -164,6 +165,11 @@ impl Server {
                     .unwrap_or(false),
             ),
             "reply_to_comment" => here.reply(args),
+            "get_answers" => here.answers(
+                args.get("include_earlier")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            ),
             "get_diff" => here.diff(args.get("path").and_then(Value::as_str)),
             other => Err(format!("unknown tool {other}")),
         }
@@ -229,6 +235,18 @@ fn tool_list() -> Value {
                     "worktree": worktree
                 },
                 "required": ["id", "body"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "get_answers",
+            "description": "The answer to the question you asked when you reported blocked, once the person has written one (on the board or from their phone). Empty until then; check again every minute or so. include_earlier lists answers to your earlier questions too.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "include_earlier": { "type": "boolean" },
+                    "worktree": worktree
+                },
                 "additionalProperties": false
             }
         },
@@ -363,6 +381,12 @@ impl Here {
                 }
                 out += "\n";
             }
+            for a in m.current_answers() {
+                out += &format!("Answer to your question: {}\n", a.body.trim());
+            }
+            if m.open_question().is_some() {
+                out += "Your question has no answer yet (get_answers).\n";
+            }
         } else {
             out += "Open review comments: 0\n";
         }
@@ -494,6 +518,38 @@ impl Here {
                 out += &format!("  ↳ {who}: {}\n", r.body.trim());
             }
             out += "\n";
+        }
+        Ok(out.trim_end().to_string())
+    }
+
+    fn answers(&self, include_earlier: bool) -> Result<String, String> {
+        let data = board_store::load(&self.repo.common_dir).map_err(|e| e.to_string())?;
+        let Some(meta) = data.item(&self.key) else {
+            return Ok("No answers yet.".into());
+        };
+        let current: Vec<_> = meta.current_answers();
+        let mut out = String::new();
+        if let Some(q) = meta.open_question() {
+            out += &format!(
+                "No answer yet to your question:\n{}\n",
+                truncate(q.summary.trim(), 1000)
+            );
+        }
+        for a in &current {
+            out += &format!("Answer to your question:\n{}\n\n", a.body.trim());
+        }
+        if include_earlier {
+            let earlier: Vec<_> = meta
+                .answers
+                .iter()
+                .filter(|a| !current.iter().any(|c| std::ptr::eq(*c, *a)))
+                .collect();
+            for a in earlier {
+                out += &format!("Earlier answer:\n{}\n\n", a.body.trim());
+            }
+        }
+        if out.is_empty() {
+            out = "No answers yet. Report blocked with your question first.".into();
         }
         Ok(out.trim_end().to_string())
     }
@@ -661,6 +717,7 @@ mod tests {
                 "report_status",
                 "get_review_comments",
                 "reply_to_comment",
+                "get_answers",
                 "get_diff"
             ]
         );
@@ -765,6 +822,52 @@ mod tests {
                 .agent
                 .is_none()
         );
+        drop(t);
+    }
+
+    #[test]
+    fn blocked_agent_reads_the_answer() {
+        let (t, wt) = setup();
+        let s = Server::new(wt.clone(), "0");
+        assert!(
+            s.call("report_status", &json!({"status": "blocked"}))
+                .is_err(),
+            "a question is required"
+        );
+        s.call(
+            "report_status",
+            &json!({"status": "blocked", "summary": "Postgres or SQLite?"}),
+        )
+        .unwrap();
+        let none = s.call("get_answers", &json!({})).unwrap();
+        assert!(
+            none.contains("No answer yet") && none.contains("SQLite?"),
+            "{none}"
+        );
+        let common = Repo::open(&wt).unwrap().common_dir;
+        board_store::update(&common, |d| {
+            d.item_mut("agent/x")
+                .answer("SQLite, keep it simple", Some("phone"))
+        })
+        .unwrap()
+        .0
+        .unwrap();
+        let got = s.call("get_answers", &json!({})).unwrap();
+        assert!(got.contains("SQLite, keep it simple"), "{got}");
+        let status = s.call("board_status", &json!({})).unwrap();
+        assert!(
+            status.contains("Answer to your question: SQLite"),
+            "{status}"
+        );
+        // Working again: the answer is for an earlier question now.
+        s.call("report_status", &json!({"status": "working"}))
+            .unwrap();
+        let after = s.call("get_answers", &json!({})).unwrap();
+        assert!(!after.contains("keep it simple"), "{after}");
+        let all = s
+            .call("get_answers", &json!({"include_earlier": true}))
+            .unwrap();
+        assert!(all.contains("Earlier answer"), "{all}");
         drop(t);
     }
 

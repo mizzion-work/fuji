@@ -1,0 +1,503 @@
+//! What Fuji and the phone say to each other.
+//!
+//! Each request is one bidirectional QUIC stream: the phone writes one
+//! [`Request`] frame, Fuji answers with one [`Response`] frame and closes
+//! the stream. [`Request::Subscribe`] is the exception: Fuji keeps the
+//! stream open and writes a [`Response::Event`] frame whenever something
+//! changes.
+//!
+//! Frames are JSON with a 4-byte big-endian length in front ([`encode`],
+//! [`decode_len`]). JSON keeps the protocol readable from TSX on the phone
+//! and in logs; diffs are the only large thing and are capped.
+
+use serde::{Deserialize, Serialize};
+
+/// ALPN of the paired connection.
+pub const ALPN: &[u8] = b"fuji/remote/1";
+/// ALPN of a pairing attempt (only answered while Fuji shows a pairing code).
+pub const PAIR_ALPN: &[u8] = b"fuji/pair/1";
+/// Bumped when a change breaks older phones or Macs.
+pub const PROTOCOL: u32 = 1;
+/// Largest frame either side accepts.
+pub const MAX_FRAME: usize = 16 * 1024 * 1024;
+
+/// A board state, as on the desktop board. Glyphs and labels come with it
+/// so the phone never relies on colour alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    NeedsInput,
+    InReview,
+    Approved,
+    ChangesRequested,
+    InProgress,
+    NoChanges,
+}
+
+impl State {
+    pub fn glyph(self) -> &'static str {
+        match self {
+            State::NeedsInput => "?",
+            State::InReview => "◉",
+            State::Approved => "✓",
+            State::ChangesRequested => "↺",
+            State::InProgress => "◐",
+            State::NoChanges => "○",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            State::NeedsInput => "Needs input",
+            State::InReview => "In review",
+            State::Approved => "Approved",
+            State::ChangesRequested => "Changes requested",
+            State::InProgress => "In progress",
+            State::NoChanges => "No changes",
+        }
+    }
+
+    /// Something the person has to do: answer, or review.
+    pub fn needs_you(self) -> bool {
+        matches!(self, State::NeedsInput | State::InReview)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Verdict {
+    Approved,
+    ChangesRequested,
+}
+
+/// Which file version a line number counts in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Old,
+    New,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Author {
+    You,
+    Agent,
+}
+
+/// Where Fuji should send "something needs you" pings for this phone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushTarget {
+    /// Base URL of the push relay (`https://…`, no trailing slash).
+    pub relay: String,
+    /// The opaque handle the relay gave the phone for its device token.
+    /// Fuji can't read the token from it.
+    pub handle: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Request {
+    /// First request on every connection.
+    Hello {
+        protocol: u32,
+        device: String,
+        app_version: String,
+    },
+    /// Every repository Fuji shares and its worktrees (landed records left out).
+    Overview,
+    /// One worktree: the agent's report, the question and answers, comments, commits.
+    Item {
+        repo: String,
+        key: String,
+    },
+    /// The worktree's committed changes against the base. `path` limits it to one file.
+    Diff {
+        repo: String,
+        key: String,
+        #[serde(default)]
+        path: Option<String>,
+    },
+    /// Answer the agent's `blocked` question.
+    Answer {
+        repo: String,
+        key: String,
+        body: String,
+    },
+    /// A comment on one line of the diff. `head` is the commit the phone was
+    /// looking at; Fuji refuses it when the branch moved since.
+    Comment {
+        repo: String,
+        key: String,
+        path: String,
+        side: Side,
+        line: u32,
+        body: String,
+        head: String,
+    },
+    Reply {
+        repo: String,
+        key: String,
+        id: u64,
+        body: String,
+    },
+    Resolve {
+        repo: String,
+        key: String,
+        id: u64,
+        resolved: bool,
+    },
+    /// Approve or request changes for `head`; `None` clears the verdict.
+    Review {
+        repo: String,
+        key: String,
+        verdict: Option<Verdict>,
+        head: String,
+    },
+    MarkRead {
+        repo: String,
+        key: String,
+    },
+    /// Set or clear where Fuji sends push pings for this phone.
+    SetPush {
+        target: Option<PushTarget>,
+    },
+    /// Keep the stream open and send [`Event`]s.
+    Subscribe,
+    /// Forget this phone (it unpairs itself).
+    Unpair,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Response {
+    Ok,
+    Error {
+        message: String,
+    },
+    Hello(Hello),
+    Overview(Overview),
+    Item(Box<ItemDetail>),
+    Diff(DiffView),
+    Event(Event),
+    /// The phone's comment was saved with this id.
+    Created {
+        id: u64,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    pub protocol: u32,
+    /// The computer's name, as the phone lists it.
+    pub computer: String,
+    pub fuji_version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Event {
+    /// Something in `repo` changed: fetch the overview again.
+    Changed { repo: String },
+    /// A worktree started needing you (an agent asked, or work is ready for review).
+    Attention {
+        repo: String,
+        key: String,
+        state: State,
+        title: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Overview {
+    pub computer: String,
+    pub repos: Vec<RepoSummary>,
+    /// Unix seconds when Fuji built it.
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RepoSummary {
+    /// Stable id of the repository on this computer (never a path).
+    pub id: String,
+    /// The repository folder's name.
+    pub name: String,
+    pub base: String,
+    pub items: Vec<ItemSummary>,
+    /// Set when Fuji couldn't read the board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ItemSummary {
+    /// The board key (the branch).
+    pub key: String,
+    pub title: String,
+    pub state: State,
+    pub glyph: String,
+    pub label: String,
+    /// The question, when the agent is blocked and nobody answered yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<String>,
+    /// The agent's last summary (first lines).
+    #[serde(default)]
+    pub summary: String,
+    /// The agent's name from its last report.
+    #[serde(default)]
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignee: Option<String>,
+    /// `none`, `urgent`, `high`, `medium`, `low`.
+    pub priority: String,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    pub head: String,
+    pub ahead: usize,
+    pub behind: usize,
+    pub files: usize,
+    pub insertions: usize,
+    pub deletions: usize,
+    pub open_comments: usize,
+    /// Files that would conflict with the base.
+    pub conflicts: usize,
+    /// Uncommitted paths in the worktree.
+    pub dirty: usize,
+    pub unread: bool,
+    /// Unix seconds of the last commit or report.
+    pub updated: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ItemDetail {
+    pub repo: String,
+    pub base: String,
+    pub item: ItemSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<Report>,
+    /// Answers to the current question (empty unless the agent is blocked).
+    #[serde(default)]
+    pub answers: Vec<AnswerView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewView>,
+    pub comments: Vec<CommentView>,
+    pub commits: Vec<CommitView>,
+    /// Newest last, at most 30.
+    pub activity: Vec<ActivityView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    /// `working`, `blocked`, `ready_for_review`.
+    pub state: String,
+    pub title: String,
+    pub summary: String,
+    pub agent: String,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerView {
+    pub body: String,
+    pub at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewView {
+    pub verdict: Verdict,
+    pub head: String,
+    /// The verdict is for the current head (a new commit makes it stale).
+    pub current: bool,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentView {
+    pub id: u64,
+    pub path: String,
+    pub side: Side,
+    pub line: u32,
+    pub body: String,
+    pub code: String,
+    pub author: Author,
+    pub at: i64,
+    pub resolved: bool,
+    /// Written on an earlier commit than the current head.
+    pub outdated: bool,
+    pub replies: Vec<ReplyView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyView {
+    pub author: Author,
+    pub body: String,
+    pub at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommitView {
+    pub oid: String,
+    pub subject: String,
+    pub author: String,
+    pub time: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActivityView {
+    pub at: i64,
+    pub author: Author,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiffView {
+    pub base: String,
+    pub merge_base: String,
+    pub head: String,
+    pub files: Vec<FileView>,
+    /// Some hunks were left out to stay under the size limit; ask for one
+    /// `path` to see the rest.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileView {
+    pub path: String,
+    /// Set for renames and copies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
+    /// `added`, `deleted`, `modified`, `renamed`, `copied`, `type_changed`.
+    pub change: String,
+    pub binary: bool,
+    pub additions: usize,
+    pub deletions: usize,
+    pub hunks: Vec<HunkView>,
+    /// The hunks of this file were left out (too large, or over the limit).
+    pub omitted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HunkView {
+    /// `@@ -1,3 +1,4 @@ fn main`.
+    pub header: String,
+    pub lines: Vec<LineView>,
+}
+
+/// One diff line, kept short because diffs are the largest thing sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineView {
+    /// ` ` context, `+` added, `-` removed.
+    pub k: char,
+    /// Old line number (context and removed lines).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub o: Option<u32>,
+    /// New line number (context and added lines).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub n: Option<u32>,
+    pub t: String,
+}
+
+/// What a pairing attempt sends after opening its stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairRequest {
+    pub protocol: u32,
+    /// The one-time secret from the QR code, base32.
+    pub secret: String,
+    /// The phone's name, shown in Fuji's list of paired phones.
+    pub device: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PairResponse {
+    Paired { computer: String },
+    Refused { message: String },
+}
+
+/// A frame: 4-byte big-endian length, then JSON.
+pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>, crate::Error> {
+    let body = serde_json::to_vec(value)?;
+    if body.len() > MAX_FRAME {
+        return Err(crate::Error::TooLarge(body.len()));
+    }
+    let mut out = Vec::with_capacity(body.len() + 4);
+    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    out.extend_from_slice(&body);
+    Ok(out)
+}
+
+/// The body length from a frame's first 4 bytes.
+pub fn decode_len(head: [u8; 4]) -> Result<usize, crate::Error> {
+    let n = u32::from_be_bytes(head) as usize;
+    if n > MAX_FRAME {
+        return Err(crate::Error::TooLarge(n));
+    }
+    Ok(n)
+}
+
+pub fn decode<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T, crate::Error> {
+    Ok(serde_json::from_slice(body)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frames_round_trip() {
+        let req = Request::Comment {
+            repo: "r".into(),
+            key: "agent/x".into(),
+            path: "src/a.rs".into(),
+            side: Side::New,
+            line: 3,
+            body: "why?".into(),
+            head: "abc".into(),
+        };
+        let bytes = encode(&req).unwrap();
+        let n = decode_len(bytes[..4].try_into().unwrap()).unwrap();
+        assert_eq!(n, bytes.len() - 4);
+        let back: Request = decode(&bytes[4..]).unwrap();
+        assert_eq!(back, req);
+        let json = String::from_utf8(bytes[4..].to_vec()).unwrap();
+        assert!(json.contains(r#""type":"comment""#), "{json}");
+        assert!(json.contains(r#""side":"new""#), "{json}");
+    }
+
+    #[test]
+    fn oversized_frames_are_refused() {
+        assert!(decode_len((MAX_FRAME as u32 + 1).to_be_bytes()).is_err());
+    }
+
+    #[test]
+    fn states_have_glyphs_and_labels() {
+        for s in [
+            State::NeedsInput,
+            State::InReview,
+            State::Approved,
+            State::ChangesRequested,
+            State::InProgress,
+            State::NoChanges,
+        ] {
+            assert!(!s.glyph().is_empty() && !s.label().is_empty());
+        }
+        assert!(State::NeedsInput.needs_you() && State::InReview.needs_you());
+        assert!(!State::Approved.needs_you());
+    }
+
+    #[test]
+    fn diff_lines_are_compact() {
+        let l = LineView {
+            k: '+',
+            o: None,
+            n: Some(4),
+            t: "x".into(),
+        };
+        assert_eq!(
+            serde_json::to_string(&l).unwrap(),
+            r#"{"k":"+","n":4,"t":"x"}"#
+        );
+    }
+}
