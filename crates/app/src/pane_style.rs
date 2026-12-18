@@ -69,6 +69,7 @@ pub fn pane(content: impl IntoElement, cx: &App) -> AnyElement {
 /// the same widths).
 pub fn toolbar(row: Div, cx: &App) -> Div {
     if islands(cx) {
+        let square = crate::pixel::square(cx);
         div()
             .flex_none()
             .w_full()
@@ -77,7 +78,7 @@ pub fn toolbar(row: Div, cx: &App) -> Div {
             .px(GAP)
             .child(
                 row.px(crate::theme::PAD_X - GAP - px(1.))
-                    .rounded(RADIUS)
+                    .when(!square, |d| d.rounded(RADIUS))
                     .border_1()
                     .border_color(crate::theme::hairline(cx))
                     .bg(cx.theme().background),
