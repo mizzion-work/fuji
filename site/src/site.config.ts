@@ -38,10 +38,10 @@ const latest = (file: string) => `${repo}/releases/latest/download/${file}`;
 
 export const site = {
   /**
-   * TODO(domain): the public origin, e.g. "https://fuji.example".
+   * The public origin.
    * Used for the canonical link and Open Graph URLs. Empty = no canonical tag.
    */
-  siteUrl: "",
+  siteUrl: "https://gitfuji.dev",
 
   /** Every file of the latest release (all Linux and Windows formats, fuji-tui). */
   releasesUrl: `${repo}/releases/latest`,

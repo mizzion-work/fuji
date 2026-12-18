@@ -6,6 +6,8 @@ A Git client for macOS, Linux and Windows, written in Rust + [GPUI](https://gith
 
 See scope and architecture in [docs/v0-scope.md](docs/v0-scope.md)
 
+Website: [gitfuji.dev](https://gitfuji.dev)
+
 ## Download
 
 Get the latest build from [Releases](https://github.com/mizzion-work/fuji/releases/latest):

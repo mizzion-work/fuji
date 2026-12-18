@@ -6,6 +6,8 @@ Git client สำหรับ macOS, Linux และ Windows เขียนด�
 
 ขอบเขตและ architecture ดูได้ที่ [docs/v0-scope.md](docs/v0-scope.md)
 
+เว็บไซต์: [gitfuji.dev](https://gitfuji.dev)
+
 ## ดาวน์โหลด
 
 ดาวน์โหลด build ล่าสุดได้จาก [Releases](https://github.com/mizzion-work/fuji/releases/latest):

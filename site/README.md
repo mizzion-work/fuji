@@ -31,6 +31,8 @@ The version is read automatically from the workspace `Cargo.toml`.
 Cloudflare Pages builds and deploys every push to `main` through its Git integration (the "Cloudflare Pages" check on
 each commit links to the deploy). `npm run build` writes the static site to `dist`.
 
+The site is served at https://gitfuji.dev, a custom domain on the Pages project (Custom domains tab).
+
 `wrangler.jsonc` is for Cloudflare Workers instead: it names the Worker `fuji` and serves `dist`, so Workers Builds
 doesn't rewrite the Vite config (deploy command `npx wrangler deploy`).
 
