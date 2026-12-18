@@ -28,7 +28,7 @@ brew tap mizzion-work/fuji https://github.com/mizzion-work/fuji
 brew install --cask mizzion-work/fuji/fuji
 ```
 
-คำสั่งนี้ติดตั้ง `Fuji.app` และใส่คำสั่ง `fuji` กับ `fuji-tui` ไว้ใน PATH ให้ Fuji อัปเดตตัวเองได้ `brew upgrade` จึงข้ามมันไป
+คำสั่งนี้ติดตั้ง `Fuji.app` และใส่คำสั่ง `fuji` กับ `yama` ไว้ใน PATH (จนถึง 1.2 เป็น `fuji-tui` แทน `yama`) ให้ Fuji อัปเดตตัวเองได้ `brew upgrade` จึงข้ามมันไป
 เว้นแต่จะใส่ `--greedy` ไฟล์สำหรับ package manager อื่นอยู่ใน [packaging/](packaging/README.md)
 
 ถ้าจะ build เอง ให้ clone repo ก่อน:
@@ -105,7 +105,7 @@ Diff mode **Syntax** (diff ตาม syntax ของภาษา) ใช้ [di
 
 ### Worktree board และ agent
 
-ถ้ารัน AI agent แยก git worktree ละตัว หน้า **Worktrees** (toolbar, ⌘⌥4) จะแสดงทุก worktree พร้อมสถานะ, diff เทียบ main, CI และ activity ล่าสุด กด Enter เปิด diff เพื่อ comment ทีละบรรทัด **A**/**R** approve หรือขอให้แก้ และ **M** land branch (rebase, merge หรือ squash) แล้วลบ worktree กับ branch หลังจากกดยืนยัน ส่วนขาเริ่มงานใช้ **Start agent** (**N**): พิมพ์ task เลือก agent และจำนวน แล้ว fuji จะสร้าง branch กับ worktree ให้ agent ละชุด รัน agent ใน terminal ของ fuji, herdr, tmux หรือคำสั่งของคุณเอง และต่อเข้ากับ board ให้ รองรับ agent และคนหลายคนทำงานพร้อมกัน: แต่ละ worktree มี assignee, estimate เป็น point และ cycle (ช่วงเวลาแบบ sprint) พร้อม progress และ board เดียวกันอยู่ที่ tab `6` ใน fuji-tui agent รายงานสถานะและอ่าน comment ผ่าน MCP server ของ fuji (Start agent ต่อให้เอง ส่วน agent ที่เริ่มเองให้ใช้):
+ถ้ารัน AI agent แยก git worktree ละตัว หน้า **Worktrees** (toolbar, ⌘⌥4) จะแสดงทุก worktree พร้อมสถานะ, diff เทียบ main, CI และ activity ล่าสุด กด Enter เปิด diff เพื่อ comment ทีละบรรทัด **A**/**R** approve หรือขอให้แก้ และ **M** land branch (rebase, merge หรือ squash) แล้วลบ worktree กับ branch หลังจากกดยืนยัน ส่วนขาเริ่มงานใช้ **Start agent** (**N**): พิมพ์ task เลือก agent และจำนวน แล้ว fuji จะสร้าง branch กับ worktree ให้ agent ละชุด รัน agent ใน terminal ของ fuji, herdr, tmux หรือคำสั่งของคุณเอง และต่อเข้ากับ board ให้ รองรับ agent และคนหลายคนทำงานพร้อมกัน: แต่ละ worktree มี assignee, estimate เป็น point และ cycle (ช่วงเวลาแบบ sprint) พร้อม progress และ board เดียวกันอยู่ที่ tab `6` ใน yama agent รายงานสถานะและอ่าน comment ผ่าน MCP server ของ fuji (Start agent ต่อให้เอง ส่วน agent ที่เริ่มเองให้ใช้):
 
 ```sh
 claude mcp add fuji -- fuji mcp
@@ -145,16 +145,18 @@ fuji uninstall          # คืนค่า diff.tool / merge.tool เดิม
 
 ถ้าแอป panic จะเขียน `crash-<time>.log` (message, ตำแหน่ง, thread, backtrace, version, OS) ไว้ที่ `~/Library/Application Support/fuji/logs/` (Linux `~/.config/fuji/logs/`, Windows `%APPDATA%\fuji\logs\`) error ที่ไม่ทำให้แอปปิด (git operation ที่ fail, `log::error!`) ไปอยู่ใน `errors.log` ใน folder เดียวกัน (token ใน URL ถูกซ่อน) เปิดแอปครั้งถัดไปหลังปิดผิดปกติ จะมีหน้าต่างแสดง report พร้อมปุ่ม Open Logs Folder และ Copy Report ไม่มีอะไรถูกส่งออกไปเองอัตโนมัติ
 
-## fuji-tui (terminal)
+## yama (terminal)
 
-fuji เวอร์ชัน terminal ใช้ engine `git-core` ตัวเดียวกัน และไม่ต้องใช้ GPUI
+yama (やま แปลว่าภูเขา) คือ fuji ใน terminal ใช้ engine `git-core` ตัวเดียวกัน และไม่ต้องใช้ GPUI
 
 ```sh
-cargo run -p fuji-tui -- ~/path/to/repo
-cargo install --path crates/tui   # ติดตั้ง binary fuji-tui
+cargo run -p yama -- ~/path/to/repo
+cargo install --path crates/yama   # ติดตั้ง binary yama
 ```
 
-ตั้งแต่ release หลัง 1.0.0 ไฟล์ download ของ Fuji ทุกแบบมี `fuji-tui` อยู่ข้างใน (`Fuji.app/Contents/MacOS`, package ของ Linux และ installer ของ Windows) และ updater ของ Fuji อัปเดตให้ด้วย **Settings ▸ General ▸ Install Command Line Tools** (หรือ **Install Command Line Tools…** ในเมนู) ติดตั้ง launcher `fuji` กับ `fuji-tui` ไว้ที่ `/usr/local/bin` บน Mac หรือ `~/.local/bin` บน Linux ส่วน Windows ใช้ตัวเลือก “Add fuji to PATH” ของ installer ได้ทั้งสองตัว release เหล่านั้นมีไฟล์ `fuji-tui-<version>-<os>-<arch>` แยกด้วย (build ของ Mac signed และ notarized) v1.0.0 ยังไม่มี
+ไฟล์ download ของ Fuji ทุกแบบมี `yama` อยู่ข้างใน (`Fuji.app/Contents/MacOS`, package ของ Linux และ installer ของ Windows) และ updater ของ Fuji อัปเดตให้ด้วย **Settings ▸ General ▸ Install Command Line Tools** (หรือ **Install Command Line Tools…** ในเมนู) ติดตั้ง launcher `fuji` กับ `yama` ไว้ที่ `/usr/local/bin` บน Mac หรือ `~/.local/bin` บน Linux ส่วน Windows ใช้ตัวเลือก “Add fuji to PATH” ของ installer ได้ทั้งสองตัว ทุก release มีไฟล์ `yama-<version>-<os>-<arch>` แยกด้วย (build ของ Mac signed และ notarized)
+
+จนถึง 1.2 yama ชื่อ `fuji-tui` (1.1 และ 1.2 ใช้ชื่อนั้น) อีกหนึ่ง release คำสั่ง `fuji-tui` ยังรัน yama ได้และจะขึ้นข้อความให้เปลี่ยนไปใช้ `yama` ส่วน launcher `fuji-tui` ที่ Fuji เคยติดตั้งไว้ จะถูกเขียนใหม่ให้รัน yama เมื่อกด Install Command Line Tools อีกครั้ง
 
 Tab: `1` Log (graph, รายละเอียด commit, checkout/branch/tag/merge/rebase/revert/cherry-pick), `2` Status (stage/unstage ทั้งไฟล์, ทีละ hunk หรือทีละบรรทัด, commit/amend, conflict ours/theirs), `3` Branches, `4` Stash, `5` Worktrees, `6` Board (worktree board: start agent, review, approve, assign, estimate, cycle, land) กด `f`/`p`/`P` fetch/pull/push, `z`/`Z` undo/redo, `?` ดู key ทั้งหมด Status ใช้ตัวอักษรและสัญลักษณ์ (`M A D ?`, `+ -`, `↑↓`) ไม่ได้ใช้แค่สีแดง/เขียว `NO_COLOR=1` ปิดสี
 
@@ -162,14 +164,14 @@ Tab: `1` Log (graph, รายละเอียด commit, checkout/branch/tag/
 
 ```sh
 cargo test -p git-core
-cargo test -p fuji-tui
+cargo test -p yama
 ```
 
 ## โครงสร้าง
 
 - `crates/git-core` engine ที่เรียก `git` CLI: refs, log, graph, status, diff, staging ทีละบรรทัด, commit/amend/reword, branch, merge/rebase, interactive rebase, conflict, stash, remote, worktree, undo/redo, askpass, ตรวจ signed commit, Git LFS
 - `crates/app` แอป GPUI (binary `fuji`)
-- `crates/tui` แอป terminal ด้วย ratatui (binary `fuji-tui`)
+- `crates/yama` แอป terminal ด้วย ratatui (binary `yama`)
 
 ## License
 

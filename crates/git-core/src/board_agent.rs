@@ -2,7 +2,7 @@
 //! a worktree for each agent, runs the agent's command there and connects
 //! it to `fuji mcp`, so the board covers the work from start to landing.
 //!
-//! Shared by the app and fuji-tui. Where an agent runs:
+//! Shared by the app and yama. Where an agent runs:
 //!
 //! * [`Launcher::Terminal`]: a tab of the app's built-in terminal (the app
 //!   opens it; [`start`] only prepares the worktree and the command).
@@ -166,13 +166,27 @@ pub fn remember_launcher(path: &Path, launcher: Launcher, custom: &str) -> std::
 
 /// The program agents run as `<program> mcp`: this executable, or the
 /// AppImage it was started from (whose mount goes away with the app).
+/// Started as the old `fuji-tui` name, it's the `yama` next to it, so new
+/// agent configs don't point at a name that goes away.
 pub fn mcp_program() -> Option<PathBuf> {
     if let Some(image) = std::env::var_os("APPIMAGE").map(PathBuf::from)
         && image.is_file()
     {
         return Some(image);
     }
-    std::env::current_exe().ok()
+    std::env::current_exe().ok().map(|exe| renamed_tui(&exe))
+}
+
+/// `…/fuji-tui` (the terminal app's name up to 1.2) becomes `…/yama` when
+/// that is next to it; anything else stays.
+fn renamed_tui(exe: &Path) -> PathBuf {
+    if exe.file_stem().is_some_and(|s| s == "fuji-tui") {
+        let yama = exe.with_file_name(if cfg!(windows) { "yama.exe" } else { "yama" });
+        if yama.is_file() {
+            return yama;
+        }
+    }
+    exe.to_path_buf()
 }
 
 /// The per-user config folder (what the app's `dirs::config_dir` gives).
@@ -449,7 +463,7 @@ fn toml_str(s: &str) -> String {
 /// How the agent reaches `fuji mcp`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mcp {
-    /// The fuji (or fuji-tui) program that serves `mcp`.
+    /// The fuji (or yama) program that serves `mcp`.
     pub fuji: PathBuf,
     /// Claude Code's config file ([`mcp_json`]).
     pub config: PathBuf,
@@ -856,6 +870,21 @@ pub fn record_started(common_dir: &Path, key: &str, started: StartedAgent) -> Re
 mod tests {
     use super::*;
     use crate::testutil::TestRepo;
+
+    #[test]
+    fn mcp_program_skips_the_old_tui_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ext = if cfg!(windows) { ".exe" } else { "" };
+        let old = tmp.path().join(format!("fuji-tui{ext}"));
+        let yama = tmp.path().join(format!("yama{ext}"));
+        let fuji = tmp.path().join(format!("fuji{ext}"));
+        // No yama next to it: the old name stays (it still runs).
+        assert_eq!(renamed_tui(&old), old);
+        std::fs::write(&yama, "").unwrap();
+        assert_eq!(renamed_tui(&old), yama);
+        assert_eq!(renamed_tui(&yama), yama);
+        assert_eq!(renamed_tui(&fuji), fuji);
+    }
 
     #[test]
     fn slugs_and_branches() {

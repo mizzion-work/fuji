@@ -38,7 +38,7 @@ pub enum BoardLine {
     Item(usize),
 }
 
-/// Where fuji-tui can run a started agent (it has no built-in terminal).
+/// Where yama can run a started agent (it has no built-in terminal).
 const TUI_LAUNCHERS: [Launcher; 3] = [Launcher::Herdr, Launcher::Tmux, Launcher::Custom];
 
 /// Start agent's choices so far.

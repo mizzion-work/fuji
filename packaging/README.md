@@ -7,13 +7,13 @@
 | AUR (Arch Linux) | [`aur/fuji-bin/`](aur/fuji-bin) | Has to be pushed to the AUR by an AUR account |
 
 On every stable release the `packaging` job in `.github/workflows/release.yml` runs `tools/update-packaging.sh`, which
-points all three at the new version and checksums and commits that to main. The Homebrew tap is then up to date by
+points all three at the new version and checksums (and adds `yama`, fuji-tui's new name, the first time) and commits that to main. The Homebrew tap is then up to date by
 itself. winget and the AUR still need the new files sent to them (below). The **Packaging** workflow installs Fuji
 through each manifest on macOS, Windows and Arch whenever they change.
 
 ## Homebrew
 
-The cask installs `Fuji.app` and puts `fuji` (opens repositories in the running Fuji) and `fuji-tui` on PATH. Fuji
+The cask installs `Fuji.app` and puts `fuji` (opens repositories in the running Fuji) and `fuji-tui` on PATH (`yama`, its new name, from the release after 1.2.0). Fuji
 updates itself (`auto_updates true`), so `brew upgrade` leaves it alone unless you pass `--greedy`.
 
 The official [homebrew/cask](https://github.com/Homebrew/homebrew-cask) only takes projects that meet Homebrew's
@@ -23,7 +23,7 @@ tap install becomes `brew install --cask fuji`.
 
 ## winget
 
-Package id `mizzion-work.Fuji`, user-scope Inno Setup installer, adds `fuji` and `fuji-tui` to PATH, depends on
+Package id `mizzion-work.Fuji`, user-scope Inno Setup installer, adds `fuji` and `fuji-tui` (and `yama` from the release after 1.2.0) to PATH, depends on
 `Git.Git`.
 
 First submission: fork microsoft/winget-pkgs, copy the three files into `manifests/m/mizzion-work/Fuji/<version>/` and
@@ -39,7 +39,7 @@ the installer through malware scans, and an unsigned installer can make that slo
 
 ## AUR
 
-`fuji-bin` installs the prebuilt Linux release (`/usr/bin/fuji`, `/usr/bin/fuji-tui`, the desktop file and icon).
+`fuji-bin` installs the prebuilt Linux release (`/usr/bin/fuji`, `/usr/bin/fuji-tui`, `/usr/bin/yama` from the release after 1.2.0, the desktop file and icon).
 Pushing needs an [AUR account](https://aur.archlinux.org/register) with an SSH key:
 
 ```sh

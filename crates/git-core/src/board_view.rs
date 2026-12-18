@@ -1,4 +1,4 @@
-//! What the worktree board shows, shared by the GUI and fuji-tui: rows,
+//! What the worktree board shows, shared by the GUI and yama: rows,
 //! views, search words, grouping, keyboard order, cycle progress and the
 //! review text handed to an agent.
 

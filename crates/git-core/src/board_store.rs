@@ -8,7 +8,7 @@
 //! file, read, change, write to a temporary file, rename.
 //!
 //! Planning data lives here too: cycles (time boxes), estimates in points
-//! and assignees (people and agents), shared by the GUI board, fuji-tui and
+//! and assignees (people and agents), shared by the GUI board, yama and
 //! `fuji mcp`.
 //!
 //! [`derive_status`] decides which group a worktree is in; the board and

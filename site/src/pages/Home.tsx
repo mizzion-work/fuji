@@ -304,14 +304,14 @@ function Everything() {
         </div>
         <Reveal className="mt-12 grid items-center gap-6 rounded-2xl border border-line bg-card p-6 lg:grid-cols-[1fr_1.1fr]">
           <div>
-            <h3 className="text-lg font-medium">fuji-tui, for the terminal</h3>
+            <h3 className="text-lg font-medium">yama, for the terminal</h3>
             <p className="mt-2 text-sm leading-relaxed text-muted">
               The same git engine in a terminal app, for SSH sessions and quick checks. Log, Status with hunk and line
               staging, Branches, Stash and Worktrees, plus fetch, pull, push and undo. State shows as letters and symbols,
               not colour alone, and <code className="font-mono">NO_COLOR=1</code> turns colour off.
             </p>
           </div>
-          <Code>{`$ fuji-tui ~/code/my-project
+          <Code>{`$ yama ~/code/my-project
 # 1 Log  2 Status  3 Branches  4 Stash  5 Worktrees
 # f fetch  p pull  P push  z undo  Z redo`}</Code>
         </Reveal>

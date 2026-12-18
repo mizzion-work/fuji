@@ -69,14 +69,20 @@ Files in a release (every file has a matching `.sha256`):
 |---|---|
 | `Fuji-<version>-macos-arm64.zip` | the updater on Mac |
 | `Fuji-<version>.dmg` | manual install on Mac |
-| `Fuji-<version>-linux-x86_64.AppImage` | single file that runs on almost any distro, can update itself; `Fuji…AppImage --tui` runs fuji-tui |
-| `Fuji-<version>-linux-x86_64.tar.gz` | a `fuji-<version>/` folder with `fuji`, `fuji-tui`, `.desktop` + icon |
-| `Fuji-<version>-linux-x86_64.deb` | Debian/Ubuntu, installs `/usr/bin/fuji` and `/usr/bin/fuji-tui` |
-| `Fuji-<version>-windows-x86_64-setup.exe` | per-user installer (no admin needed), installs `fuji.exe` and `fuji-tui.exe` to `%LOCALAPPDATA%\Programs\Fuji`, Start menu shortcut, optionally adds that folder to PATH |
-| `Fuji-<version>-windows-x86_64.zip` | `fuji.exe` and `fuji-tui.exe`; the updater on Windows uses this file |
-| `fuji-tui-<version>-macos-arm64.tar.gz` | `fuji-tui` (terminal) on its own: the copy from `Fuji.app/Contents/MacOS`, signed + notarized with the app, but can't be stapled because it's a bare binary; Gatekeeper checks the ticket online |
-| `fuji-tui-<version>-linux-x86_64.tar.gz` | `fuji-tui` binary |
-| `fuji-tui-<version>-windows-x86_64.zip` | `fuji-tui.exe` (signed if the Windows secrets are set) |
+| `Fuji-<version>-linux-x86_64.AppImage` | single file that runs on almost any distro, can update itself; `Fuji…AppImage --tui` runs yama |
+| `Fuji-<version>-linux-x86_64.tar.gz` | a `fuji-<version>/` folder with `fuji`, `yama`, `.desktop` + icon (and `fuji-tui`, a copy of `yama`) |
+| `Fuji-<version>-linux-x86_64.deb` | Debian/Ubuntu, installs `/usr/bin/fuji` and `/usr/bin/yama` (and `/usr/bin/fuji-tui`, a link to it) |
+| `Fuji-<version>-windows-x86_64-setup.exe` | per-user installer (no admin needed), installs `fuji.exe` and `yama.exe` (and `fuji-tui.exe`, a copy) to `%LOCALAPPDATA%\Programs\Fuji`, Start menu shortcut, optionally adds that folder to PATH |
+| `Fuji-<version>-windows-x86_64.zip` | `fuji.exe`, `yama.exe` and `fuji-tui.exe` (a copy); the updater on Windows uses this file |
+| `yama-<version>-macos-arm64.tar.gz` | `yama` (terminal) on its own: the copy from `Fuji.app/Contents/MacOS`, signed + notarized with the app, but can't be stapled because it's a bare binary; Gatekeeper checks the ticket online |
+| `yama-<version>-linux-x86_64.tar.gz` | `yama` binary |
+| `yama-<version>-windows-x86_64.zip` | `yama.exe` (signed if the Windows secrets are set) |
+
+`yama` was called `fuji-tui` up to 1.2. The first release after 1.2 still ships `fuji-tui` next to `yama` (inside `Fuji.app` too)
+so existing launchers, scripts, agent configs and 1.2 updaters (which only know that name) keep working; started as `fuji-tui`
+it prints a note to switch. In the release after that, drop the `fuji-tui` copies from `tools/bundle.sh`, `tools/release.sh`,
+`tools/release-linux.sh`, `tools/release-windows.ps1`, `tools/windows/fuji.iss`, the updater (`crates/updater/src/install.rs`)
+and the package manifests (`tools/update-packaging.sh` adds `yama` to them on the next stable release).
 
 Right now only Mac arm64, Linux x86_64 and Windows x86_64 are built. To add Intel Mac / ARM Linux / ARM Windows,
 add a job on that runner (the updater already finds files by their `<os>-<arch>` name).

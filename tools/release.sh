@@ -12,8 +12,8 @@
 #   Fuji-<version>-macos-<arch>.zip         the app, for the in-app updater
 #   Fuji-<version>-macos-<arch>.zip.sha256  its checksum (the updater requires it)
 #   Fuji-<version>.dmg                      for installing by hand
-#   fuji-tui-<version>-macos-<arch>.tar.gz  the terminal app on its own (the
-#                                           fuji-tui inside Fuji.app), + .sha256
+#   yama-<version>-macos-<arch>.tar.gz      the terminal app on its own (the
+#                                           yama inside Fuji.app), + .sha256
 #
 # Environment (see docs/releasing.md):
 #   SIGN_IDENTITY   Developer ID Application certificate name,
@@ -96,7 +96,9 @@ FUJI_TEAM_ID="$TEAM_ID" sh tools/bundle.sh ${BUNDLE_ARGS:-}
 app="$here/target/release/Fuji.app"
 
 # 2. Sign with the hardened runtime (required for notarization). Nested
-#    code first: signing the app seals fuji-tui's signature into it.
+#    code first: signing the app seals yama's signature into it. fuji-tui
+#    is a copy of yama under its old name, kept for one more release.
+sign "$app/Contents/MacOS/yama" --identifier com.mizzion-work.yama
 sign "$app/Contents/MacOS/fuji-tui" --identifier com.mizzion-work.fuji-tui
 sign "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
@@ -130,14 +132,14 @@ sign "$dmg"
 notarize "$dmg"
 xcrun stapler staple "$dmg"
 
-# 6. fuji-tui on its own: the copy from Fuji.app, signed and notarized with
-#    it. A bare binary can't be stapled (Gatekeeper checks its ticket online).
-tui="$app/Contents/MacOS/fuji-tui"
+# 6. yama on its own: the copy from Fuji.app, signed and notarized with it.
+#    A bare binary can't be stapled (Gatekeeper checks its ticket online).
+tui="$app/Contents/MacOS/yama"
 codesign --verify --strict --verbose=2 "$tui"
 tui_team=$(codesign -dv --verbose=2 "$tui" 2>&1 | sed -n 's/^TeamIdentifier=//p')
-[ "$tui_team" = "$TEAM_ID" ] || { echo "fuji-tui signed by team '$tui_team', not $TEAM_ID" >&2; exit 1; }
-tui_tar="fuji-tui-$version-macos-$arch.tar.gz"
-COPYFILE_DISABLE=1 tar -C "$(dirname "$tui")" -czf "$dist/$tui_tar" fuji-tui
+[ "$tui_team" = "$TEAM_ID" ] || { echo "yama signed by team '$tui_team', not $TEAM_ID" >&2; exit 1; }
+tui_tar="yama-$version-macos-$arch.tar.gz"
+COPYFILE_DISABLE=1 tar -C "$(dirname "$tui")" -czf "$dist/$tui_tar" yama
 (cd "$dist" && shasum -a 256 "$tui_tar" > "$tui_tar.sha256")
 
 echo "built $dist:"

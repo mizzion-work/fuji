@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/git-core", "crates/forge", "crates/updater", "crates/remote", "crates/app", "crates/tui"]
+members = ["crates/git-core", "crates/forge", "crates/updater", "crates/remote", "crates/app", "crates/yama"]
 # The phone app (Native Shell) builds its own Rust in mobile/ext.
 exclude = ["mobile"]
 

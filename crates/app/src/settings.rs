@@ -839,7 +839,7 @@ impl SettingsView {
             if cfg!(windows) {
                 row(
                     "Command line",
-                    "Fuji's installer can add `fuji` and `fuji-tui` (Fuji in the \
+                    "Fuji's installer can add `fuji` and `yama` (Fuji in the \
                      terminal) to your PATH (the “Add fuji to PATH” option).",
                     div().into_any_element(),
                     cx,
@@ -847,7 +847,7 @@ impl SettingsView {
             } else {
             row(
                 "Command line",
-                format!("Writes `fuji` and `fuji-tui` (Fuji in the terminal) launchers to {target}."),
+                format!("Writes `fuji` and `yama` (Fuji in the terminal) launchers to {target}."),
                 h_flex()
                     .child(
                         Button::new("install-cli")

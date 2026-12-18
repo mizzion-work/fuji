@@ -411,7 +411,7 @@ pub fn install(file: &Path, to: &Installable, version: &Version) -> Result<PathB
             find_file(&unpacked, "fuji")
                 .ok_or_else(|| Error::Verify("the archive has no fuji in it".into()))
         })
-        .inspect(|staging| update_sidecar(exe, staging, "fuji-tui")),
+        .inspect(|staging| update_sidecars(exe, staging, &["yama", "fuji-tui"])),
         Layout::WindowsExe(exe) => install_file(exe, version, |staging| {
             let unpacked = staging.join("unpacked");
             std::fs::create_dir_all(&unpacked)?;
@@ -433,15 +433,23 @@ pub fn install(file: &Path, to: &Installable, version: &Version) -> Result<PathB
             find_file(&unpacked, "fuji.exe")
                 .ok_or_else(|| Error::Verify("the archive has no fuji.exe in it".into()))
         })
-        .inspect(|staging| update_sidecar(exe, staging, "fuji-tui.exe")),
+        .inspect(|staging| update_sidecars(exe, staging, &["yama.exe", "fuji-tui.exe"])),
         Layout::Package(_) => Err(Error::Packaged),
     }
 }
 
+/// [`update_sidecar`] for each of `names`: yama, and fuji-tui (its name up
+/// to 1.2, still shipped as a copy for one release).
+fn update_sidecars(exe: &Path, staging: &Path, names: &[&str]) {
+    for name in names {
+        update_sidecar(exe, staging, name);
+    }
+}
+
 /// After `exe` was replaced from `<staging>/unpacked`: puts the program
-/// `name` from the same archive next to it too (`fuji-tui`, which ships
-/// with Fuji), keeping the old one in `staging` like [`swap`]. Best effort:
-/// an archive without it, or a failure, leaves the old one as it was.
+/// `name` from the same archive next to it too (yama, which ships with
+/// Fuji), keeping the old one in `staging` like [`swap`]. Best effort: an
+/// archive without it, or a failure, leaves the old one as it was.
 fn update_sidecar(exe: &Path, staging: &Path, name: &str) {
     let Some(new) = find_file(&staging.join("unpacked"), name) else {
         return;
@@ -810,6 +818,7 @@ mod tests {
         let src = dir.path().join("src/fuji-2.0.0");
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("fuji"), b"\x7fELF new").unwrap();
+        std::fs::write(src.join("yama"), b"\x7fELF new yama").unwrap();
         std::fs::write(src.join("fuji-tui"), b"\x7fELF new tui").unwrap();
         std::fs::write(dir.path().join("fuji-tui"), b"\x7fELF old tui").unwrap();
         let tarball = dir.path().join("Fuji-2.0.0-linux-x86_64.tar.gz");
@@ -833,7 +842,12 @@ mod tests {
             std::fs::read(staging.join("previous-fuji")).unwrap(),
             b"\x7fELF old"
         );
-        // fuji-tui from the same archive replaces the one next to fuji.
+        // yama from the same archive goes next to fuji (it wasn't there
+        // before the rename), and fuji-tui is replaced too.
+        assert_eq!(
+            std::fs::read(dir.path().join("yama")).unwrap(),
+            b"\x7fELF new yama"
+        );
         assert_eq!(
             std::fs::read(dir.path().join("fuji-tui")).unwrap(),
             b"\x7fELF new tui"

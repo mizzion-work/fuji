@@ -1,12 +1,12 @@
 [package]
-name = "fuji-tui"
-description = "fuji in the terminal: the same git engine as the fuji app, drawn with ratatui."
+name = "yama"
+description = "yama: Fuji in the terminal, the same git engine as the Fuji app, drawn with ratatui."
 edition.workspace = true
 version.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "fuji-tui"
+name = "yama"
 path = "src/main.rs"
 
 [dependencies]

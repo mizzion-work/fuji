@@ -1,4 +1,5 @@
-//! fuji-tui: fuji in the terminal.
+//! yama: Fuji in the terminal (called fuji-tui up to 1.2; that name still
+//! runs it for one more release, with a note to switch).
 //!
 //! Same git engine as the fuji app (`git-core`, which drives the git CLI).
 //! Runs every git call on a worker thread; the UI thread draws and reads keys.
@@ -37,10 +38,10 @@ use crate::app::App;
 use crate::jobs::Msg;
 
 const USAGE: &str = "\
-fuji-tui: a terminal git client
+yama: Fuji in the terminal, a git client
 
-usage: fuji-tui [path]
-       fuji-tui mcp
+usage: yama [path]
+       yama mcp
 
   path   a folder inside the repository (default: the current folder)
   mcp    serve the worktree board to coding agents over stdio (MCP), like
@@ -48,18 +49,37 @@ usage: fuji-tui [path]
 
 Press ? inside for every key. NO_COLOR=1 turns colours off.";
 
+/// The old name, still shipped next to `yama` for one release so existing
+/// launchers, scripts and agent configs keep working.
+const OLD_NAME: &str = "fuji-tui";
+
+/// Started under the old name (`fuji-tui`, `fuji-tui.exe`)?
+fn started_as_old_name(argv0: Option<&std::ffi::OsStr>) -> bool {
+    argv0
+        .map(std::path::Path::new)
+        .and_then(|p| p.file_stem())
+        .is_some_and(|stem| stem == OLD_NAME)
+}
+
 fn main() {
     // git and ssh run this same program to ask for passwords.
     if let Some(code) = git_core::askpass::client_main() {
         std::process::exit(code);
     }
-    if let Err(e) = run() {
-        eprintln!("fuji-tui: {e:#}");
+    let old_name = started_as_old_name(std::env::args_os().next().as_deref());
+    let result = run();
+    if old_name {
+        eprintln!(
+            "{OLD_NAME} is now called yama; run `yama` instead. {OLD_NAME} goes away in a later release."
+        );
+    }
+    if let Err(e) = result {
+        eprintln!("yama: {e:#}");
         std::process::exit(1);
     }
 }
 
-/// `fuji-tui mcp`: the board's MCP server on stdin/stdout.
+/// `yama mcp`: the board's MCP server on stdin/stdout.
 fn serve_mcp() -> Result<()> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let server = git_core::board_mcp::Server::from_env(cwd, env!("CARGO_PKG_VERSION"));
@@ -86,7 +106,7 @@ fn run() -> Result<()> {
                 return Ok(());
             }
             Some("-V" | "--version") => {
-                println!("fuji-tui {}", env!("CARGO_PKG_VERSION"));
+                println!("yama {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
             Some(s) if s.starts_with('-') => anyhow::bail!("unknown option {s}\n\n{USAGE}"),
@@ -218,5 +238,17 @@ mod tests {
         assert_eq!(super::base64(b"fo"), "Zm8=");
         assert_eq!(super::base64(b"foo"), "Zm9v");
         assert_eq!(super::base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn knows_its_old_name() {
+        use std::ffi::OsStr;
+        let old = |s: &str| super::started_as_old_name(Some(OsStr::new(s)));
+        assert!(old("fuji-tui"));
+        assert!(old("/usr/bin/fuji-tui"));
+        assert!(old("fuji-tui.exe"));
+        assert!(!old("yama"));
+        assert!(!old("/Applications/Fuji.app/Contents/MacOS/yama"));
+        assert!(!super::started_as_old_name(None));
     }
 }

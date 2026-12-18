@@ -43,7 +43,7 @@ export const site = {
    */
   siteUrl: "https://gitfuji.dev",
 
-  /** Every file of the latest release (all Linux and Windows formats, fuji-tui). */
+  /** Every file of the latest release (all Linux and Windows formats, yama). */
   releasesUrl: `${repo}/releases/latest`,
 
   /** Public source / issues link. Empty hides every GitHub link on the site. */

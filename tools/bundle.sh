@@ -1,7 +1,9 @@
 #!/bin/sh
-# Build target/release/Fuji.app with the Fuji icon. fuji-tui (Fuji in the
+# Build target/release/Fuji.app with the Fuji icon. yama (Fuji in the
 # terminal) goes in Contents/MacOS next to fuji; Settings ▸ Install Command
-# Line Tools points a `fuji-tui` launcher at it.
+# Line Tools points a `yama` launcher at it. A copy named fuji-tui (yama's
+# name up to 1.2) stays there one more release for launchers and the Homebrew
+# link that point at it.
 #   sh tools/bundle.sh                       # needs full Xcode (xcrun metal)
 #   sh tools/bundle.sh --features runtime_shaders
 # Then: open target/release/Fuji.app, or copy it to /Applications.
@@ -11,7 +13,7 @@ set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
 cargo build --release -p fuji "$@"
-cargo build --release -p fuji-tui
+cargo build --release -p yama
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 # macOS wants plain numbers here: 0.3.0-beta.1 -> 0.3.0.
@@ -20,7 +22,8 @@ app="$here/target/release/Fuji.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/release/fuji "$app/Contents/MacOS/fuji"
-cp target/release/fuji-tui "$app/Contents/MacOS/fuji-tui"
+cp target/release/yama "$app/Contents/MacOS/yama"
+cp target/release/yama "$app/Contents/MacOS/fuji-tui"
 cp crates/app/assets/icon/Fuji.icns "$app/Contents/Resources/Fuji.icns"
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

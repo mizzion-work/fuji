@@ -90,11 +90,11 @@ Select several rows with **X** (or the checkboxes) to approve, label, land or re
 
 ## In the terminal
 
-fuji-tui has the same board on tab **6**, reading and writing the same `board.json`, so the app, the terminal and the agents all see the same state. Keys:
+yama (fuji in the terminal, called fuji-tui up to 1.2) has the same board on tab **6**, reading and writing the same `board.json`, so the app, the terminal and the agents all see the same state. Keys:
 
 | Key | |
 |---|---|
-| `n` | Start agents: task, agent, how many, branch, then herdr, tmux or a custom command (fuji-tui has no terminal panel), and a last look before anything is created |
+| `n` | Start agents: task, agent, how many, branch, then herdr, tmux or a custom command (yama has no terminal panel), and a last look before anything is created |
 | `enter` | Read the diff (marks the worktree read); `tab` / `esc` move between list and diff |
 | `a` `r` | Approve · request changes (again clears) |
 | `R` | Copy the open comments for the agent (OSC 52) |
@@ -106,9 +106,9 @@ fuji-tui has the same board on tab **6**, reading and writing the same `board.js
 | `!` | Priority |
 | `u` | Mark read or unread |
 | `v` `/` | View (all, inbox, ready to land, my work, current cycle, saved views) · search with the words above |
-| `o` `B` | Open that worktree in fuji-tui · change the base branch |
+| `o` `B` | Open that worktree in yama · change the base branch |
 
-The line above the list shows the running cycle and its progress. Agents started from fuji-tui connect to `fuji-tui mcp`, the same server as `fuji mcp`. Line comments are written in the app; the terminal shows how many are open.
+The line above the list shows the running cycle and its progress. Agents started from yama connect to `yama mcp`, the same server as `fuji mcp`. Line comments are written in the app; the terminal shows how many are open.
 
 ## Where the data lives
 
@@ -138,7 +138,7 @@ Tools:
 | `reply_to_comment` | Answer a comment, optionally marking it resolved |
 | `get_diff` | The agent's committed changes against the base, optionally for one path |
 
-Agents can't merge, rebase the base, approve, or delete worktrees or branches through it. Those stay in the app and fuji-tui, behind a confirmation.
+Agents can't merge, rebase the base, approve, or delete worktrees or branches through it. Those stay in the app and yama, behind a confirmation.
 
 A line like this in the agent's instructions works well:
 

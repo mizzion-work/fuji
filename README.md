@@ -29,7 +29,7 @@ brew tap mizzion-work/fuji https://github.com/mizzion-work/fuji
 brew install --cask mizzion-work/fuji/fuji
 ```
 
-This installs `Fuji.app` and puts the `fuji` and `fuji-tui` commands on your PATH. Fuji updates itself, so
+This installs `Fuji.app` and puts the `fuji` and `yama` commands on your PATH (`fuji-tui` in place of `yama` up to 1.2). Fuji updates itself, so
 `brew upgrade` skips it unless you add `--greedy`. Package files for other package managers are in
 [packaging/](packaging/README.md).
 
@@ -107,7 +107,7 @@ The **Syntax** diff mode (diff by language syntax) uses [difftastic](https://dif
 
 ### Worktree board and agents
 
-If you run AI agents in their own git worktrees, the **Worktrees** view (toolbar, ⌘⌥4) lists every worktree with its state, diff against main, CI and last activity. Enter opens the diff to comment on lines, **A**/**R** approve or request changes, and **M** lands the branch (rebase, merge or squash) and removes the worktree and branch, after you confirm. **Start agent** (**N**) covers the start too: type a task, pick the agent and how many, and fuji creates a branch and worktree for each, runs the agent there in its terminal, herdr, tmux or a command of yours, and connects it to the board. For many agents and people at once, each worktree can have an assignee, an estimate in points and a cycle (a time box like a sprint) with its progress, and the same board is tab `6` in fuji-tui. Agents report their status and read your comments through fuji's MCP server (Start agent connects it; for agents you start yourself):
+If you run AI agents in their own git worktrees, the **Worktrees** view (toolbar, ⌘⌥4) lists every worktree with its state, diff against main, CI and last activity. Enter opens the diff to comment on lines, **A**/**R** approve or request changes, and **M** lands the branch (rebase, merge or squash) and removes the worktree and branch, after you confirm. **Start agent** (**N**) covers the start too: type a task, pick the agent and how many, and fuji creates a branch and worktree for each, runs the agent there in its terminal, herdr, tmux or a command of yours, and connects it to the board. For many agents and people at once, each worktree can have an assignee, an estimate in points and a cycle (a time box like a sprint) with its progress, and the same board is tab `6` in yama. Agents report their status and read your comments through fuji's MCP server (Start agent connects it; for agents you start yourself):
 
 ```sh
 claude mcp add fuji -- fuji mcp
@@ -146,16 +146,18 @@ To start from a built-in theme, copy its file from `crates/app/assets/themes/` i
 
 If the app panics, it writes `crash-<time>.log` (message, location, thread, backtrace, version, OS) to `~/Library/Application Support/fuji/logs/` (Linux `~/.config/fuji/logs/`, Windows `%APPDATA%\fuji\logs\`). Errors that don't close the app (failed git operations, `log::error!`) go to `errors.log` in the same folder (tokens in URLs are hidden). On the next launch after an abnormal exit, a window shows the report with Open Logs Folder and Copy Report buttons. Nothing is sent anywhere automatically.
 
-## fuji-tui (terminal)
+## yama (terminal)
 
-A terminal version of fuji that uses the same `git-core` engine and doesn't need GPUI.
+yama (やま, “mountain”) is fuji in the terminal. It uses the same `git-core` engine and doesn't need GPUI.
 
 ```sh
-cargo run -p fuji-tui -- ~/path/to/repo
-cargo install --path crates/tui   # install the fuji-tui binary
+cargo run -p yama -- ~/path/to/repo
+cargo install --path crates/yama   # install the yama binary
 ```
 
-From the release after 1.0.0, every Fuji download contains `fuji-tui` (in `Fuji.app/Contents/MacOS`, the Linux packages and the Windows installer), and Fuji's updater keeps it up to date. **Settings ▸ General ▸ Install Command Line Tools** (or **Install Command Line Tools…** in the menu) puts `fuji` and `fuji-tui` launchers in `/usr/local/bin` on Mac or `~/.local/bin` on Linux; on Windows the installer's “Add fuji to PATH” option covers both. Those releases also have `fuji-tui-<version>-<os>-<arch>` archives on their own (the Mac build is signed and notarized). v1.0.0 doesn't have any of this yet.
+Every Fuji download contains `yama` (in `Fuji.app/Contents/MacOS`, the Linux packages and the Windows installer), and Fuji's updater keeps it up to date. **Settings ▸ General ▸ Install Command Line Tools** (or **Install Command Line Tools…** in the menu) puts `fuji` and `yama` launchers in `/usr/local/bin` on Mac or `~/.local/bin` on Linux; on Windows the installer's “Add fuji to PATH” option covers both. Each release also has `yama-<version>-<os>-<arch>` archives on their own (the Mac build is signed and notarized).
+
+Up to 1.2, yama was called `fuji-tui` (1.1 and 1.2 ship it under that name). For one more release, `fuji-tui` still runs yama and prints a note to switch; a `fuji-tui` launcher that Fuji installed earlier is rewritten to run yama when you install the command line tools again.
 
 Tabs: `1` Log (graph, commit details, checkout/branch/tag/merge/rebase/revert/cherry-pick), `2` Status (stage/unstage whole files, by hunk or by line, commit/amend, conflict ours/theirs), `3` Branches, `4` Stash, `5` Worktrees, `6` Board (the worktree board: start agents, review, approve, assign, estimate, cycles, land). `f`/`p`/`P` fetch/pull/push, `z`/`Z` undo/redo, `?` shows all keys. Status uses letters and symbols (`M A D ?`, `+ -`, `↑↓`), not just red/green. `NO_COLOR=1` turns colour off.
 
@@ -163,14 +165,14 @@ Tabs: `1` Log (graph, commit details, checkout/branch/tag/merge/rebase/revert/ch
 
 ```sh
 cargo test -p git-core
-cargo test -p fuji-tui
+cargo test -p yama
 ```
 
 ## Layout
 
 - `crates/git-core` engine that calls the `git` CLI: refs, log, graph, status, diff, line-level staging, commit/amend/reword, branch, merge/rebase, interactive rebase, conflict, stash, remote, worktree, undo/redo, askpass, signed-commit verification, Git LFS
 - `crates/app` GPUI app (binary `fuji`)
-- `crates/tui` ratatui terminal app (binary `fuji-tui`)
+- `crates/yama` ratatui terminal app (binary `yama`)
 
 ## License
 

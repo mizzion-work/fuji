@@ -38,7 +38,7 @@ export function Download() {
                 ["#install", "Install"],
                 ["#verify", "Verify the download"],
                 ["#updates", "Updates & channels"],
-                ["#tui", "fuji-tui"],
+                ["#tui", "yama (terminal)"],
                 ["#source", "Build from source"],
                 ["#requirements", "Requirements"],
               ].map(([h, l]) => (
@@ -87,7 +87,7 @@ export function Download() {
 
             <Block id="install" title="Install">
               <Sub title="macOS">
-                <p className="mb-2 text-muted">With Homebrew, which also adds the fuji and fuji-tui commands:</p>
+                <p className="mb-2 text-muted">With Homebrew, which also adds the fuji and yama commands (fuji-tui up to 1.2):</p>
                 <Code>{`$ brew tap mizzion-work/fuji https://github.com/mizzion-work/fuji
 $ brew install --cask mizzion-work/fuji/fuji`}</Code>
                 <p className="mb-2 mt-4 text-muted">Or by hand:</p>
@@ -175,19 +175,24 @@ $ sha256sum -c Fuji-${v}-linux-x86_64.AppImage.sha256
               </p>
             </Block>
 
-            <Block id="tui" title="fuji-tui">
+            <Block id="tui" title="yama (terminal)">
               <p className="text-muted">
-                fuji-tui is fuji in the terminal: the same git engine, drawn as text. From the release after 1.0.0 it
-                comes inside every fuji download and updates with the app. In fuji, Settings ▸ General ▸ Install Command
-                Line Tools adds the <Mono>fuji</Mono> and <Mono>fuji-tui</Mono> commands (on Windows, the installer's
-                "Add fuji to PATH" option). It is also on the release page on its own as{" "}
-                <Mono>fuji-tui-&lt;version&gt;-macos-arm64.tar.gz</Mono>, <Mono>-linux-x86_64.tar.gz</Mono> and{" "}
+                yama (やま, “mountain”) is fuji in the terminal: the same git engine, drawn as text. It comes inside every
+                fuji download and updates with the app. In fuji, Settings ▸ General ▸ Install Command Line Tools adds the{" "}
+                <Mono>fuji</Mono> and <Mono>yama</Mono> commands (on Windows, the installer's "Add fuji to PATH"
+                option). It is also on the release page on its own as{" "}
+                <Mono>yama-&lt;version&gt;-macos-arm64.tar.gz</Mono>, <Mono>-linux-x86_64.tar.gz</Mono> and{" "}
                 <Mono>-windows-x86_64.zip</Mono>, each with a checksum. Or build it from source:
               </p>
               <Code>{`$ git clone https://github.com/mizzion-work/fuji
 $ cd fuji
-$ cargo install --path crates/tui
-$ fuji-tui ~/path/to/repo    # press ? for every key`}</Code>
+$ cargo install --path crates/yama
+$ yama ~/path/to/repo    # press ? for every key`}</Code>
+              <p className="text-sm text-muted">
+                Fuji 1.2 and earlier call it <Mono>fuji-tui</Mono> (files named{" "}
+                <Mono>fuji-tui-&lt;version&gt;-…</Mono>). The release after 1.2 still answers to{" "}
+                <Mono>fuji-tui</Mono>, with a note to switch to <Mono>yama</Mono>.
+              </p>
             </Block>
 
             <Block id="source" title="Build from source">

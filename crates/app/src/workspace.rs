@@ -2122,7 +2122,7 @@ mod tests {
 /// does nothing).
 static INSTALLING_CLI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Writes the `fuji` and `fuji-tui` launchers (asking once for an
+/// Writes the `fuji` and `yama` launchers (asking once for an
 /// administrator password on macOS when /usr/local/bin isn't writable) and
 /// reports the outcome as a notification in `window`.
 pub(crate) fn install_cli(window: &mut Window, cx: &mut App) {
@@ -2133,7 +2133,7 @@ pub(crate) fn install_cli(window: &mut Window, cx: &mut App) {
     };
     let Some(dir) = crate::cli::launcher_dir() else {
         let why = if cfg!(windows) {
-            "On Windows, Fuji's installer adds `fuji` and `fuji-tui` to your PATH \
+            "On Windows, Fuji's installer adds `fuji` and `yama` to your PATH \
              (the “Add fuji to PATH” option). Run the installer again to add them."
         } else {
             "Couldn't find your home folder."
@@ -2169,13 +2169,21 @@ pub(crate) fn install_cli(window: &mut Window, cx: &mut App) {
                 if !installed.is_empty() {
                     let names: Vec<String> =
                         installed.iter().map(|p| p.display().to_string()).collect();
+                    let names = match names.as_slice() {
+                        [rest @ .., last] if !rest.is_empty() => {
+                            vec![rest.join(", "), last.clone()]
+                        }
+                        _ => names,
+                    };
                     text.push_str(&format!(
                         "Installed {}. Open a new terminal and run ",
                         names.join(" and ")
                     ));
-                    let has_tui = installed.iter().any(|p| p.ends_with("fuji-tui"));
+                    let has_tui = installed
+                        .iter()
+                        .any(|p| p.ends_with(crate::cli::TUI_COMMAND));
                     text.push_str(if has_tui {
-                        "`fuji .` (app) or `fuji-tui` (terminal) in a repository."
+                        "`fuji .` (app) or `yama` (terminal) in a repository."
                     } else {
                         "`fuji .` in a repository."
                     });

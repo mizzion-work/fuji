@@ -5,7 +5,7 @@ use forge::{Check, ChecksState};
 use git_core::board_store;
 use git_core::diff::FileDiff;
 
-// Rows, views, search and grouping live in git-core so fuji-tui shares them.
+// Rows, views, search and grouping live in git-core so yama shares them.
 pub use git_core::board_view::*;
 
 use crate::diff_view::lines::{LineRef, LineSide};
