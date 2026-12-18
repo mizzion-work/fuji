@@ -1546,8 +1546,10 @@ impl Workspace {
                     .into_any_element()
             })
             .child(
+                // Shrinks (ellipsis) when the tab hits its max width, so the
+                // close button stays inside the tab.
                 div()
-                    .flex_none()
+                    .min_w_0()
                     .max_w(px(160.))
                     .overflow_hidden()
                     .text_ellipsis()
@@ -1558,9 +1560,11 @@ impl Workspace {
             // A linked worktree (not the main checkout): a labelled chip.
             .when(worktree, |d| d.child(worktree_chip(cx)))
             .when_some(branch, |d, b| {
+                // Gives way before the repo name when the tab is full.
                 d.child(
                     div()
                         .min_w_0()
+                        .flex_shrink(100.)
                         .max_w(px(120.))
                         .overflow_hidden()
                         .text_ellipsis()
