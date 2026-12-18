@@ -167,6 +167,8 @@ function Changes() {
 }
 
 function Agents() {
+  const mod = useMod();
+  const split = mod === "⌘" ? "⌘⇧D" : "Ctrl+Shift+D";
   return (
     <Section id="agents">
       <div className="grid items-center gap-14 lg:grid-cols-[1.1fr_1fr]">
@@ -182,8 +184,10 @@ function Agents() {
           </Heading>
           <Points
             items={[
-              ["Agent terminal", "Start an agent from a saved profile in its own worktree, right inside fuji."],
-              ["See every trail", "An overview shows which agents are running, quiet, or waiting for you."],
+              ["Start agents from the board", "Type a task, pick the agent and how many. fuji makes a branch and worktree for each and runs it in its terminal, herdr, tmux or a command of yours."],
+              ["The worktree board", "Every worktree with its state, diff against main, CI and last activity. Comment on lines, approve or ask for changes, then land it."],
+              ["Live diff beside the terminal", `${split} splits the window: the agent's terminal on one side, its changes against HEAD on the other, updating as it saves.`],
+              ["Agents report back", "Agents post their status and read your comments through fuji's MCP server. It runs over stdio and can't merge, rebase or delete."],
               ["Know when they finish", "A notification when an agent is done, so you can stop watching."],
               ["From the menu bar", "On a Mac, a small popover lists your worktrees without opening the main window."],
             ]}
@@ -272,8 +276,8 @@ function Everything() {
     ["Files and editor", "Browse the tree, edit with highlighting, preview Markdown."],
     ["Git LFS", "See pointers and downloads, fetch, pull, lock and track."],
     ["Signed commits", "GPG, SSH and X.509 signatures shown as clear badges."],
-    ["Your own themes", "Drop a JSON theme in a folder. It reloads as you save."],
-    ["Your fonts", "Pick the interface and code fonts you like to read."],
+    ["12 themes built in", "Catppuccin, Dracula, Gruvbox, Nord, Solarized, Tokyo Night and more, or drop in a JSON theme of your own."],
+    ["Your fonts and panes", "Pick your interface and code fonts, and let panes touch (Attached) or float as rounded cards (Islands)."],
     ["difftool and mergetool", "Run fuji setup once, then git difftool opens in fuji."],
     ["Small windows", "Panels fold into drawers when you make the window narrow."],
     ["Updates", "Checked updates on a Stable or Beta channel, on every platform."],
@@ -307,12 +311,12 @@ function Everything() {
             <h3 className="text-lg font-medium">yama, for the terminal</h3>
             <p className="mt-2 text-sm leading-relaxed text-muted">
               The same git engine in a terminal app, for SSH sessions and quick checks. Log, Status with hunk and line
-              staging, Branches, Stash and Worktrees, plus fetch, pull, push and undo. State shows as letters and symbols,
+              staging, Branches, Stash, Worktrees and the worktree board, plus fetch, pull, push and undo. State shows as letters and symbols,
               not colour alone, and <code className="font-mono">NO_COLOR=1</code> turns colour off.
             </p>
           </div>
           <Code>{`$ yama ~/code/my-project
-# 1 Log  2 Status  3 Branches  4 Stash  5 Worktrees
+# 1 Log  2 Status  3 Branches  4 Stash  5 Worktrees  6 Board
 # f fetch  p pull  P push  z undo  Z redo`}</Code>
         </Reveal>
       </Section>
@@ -348,7 +352,11 @@ function Roots() {
           />
         </Reveal>
         <Reveal className="flex flex-col gap-6">
-          <Code>{`# use fuji as git's difftool and mergetool
+          <Code>{`# install on a Mac with Homebrew
+$ brew tap mizzion-work/fuji https://github.com/mizzion-work/fuji
+$ brew install --cask mizzion-work/fuji/fuji
+
+# use fuji as git's difftool and mergetool
 $ fuji setup
 $ git difftool        # one file at a time in fuji
 $ git difftool -d     # the whole folder
