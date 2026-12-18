@@ -8,8 +8,9 @@ InstallModes:
   - silent
   - silentWithProgress
 InstallerSwitches:
-  # Puts fuji and fuji-tui on PATH (the installer's "Add to PATH" option).
-  Custom: /TASKS="addtopath"
+  # Per-user install without the "all users or just me" dialog, and fuji and
+  # fuji-tui on PATH (the installer's "Add to PATH" option).
+  Custom: /CURRENTUSER /TASKS="addtopath"
 UpgradeBehavior: install
 ProductCode: '{28A139A3-D1DF-46FD-B6A9-E19C4997BAFB}_is1'
 Commands:

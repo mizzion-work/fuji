@@ -23,10 +23,10 @@ cask "fuji" do
   app "Fuji.app"
   # `fuji` opens repositories in the running Fuji (same as the launcher that
   # Settings ▸ Install Command Line Tools writes); `fuji-tui` is the terminal app.
+  binary "#{appdir}/Fuji.app/Contents/MacOS/fuji-tui"
   command_wrapper "fuji",
                   executable: "#{appdir}/Fuji.app/Contents/MacOS/fuji",
                   env:        { "FUJI_DETACH" => "1" }
-  binary "#{appdir}/Fuji.app/Contents/MacOS/fuji-tui"
 
   zap trash: [
     "~/Library/Application Support/fuji",

@@ -34,6 +34,11 @@ jobs:
         run: |
           brew style --cask mizzion-work/fuji/fuji
           brew audit --cask --online --strict mizzion-work/fuji/fuji
+      - name: Show what brew style would change
+        if: failure()
+        run: |
+          brew style --fix --cask mizzion-work/fuji/fuji || true
+          git -C "$(brew --repo mizzion-work/fuji)" diff
       - name: Install
         run: brew install --cask mizzion-work/fuji/fuji
       - name: Check the install
@@ -64,12 +69,20 @@ jobs:
           winget validate --manifest packaging/winget
       - name: Install from the manifest
         shell: pwsh
+        timeout-minutes: 8
         run: |
           winget settings --enable LocalManifestFiles
           # git is already on the runner; the Git.Git dependency is checked by validate.
           winget install --manifest packaging/winget --skip-dependencies `
-            --accept-package-agreements --accept-source-agreements --disable-interactivity
+            --accept-package-agreements --accept-source-agreements --disable-interactivity --verbose-logs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: winget and installer logs
+        if: failure()
+        shell: pwsh
+        run: |
+          Get-ChildItem -Recurse "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime | Select-Object -Last 3 | ForEach-Object { "== $($_.FullName)"; Get-Content $_.FullName -Tail 80 }
+          Get-ChildItem $env:TEMP -Filter 'Setup Log*.txt' -ErrorAction SilentlyContinue | ForEach-Object { "== $($_.FullName)"; Get-Content $_.FullName -Tail 60 }
       - name: Check files and PATH
         shell: pwsh
         run: |
