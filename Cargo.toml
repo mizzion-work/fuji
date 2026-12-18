@@ -13,6 +13,7 @@ license = "Apache-2.0"
 git-core = { path = "crates/git-core" }
 forge = { path = "crates/forge" }
 updater = { path = "crates/updater" }
+remote = { path = "crates/remote" }
 gpui-kit = "=1.0.0"
 gpui_platform = "=0.3.0"
 anyhow = "1"

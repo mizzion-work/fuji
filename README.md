@@ -115,6 +115,10 @@ claude mcp add fuji -- fuji mcp
 
 The server runs over stdio with no network port, and agents can't merge, rebase or delete anything through it. Keys, search syntax and the tool list: [docs/worktree-board.md](docs/worktree-board.md).
 
+### Fuji on your phone
+
+A companion app for iOS and Android ([`mobile/`](mobile)) shows the Worktrees boards while you're away: a notification when an agent is blocked or ready for review, an inbox of every agent's worktree, answering a blocked agent's question (the agent reads it with the MCP tool `get_answers`), and diff review with line comments, Approve and Request changes. Landing stays on the computer. Turn on **Settings ▸ Mobile ▸ Phone access**, click **Pair a Phone** and scan the QR code. Fuji and the phone connect peer to peer over [iroh](https://iroh.computer), end-to-end encrypted, with no account; Fuji can keep the computer awake while agents work. The app isn't in the App Store or Play Store yet: build it from `mobile/`. Details, push notifications and what's been tested: [docs/mobile.md](docs/mobile.md).
+
 ### Use as git difftool / mergetool
 
 ```sh
@@ -173,6 +177,8 @@ cargo test -p yama
 - `crates/git-core` engine that calls the `git` CLI: refs, log, graph, status, diff, line-level staging, commit/amend/reword, branch, merge/rebase, interactive rebase, conflict, stash, remote, worktree, undo/redo, askpass, signed-commit verification, Git LFS
 - `crates/app` GPUI app (binary `fuji`)
 - `crates/yama` ratatui terminal app (binary `yama`)
+- `crates/remote` phone access: pairing, the protocol and the iroh connection (Fuji side and the phone's client)
+- `mobile/` the phone app (Native Shell) and `mobile/push-relay` (Cloudflare Worker for push notifications)
 
 ## License
 

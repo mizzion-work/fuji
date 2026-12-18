@@ -1,0 +1,9 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "fuji-push",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // No bindings: the relay is stateless. Everything it needs is a secret
+  // (see README): HANDLE_KEY, APNS_*, FCM_SERVICE_ACCOUNT.
+  "observability": { "enabled": true }
+}

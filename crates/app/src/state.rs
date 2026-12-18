@@ -269,6 +269,29 @@ pub struct UiPrefs {
     /// Text zoom in percent (View ▸ Zoom In / Out); 0 = 100%.
     #[serde(deserialize_with = "lenient")]
     pub zoom: u16,
+    /// Settings ▸ Mobile.
+    #[serde(deserialize_with = "lenient")]
+    pub mobile: MobilePrefs,
+}
+
+/// Settings ▸ Mobile: phone access and keeping the computer awake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MobilePrefs {
+    /// Run the host that paired phones connect to.
+    pub phone_access: bool,
+    /// While phone access is on and an agent works or waits for an answer,
+    /// keep the computer from going to sleep.
+    pub keep_awake: bool,
+}
+
+impl Default for MobilePrefs {
+    fn default() -> Self {
+        Self {
+            phone_access: false,
+            keep_awake: true,
+        }
+    }
 }
 
 /// Graph pane: toolbar toggles and column widths.

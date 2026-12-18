@@ -12,6 +12,10 @@ path = "src/main.rs"
 git-core.workspace = true
 forge.workspace = true
 updater.workspace = true
+# Phone access (Settings ▸ Mobile): the iroh host the fuji phone app pairs with.
+remote.workspace = true
+# The pairing code as a QR code.
+qrcode = { version = "0.14", default-features = false }
 gpui-kit = { workspace = true, features = ["syntect"] }
 # Only needed to forward `runtime_shaders`; gpui-kit re-exports the platform
 # crate as `gpui_kit::platform` but does not expose that feature.
@@ -49,7 +53,7 @@ keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "ve
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_WindowsAndMessaging", "Win32_System_Power"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }

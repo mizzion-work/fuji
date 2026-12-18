@@ -87,6 +87,7 @@ gpui_kit::assets::icon_assets!(
         SlidersHorizontal,
         Blocks,
         Bell,
+        Smartphone,
         Plus,
         X,
         // Git LFS

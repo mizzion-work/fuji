@@ -36,8 +36,10 @@ mod graph_pane;
 mod icons;
 mod instance;
 mod integrations;
+mod keep_awake;
 mod lfs;
 mod menubar;
+mod mobile;
 mod model;
 mod motion;
 mod notify;
@@ -339,6 +341,7 @@ fn main() {
             open_workspace_window(state, state_path, cli_paths, true, cx);
             menubar::init(cx);
             updates::init(cx);
+            mobile::init(cx);
             cx.activate(true);
         });
 }

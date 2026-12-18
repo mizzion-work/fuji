@@ -137,9 +137,10 @@ Tools:
 | `get_review_comments` | Your line comments, with file, line, code, replies and whether they're outdated |
 | `reply_to_comment` | Answer a comment, optionally marking it resolved |
 | `get_diff` | The agent's committed changes against the base, optionally for one path |
+| `get_answers` | Your answers to the agent's `blocked` question, newest last, and whether the question is still open. You answer from the phone app ([docs/mobile.md](mobile.md)) |
 
 Agents can't merge, rebase the base, approve, or delete worktrees or branches through it. Those stay in the app and yama, behind a confirmation.
 
 A line like this in the agent's instructions works well:
 
-> Call `report_status` with your name as `agent`. When you finish, commit, then call `report_status` with `ready_for_review`. If you need a decision, call it with `blocked` and your question. Before starting again, read `get_review_comments` and reply to each one.
+> Call `report_status` with your name as `agent`. When you finish, commit, then call `report_status` with `ready_for_review`. If you need a decision, call it with `blocked` and your question, then check `get_answers` until it has my answer. Before starting again, read `get_review_comments` and reply to each one.

@@ -1,0 +1,39 @@
+{
+  "name": "Fuji",
+  "id": "dev.gitfuji.mobile",
+  "version": "0.1.0",
+  "build": 1,
+  "dependencies": {
+    "fuji-link": {
+      "path": "ext/fuji-link"
+    },
+    "nsh-extra": {
+      "version": "0.10.0",
+      "features": [
+        "camera",
+        "push"
+      ]
+    }
+  },
+  "ios": {
+    "infoPlist": {
+      "NSCameraUsageDescription": "Fuji uses the camera to scan the pairing QR code your computer shows."
+    }
+  },
+  "capabilities": {
+    "network": {
+      "hosts": [
+        "*"
+      ]
+    },
+    "notifications": true,
+    "fs": {
+      "read": [
+        "${cacheDir}"
+      ],
+      "write": [
+        "${cacheDir}"
+      ]
+    }
+  }
+}

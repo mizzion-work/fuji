@@ -1,0 +1,32 @@
+[package]
+name = "fuji-link"
+description = "The fuji phone app's Rust: pairing with Fuji and talking to it over iroh"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Its own workspace: the app's Rust builds on its own, outside fuji's
+# workspace (which lists mobile/ in `exclude`).
+[workspace]
+
+[dependencies]
+nsh-core = "0.10.0"
+# The protocol, pairing code and iroh client; "client" leaves out the Mac
+# side (git, the push relay).
+remote = { path = "../../../crates/remote", default-features = false, features = ["client"] }
+# The key and address types of the `remote` client (the version it uses).
+iroh = "1.7"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+serde_json = "1"
+# Reading the pairing QR code from a camera photo.
+rqrr = { version = "0.11", default-features = false }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+[dev-dependencies]
+# The Mac side, to pair with and talk to in tests (same process, local network).
+remote = { path = "../../../crates/remote", features = ["host"] }
+git-core = { path = "../../../crates/git-core" }
+tempfile = "3"
+pollster = "1"
+qrcode = { version = "0.14", default-features = false }

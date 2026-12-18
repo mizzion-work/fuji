@@ -154,16 +154,18 @@ pub enum Section {
     Terminal,
     Integrations,
     Git,
+    Mobile,
 }
 
 impl Section {
-    pub const ALL: [Section; 6] = [
+    pub const ALL: [Section; 7] = [
         Self::General,
         Self::Graph,
         Self::Diff,
         Self::Terminal,
         Self::Integrations,
         Self::Git,
+        Self::Mobile,
     ];
 
     fn label(self) -> &'static str {
@@ -174,6 +176,7 @@ impl Section {
             Self::Terminal => "Terminal",
             Self::Integrations => "Integrations",
             Self::Git => "Git",
+            Self::Mobile => "Mobile",
         }
     }
 
@@ -185,6 +188,7 @@ impl Section {
             Self::Terminal => IconName::SquareTerminal,
             Self::Integrations => IconName::Blocks,
             Self::Git => IconName::GitBranch,
+            Self::Mobile => IconName::Smartphone,
         }
     }
 }
@@ -295,6 +299,7 @@ impl SettingsView {
             cx.observe_global::<UiPrefsStore>(|_, cx| cx.notify()),
             cx.observe_global::<TerminalConfigStore>(|_, cx| cx.notify()),
             cx.observe_global::<crate::updates::Updater>(|_, cx| cx.notify()),
+            cx.observe_global::<crate::mobile::Mobile>(|_, cx| cx.notify()),
             // Theme files loaded, changed or broke.
             cx.observe_global::<gpui_kit::component::ThemeRegistry>(|_, cx| cx.notify()),
             cx.subscribe_in(
@@ -1513,6 +1518,7 @@ impl Render for SettingsView {
             Section::Terminal => self.terminal(cx),
             Section::Integrations => self.integrations(cx),
             Section::Git => self.git(cx),
+            Section::Mobile => crate::mobile::settings_rows(cx),
         };
         let body = div()
             .id(SharedString::from(format!(
@@ -1640,7 +1646,7 @@ fn font_hint(hint: &str, choice: &str, cx: &App) -> String {
 }
 
 /// A small caps heading between groups of rows.
-fn group(title: &'static str, cx: &App) -> AnyElement {
+pub(crate) fn group(title: &'static str, cx: &App) -> AnyElement {
     div()
         .pt_5()
         .pb_1()
@@ -1652,7 +1658,7 @@ fn group(title: &'static str, cx: &App) -> AnyElement {
 }
 
 /// One settings row: name + hint on the left, the control on the right.
-fn row(
+pub(crate) fn row(
     title: &'static str,
     hint: impl Into<SharedString>,
     control: AnyElement,
@@ -1686,7 +1692,7 @@ fn row(
 }
 
 /// A row whose control is an on/off switch.
-fn switch_row(
+pub(crate) fn switch_row(
     id: &'static str,
     title: &'static str,
     hint: &'static str,
