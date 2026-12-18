@@ -126,11 +126,20 @@ fuji uninstall          # คืนค่า diff.tool / merge.tool เดิม
 ปิดหน้าต่างโดยไม่กด Mark Resolved = exit 1 (git ถือว่ายังไม่ resolve) ถ้าไม่มี display (SSH) difftool จะพิมพ์ diff ใน terminal แทน
 เรียกตรงๆ ก็ได้: `fuji difftool A B`, `fuji mergetool --base B --local L --remote R --merged M` (รับ argument แบบ KDiff3 และ Meld ด้วย ดู `fuji mergetool --help`)
 
+### Theme
+
+นอกจาก Fuji Light กับ Fuji Dark แล้ว Fuji มี theme เหล่านี้ติดมาด้วย เลือกได้เลยใน Settings ▸ General ▸ Light theme / Dark theme:
+
+- Light: Catppuccin Latte, GitHub Light, Gruvbox Light, Rosé Pine Dawn, Solarized Light
+- Dark: Catppuccin Mocha, Dracula, Gruvbox Dark, Nord, One Dark, Solarized Dark, Tokyo Night
+
+แต่ละ theme ใช้ palette ที่ผู้สร้างเผยแพร่ (เครดิตและ MIT license อยู่ใน [`crates/app/assets/themes/NOTICE.md`](crates/app/assets/themes/NOTICE.md)) สี syntax ไม่ใช้สีแดงหรือเขียวของ palette และสีสถานะ Git ยังเป็นของ Fuji เองในทุก theme
+
 ### Theme ของตัวเอง
 
 วางไฟล์ JSON ไว้ใน `~/Library/Application Support/fuji/themes/` (Linux `~/.config/fuji/themes/`, Windows `%APPDATA%\fuji\themes\`) (Settings ▸ General ▸ Reveal Themes Folder) format เหมือน `crates/app/assets/fuji-theme.json`: เป็น gpui-component theme set ที่มี `"themes": [{ "name", "mode": "light"|"dark", "colors": {...} }]` แล้วเลือกใน Settings ▸ General ▸ Light theme / Dark theme แก้ไฟล์แล้ว save จะ reload ทันที ไฟล์ที่ parse ไม่ผ่านจะแสดงชื่อไฟล์และ error ใน Settings และใน notification สีของสถานะ Git (added/removed/conflict, เส้น graph) ไม่เปลี่ยนตาม theme เพื่อให้คนที่ตาบอดสีแดง-เขียวยังอ่านได้
 
-ตัวอย่าง: `examples/themes/gruvbox.json` (Gruvbox Dark + Gruvbox Light, palette จาก [morhetz/gruvbox](https://github.com/morhetz/gruvbox)) copy ไปไว้ใน themes folder แล้วเลือกใช้
+ถ้าอยากเริ่มจาก theme ที่ติดมา ให้ copy ไฟล์จาก `crates/app/assets/themes/` ไปไว้ใน themes folder แล้วเปลี่ยนชื่อ theme ข้างใน (ไฟล์ที่ใช้ชื่อซ้ำกับ theme ที่ติดมาจะแทนที่ theme นั้น) หรือเริ่มจาก palette ด้วย `tools/make-themes.py` ที่ใช้สร้างไฟล์เหล่านั้น
 
 ### Crash report
 

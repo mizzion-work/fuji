@@ -95,7 +95,10 @@ pub fn init(cx: &mut App) {
         announced: Vec::new(),
     });
 
-    let Some(dir) = themes_dir() else { return };
+    let Some(dir) = themes_dir() else {
+        ensure_builtin(cx);
+        return;
+    };
     // Load what's there now, so the chosen theme applies on the first frame
     // (the watcher's first reload is asynchronous).
     {
@@ -108,6 +111,9 @@ pub fn init(cx: &mut App) {
             }
         }
     }
+    // After the folder, so a user file that reuses a built-in name wins (the
+    // registry keeps the first theme of a name).
+    ensure_builtin(cx);
 
     // A reload replaces the registry's themes with gpui-component's
     // defaults plus the folder: put Fuji's back, re-apply the pick (and the
@@ -124,21 +130,38 @@ pub fn init(cx: &mut App) {
     }
 }
 
-/// After the folder reloaded: Fuji's themes back, the pick re-applied, new
-/// bad files announced.
+/// After the folder reloaded: the built-in themes back, the pick re-applied,
+/// new bad files announced.
 fn after_reload(cx: &mut App) {
-    ensure_fuji(cx);
+    ensure_builtin(cx);
     apply_selected(true, cx);
     announce_bad_files(cx);
 }
 
-/// Puts Fuji Light / Dark back into the registry when a reload dropped them.
-fn ensure_fuji(cx: &mut App) {
+/// Puts Fuji Light / Dark and the other built-in themes back into the
+/// registry when a reload dropped them. Themes a user file already defines
+/// stay the user's.
+fn ensure_builtin(cx: &mut App) {
     let registry = ThemeRegistry::global(cx);
-    if registry.themes().contains_key(FUJI_LIGHT) && registry.themes().contains_key(FUJI_DARK) {
+    let has = |name: &str| registry.themes().contains_key(name);
+    let missing_fuji = !(has(FUJI_LIGHT) && has(FUJI_DARK));
+    let missing: Vec<&str> = crate::theme::BUNDLED_THEMES
+        .iter()
+        .filter(|(names, _)| !names.iter().all(|n| has(n)))
+        .map(|(_, text)| *text)
+        .collect();
+    if !missing_fuji && missing.is_empty() {
         return;
     }
-    let _ = ThemeRegistry::global_mut(cx).load_themes_from_str(crate::theme::FUJI_THEMES);
+    let registry = ThemeRegistry::global_mut(cx);
+    if missing_fuji {
+        let _ = registry.load_themes_from_str(crate::theme::FUJI_THEMES);
+    }
+    for text in missing {
+        if let Err(e) = registry.load_themes_from_str(text) {
+            crate::crash::log_error("themes", &format!("a built-in theme didn't load: {e}"));
+        }
+    }
 }
 
 /// Theme names offered for `mode`: the Fuji one first, then the user's by
@@ -225,7 +248,7 @@ pub fn apply_selected(force: bool, cx: &mut App) {
     if !cx.has_global::<Theme>() {
         return;
     }
-    ensure_fuji(cx);
+    ensure_builtin(cx);
     let (Some(light), Some(dark)) = (resolve(ThemeMode::Light, cx), resolve(ThemeMode::Dark, cx))
     else {
         return;
@@ -353,61 +376,136 @@ mod tests {
         assert_eq!(check_theme_file(ok), Ok(1));
     }
 
-    /// `examples/themes/gruvbox.json`, the sample theme in the README.
-    const GRUVBOX: &str = include_str!("../../../examples/themes/gruvbox.json");
+    fn hex(s: &str) -> u32 {
+        u32::from_str_radix(&s.trim_start_matches('#')[..6], 16).unwrap()
+    }
 
-    #[test]
-    fn sample_gruvbox_theme_loads() {
-        assert_eq!(check_theme_file(GRUVBOX), Ok(2));
-        let v: serde_json::Value = serde_json::from_str(GRUVBOX).unwrap();
-        let themes = v["themes"].as_array().unwrap();
-        let named: Vec<(&str, &str)> = themes
-            .iter()
-            .map(|t| (t["name"].as_str().unwrap(), t["mode"].as_str().unwrap()))
-            .collect();
-        assert_eq!(
-            named,
-            [("Gruvbox Dark", "dark"), ("Gruvbox Light", "light")]
-        );
-
-        // A colour that doesn't parse is dropped silently by the registry
-        // (gpui-component's default shows instead), so check every one.
-        let fuji: serde_json::Value = serde_json::from_str(crate::theme::FUJI_THEMES).unwrap();
-        for t in themes {
-            let name = t["name"].as_str().unwrap();
-            let colors = t["colors"].as_object().unwrap();
-            for (key, value) in colors {
-                let s = value.as_str().unwrap();
-                assert!(
-                    gpui_kit::component::try_parse_color(s).is_ok(),
-                    "{name}: {key} = {s} doesn't parse"
-                );
+    fn luminance(rgb: u32) -> f64 {
+        let ch = |c: u32| {
+            let c = c as f64 / 255.0;
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
             }
-            // Sets every chrome colour Fuji's own themes set.
-            for f in fuji["themes"].as_array().unwrap() {
-                for key in f["colors"].as_object().unwrap().keys() {
-                    assert!(colors.contains_key(key), "{name}: {key} missing");
+        };
+        0.2126 * ch(rgb >> 16 & 0xff) + 0.7152 * ch(rgb >> 8 & 0xff) + 0.0722 * ch(rgb & 0xff)
+    }
+
+    fn contrast(a: &str, b: &str) -> f64 {
+        let (x, y) = (luminance(hex(a)), luminance(hex(b)));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    fn parses(s: &str) -> bool {
+        gpui_kit::component::try_parse_color(s).is_ok()
+    }
+
+    /// The built-in themes (`assets/themes/*.json`): they load, are named as
+    /// `BUNDLED_THEMES` says, and every colour in them parses (the registry
+    /// drops a colour that doesn't, silently, and gpui-component's default
+    /// shows instead).
+    #[test]
+    fn bundled_themes_load() {
+        let fuji: serde_json::Value = serde_json::from_str(crate::theme::FUJI_THEMES).unwrap();
+        let fuji_keys: Vec<&String> = fuji["themes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|f| f["colors"].as_object().unwrap().keys())
+            .collect();
+        let mut all_names = vec![FUJI_LIGHT.to_string(), FUJI_DARK.to_string()];
+        let mut modes = (0, 0);
+        for (names, text) in crate::theme::BUNDLED_THEMES {
+            assert_eq!(check_theme_file(text), Ok(names.len()), "{names:?}");
+            let v: serde_json::Value = serde_json::from_str(text).unwrap();
+            let themes = v["themes"].as_array().unwrap();
+            let mut in_file: Vec<&str> =
+                themes.iter().map(|t| t["name"].as_str().unwrap()).collect();
+            in_file.sort();
+            let mut listed = names.to_vec();
+            listed.sort();
+            assert_eq!(in_file, listed);
+            // Credits the palette's authors (MIT asks for the notice).
+            assert!(v["author"].as_str().is_some_and(|a| a.contains("MIT")));
+
+            // The palette's red and green, which syntax colours must not use.
+            let mut red_green: Vec<String> = Vec::new();
+            for t in themes {
+                for key in [
+                    "base.red",
+                    "base.red.light",
+                    "base.green",
+                    "base.green.light",
+                ] {
+                    red_green.push(t["colors"][key].as_str().unwrap().to_lowercase());
                 }
             }
-            // Syntax colours use no Gruvbox red or green, so nothing hinges
-            // on red vs green (red-green colour blindness).
-            const RED_GREEN: [&str; 6] = [
-                "#fb4934", "#cc241d", "#9d0006", "#b8bb26", "#98971a", "#79740e",
-            ];
-            let syntax = t["highlight"]["syntax"].as_object().unwrap();
-            for (key, style) in syntax {
-                if let Some(s) = style["color"].as_str() {
-                    assert!(
-                        gpui_kit::component::try_parse_color(s).is_ok(),
-                        "{name}: syntax {key} = {s} doesn't parse"
-                    );
-                    assert!(
-                        !RED_GREEN.contains(&s.to_lowercase().as_str()),
-                        "{name}: syntax {key} uses red or green ({s})"
-                    );
+
+            for t in themes {
+                let name = t["name"].as_str().unwrap();
+                all_names.push(name.to_string());
+                match t["mode"].as_str().unwrap() {
+                    "light" => modes.0 += 1,
+                    "dark" => modes.1 += 1,
+                    m => panic!("{name}: mode {m}"),
+                }
+                let colors = t["colors"].as_object().unwrap();
+                for (key, value) in colors {
+                    let s = value.as_str().unwrap();
+                    assert!(parses(s), "{name}: {key} = {s} doesn't parse");
+                }
+                // Sets every chrome colour Fuji's own themes set.
+                for key in &fuji_keys {
+                    assert!(colors.contains_key(*key), "{name}: {key} missing");
+                }
+                let highlight = t["highlight"].as_object().unwrap();
+                for (key, value) in highlight {
+                    if let Some(s) = value.as_str() {
+                        assert!(parses(s), "{name}: highlight {key} = {s} doesn't parse");
+                    }
+                }
+                // Syntax colours: all parse, none is the palette's red or
+                // green, so nothing hinges on red vs green.
+                let syntax = highlight["syntax"].as_object().unwrap();
+                assert!(
+                    syntax.len() >= 20,
+                    "{name}: only {} syntax styles",
+                    syntax.len()
+                );
+                for (key, style) in syntax {
+                    if let Some(s) = style["color"].as_str() {
+                        assert!(parses(s), "{name}: syntax {key} = {s} doesn't parse");
+                        assert!(
+                            !red_green.contains(&s.to_lowercase()),
+                            "{name}: syntax {key} uses red or green ({s})"
+                        );
+                    }
+                }
+                // Text stays readable on its surfaces.
+                let c = |key: &str| colors[key].as_str().unwrap();
+                for (fg, bg, min) in [
+                    ("foreground", "background", 4.5),
+                    ("foreground", "sidebar.background", 4.0),
+                    ("sidebar.foreground", "sidebar.background", 4.0),
+                    ("foreground", "title_bar.background", 4.0),
+                    ("foreground", "popover.background", 4.0),
+                    ("foreground", "secondary.background", 4.0),
+                    ("muted.foreground", "background", 3.0),
+                    ("tab.foreground", "tab_bar.background", 3.0),
+                    ("primary.foreground", "primary.background", 3.0),
+                    ("link", "background", 3.0),
+                ] {
+                    let r = contrast(c(fg), c(bg));
+                    assert!(r >= min, "{name}: {fg} on {bg} is {r:.2}");
                 }
             }
         }
+        let count = all_names.len();
+        all_names.sort();
+        all_names.dedup();
+        assert_eq!(all_names.len(), count, "two built-in themes share a name");
+        assert!(modes.0 >= 5 && modes.1 >= 5, "light/dark: {modes:?}");
     }
 
     #[test]

@@ -21,7 +21,7 @@ Workspace (window root, workspace.rs)
      │   └─ DiffView
      └─ status bar     (status_bar.rs, a render function)
 crash.rs: panic hook, errors.log, session.json and the last-run notice (<config>/fuji/logs)
-theme_files.rs: user themes from <config>/fuji/themes (watched), light/dark pick
+theme_files.rs: built-in themes (assets/themes) + user themes from <config>/fuji/themes (watched), light/dark pick
 palette.rs: command palette dialog (⌘K, ⌘⇧P)
 settings.rs (⌘,), clone.rs, tab_groups.rs (pure tab/group ops), background_fetch.rs,
 cli.rs (args + launcher), instance.rs (single instance over <config>/fuji/instance.sock)

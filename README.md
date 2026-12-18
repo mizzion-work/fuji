@@ -127,11 +127,20 @@ fuji uninstall          # restore the previous diff.tool / merge.tool
 `fuji setup` writes the path of the running binary into git config. If you move the app (e.g. from `target/debug` to `/Applications/Fuji.app`), run `fuji setup` again from the new location.
 Closing the window without Mark Resolved = exit 1 (git treats it as not resolved). With no display (SSH), difftool prints the diff in the terminal instead.
 You can also call it directly: `fuji difftool A B`, `fuji mergetool --base B --local L --remote R --merged M` (it also accepts KDiff3- and Meld-style arguments, see `fuji mergetool --help`)
+### Themes
+
+Besides Fuji Light and Fuji Dark, Fuji ships with these, ready to pick in Settings ▸ General ▸ Light theme / Dark theme:
+
+- Light: Catppuccin Latte, GitHub Light, Gruvbox Light, Rosé Pine Dawn, Solarized Light
+- Dark: Catppuccin Mocha, Dracula, Gruvbox Dark, Nord, One Dark, Solarized Dark, Tokyo Night
+
+Each uses its authors' published palette (credits and MIT licences in [`crates/app/assets/themes/NOTICE.md`](crates/app/assets/themes/NOTICE.md)). Syntax colours never use a palette's red or green, and git state colours stay Fuji's own in every theme.
+
 ### Custom themes
 
 Put JSON files in `~/Library/Application Support/fuji/themes/` (Linux `~/.config/fuji/themes/`, Windows `%APPDATA%\fuji\themes\`) (Settings ▸ General ▸ Reveal Themes Folder). The format is the same as `crates/app/assets/fuji-theme.json`: a gpui-component theme set with `"themes": [{ "name", "mode": "light"|"dark", "colors": {...} }]`. Then pick it in Settings ▸ General ▸ Light theme / Dark theme. Edits are reloaded as soon as you save. A file that fails to parse shows its file name and the error in Settings and in a notification. Git state colours (added/removed/conflict, graph lanes) don't change with the theme, so they stay readable for people with red-green colour blindness.
 
-Example: `examples/themes/gruvbox.json` (Gruvbox Dark + Gruvbox Light, palette from [morhetz/gruvbox](https://github.com/morhetz/gruvbox)). Copy it into the themes folder and select it.
+To start from a built-in theme, copy its file from `crates/app/assets/themes/` into the themes folder and rename the themes inside (a file that reuses a built-in theme's name replaces that theme). `tools/make-themes.py` writes those files from palettes, if you'd rather start from a palette.
 
 ### Crash report
 

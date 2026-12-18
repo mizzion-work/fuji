@@ -29,6 +29,45 @@ use gpui_kit::{
 /// only set the chrome.
 pub(crate) const FUJI_THEMES: &str = include_str!("../assets/fuji-theme.json");
 
+/// The other themes that ship with Fuji, offered in Settings ▸ General ▸
+/// Light theme / Dark theme next to Fuji's own: each file's theme names and
+/// its text. Made by `tools/make-themes.py` from each theme's published
+/// palette (Gruvbox is hand-written); licences and credits are in
+/// `assets/themes/NOTICE.md`. A user theme file with the same theme name
+/// wins over the built-in one.
+pub(crate) const BUNDLED_THEMES: &[(&[&str], &str)] = &[
+    (
+        &["Catppuccin Latte", "Catppuccin Mocha"],
+        include_str!("../assets/themes/catppuccin.json"),
+    ),
+    (&["Dracula"], include_str!("../assets/themes/dracula.json")),
+    (
+        &["GitHub Light"],
+        include_str!("../assets/themes/github-light.json"),
+    ),
+    (
+        &["Gruvbox Dark", "Gruvbox Light"],
+        include_str!("../assets/themes/gruvbox.json"),
+    ),
+    (&["Nord"], include_str!("../assets/themes/nord.json")),
+    (
+        &["One Dark"],
+        include_str!("../assets/themes/one-dark.json"),
+    ),
+    (
+        &["Rosé Pine Dawn"],
+        include_str!("../assets/themes/rose-pine-dawn.json"),
+    ),
+    (
+        &["Solarized Light", "Solarized Dark"],
+        include_str!("../assets/themes/solarized.json"),
+    ),
+    (
+        &["Tokyo Night"],
+        include_str!("../assets/themes/tokyo-night.json"),
+    ),
+];
+
 /// Registers the Fuji palettes and makes them the light/dark themes that
 /// `Theme::change` loads. Call once, right after `gpui_kit::init`.
 pub fn install(cx: &mut App) {
