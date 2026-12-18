@@ -100,6 +100,10 @@ pub struct Workspace {
     /// File, Repository, View… for Linux and Windows, which have no global
     /// menu bar for GPUI's menus (macOS shows them at the top of the screen).
     menu_bar: Option<Entity<gpui_kit::component::menu::AppMenuBar>>,
+    /// The in-app tour, while it runs in this window.
+    pub(crate) tour: Option<crate::tour::Tour>,
+    /// The first-run tour is waiting for the restored tabs to settle.
+    tour_pending: bool,
     _askpass: AskpassBridge,
     _askpass_task: Task<()>,
     _save_task: Option<Task<()>>,
@@ -444,6 +448,8 @@ impl Workspace {
             window_title: String::new(),
             prompting: false,
             close_confirmed: false,
+            tour: None,
+            tour_pending: false,
             _askpass: bridge,
             menu_bar: (!cfg!(target_os = "macos"))
                 .then(|| gpui_kit::component::menu::AppMenuBar::new(cx)),
@@ -629,7 +635,42 @@ impl Workspace {
             group,
             _subs: vec![sub, files_sub],
         });
+        self.maybe_first_tour(window, cx);
         self.tabs.len() - 1
+    }
+
+    /// The first time a repository opens (in the primary window), the tour
+    /// starts on its own, once the restored tabs have settled.
+    fn maybe_first_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.state.tour_seen
+            || self.tour_pending
+            || self.tour.is_some()
+            || self.state_path.is_none()
+        {
+            return;
+        }
+        self.tour_pending = true;
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(900))
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.tour_pending = false;
+                if !this.state.tour_seen && this.tour.is_none() && !this.tabs.is_empty() {
+                    crate::tour::start(this, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The tour was closed: it won't start on its own again.
+    pub(crate) fn tour_finished(&mut self, cx: &mut Context<Self>) {
+        if !self.state.tour_seen {
+            self.state.tour_seen = true;
+            self.schedule_save(cx);
+        }
     }
 
     pub fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1731,6 +1772,16 @@ impl Workspace {
                             }),
                     ),
             )
+            .child(
+                Button::new("take-tour")
+                    .ghost()
+                    .small()
+                    .label("Take the Tour")
+                    .tooltip("A one-minute look at what Fuji can do")
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::tour::StartTour), cx)
+                    }),
+            )
             .when(!recent.is_empty(), |d| {
                 d.child(
                     v_flex()
@@ -1800,7 +1851,14 @@ impl Render for Workspace {
         let body = match self.tabs.get(self.active) {
             Some(tab) => v_flex()
                 .size_full()
-                .child(self.render_tabs(window, cx))
+                .child(
+                    div()
+                        .relative()
+                        .flex_none()
+                        .w_full()
+                        .child(self.render_tabs(window, cx))
+                        .child(crate::tour::anchor(crate::tour::Anchor::Tabs)),
+                )
                 .child(div().flex_1().min_h_0().child(tab.view.clone()))
                 .into_any_element(),
             None => v_flex()
@@ -1863,8 +1921,12 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|_, _: &CommandPalette, w, cx| crate::palette::open_global(w, cx)),
             )
+            .on_action(cx.listener(|this, _: &crate::tour::StartTour, w, cx| {
+                crate::tour::start(this, w, cx)
+            }))
             .child(body)
             .children(theme::sun_glow(cx))
+            .children(self.tour.as_ref().map(|t| crate::tour::render(t, window, cx)))
             .children(crate::theme_switch::overlay(cx))
     }
 }

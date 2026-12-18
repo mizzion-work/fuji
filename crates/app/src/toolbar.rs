@@ -629,7 +629,8 @@ pub fn render(
             cx,
         ))
         .child(divider(cx))
-        .child(
+        .child(crate::tour::anchored(
+            crate::tour::Anchor::Palette,
             icon_button(
                 "tb-palette",
                 IconName::Search,
@@ -639,9 +640,10 @@ pub fn render(
                 cx,
             )
             .on_click(dispatch(&focus, CommandPalette)),
-        )
+        ))
         .child(appearance_button(&focus, cx))
-        .child(
+        .child(crate::tour::anchored(
+            crate::tour::Anchor::Settings,
             icon_button(
                 "tb-settings",
                 IconName::Settings,
@@ -651,7 +653,7 @@ pub fn render(
                 cx,
             )
             .on_click(dispatch(&focus, OpenSettings)),
-        );
+        ));
 
     // Left and right take equal room so the mode switch sits in the middle.
     // The left group keeps its natural width inside its half; after layout
@@ -701,9 +703,11 @@ pub fn render(
                 })
                 .child(
                     h_flex()
+                        .relative()
                         .flex_none()
                         .gap_1()
                         .items_center()
+                        .child(crate::tour::anchor(crate::tour::Anchor::Actions))
                         .child(crate::pickers::repo_picker(
                             view,
                             &focus,
@@ -730,7 +734,10 @@ pub fn render(
             div()
                 .flex_none()
                 .px_3()
-                .child(mode_switch(center, fit.labels_mode(), &focus, cx)),
+                .child(crate::tour::anchored(
+                    crate::tour::Anchor::Views,
+                    mode_switch(center, fit.labels_mode(), &focus, cx),
+                )),
         )
         .child(
             h_flex()

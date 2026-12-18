@@ -85,6 +85,7 @@ pub fn bind_keys(cx: &mut App) {
     cx.bind_keys(crate::terminal::key_bindings());
     cx.bind_keys(crate::editor::key_bindings());
     cx.bind_keys(crate::pr::key_bindings());
+    cx.bind_keys(crate::tour::key_bindings());
 }
 
 /// App-wide shortcuts.
@@ -188,11 +189,19 @@ pub fn menus() -> Vec<Menu> {
             ]),
         ];
         menus.extend(shared_menus());
+        menus.push(Menu::new("Help").items([MenuItem::action(
+            "Take the Tour",
+            crate::tour::StartTour,
+        )]));
         menus
     } else {
         // Linux and Windows: no app menu; Settings and Quit live in File,
         // updates in Help.
-        let mut help = vec![MenuItem::action("Check for Updates…", CheckForUpdates)];
+        let mut help = vec![
+            MenuItem::action("Take the Tour", crate::tour::StartTour),
+            MenuItem::separator(),
+            MenuItem::action("Check for Updates…", CheckForUpdates),
+        ];
         if !cfg!(windows) {
             help.push(MenuItem::action(
                 "Install Command Line Tools…",
@@ -303,6 +312,7 @@ pub fn all_commands() -> Vec<CommandEntry> {
         e("File", "Clone Repository…", || Box::new(CloneRepository)),
         e("Fuji", "Settings…", || Box::new(OpenSettings)),
         e("Fuji", "Check for Updates…", || Box::new(CheckForUpdates)),
+        e("Help", "Take the Tour", || Box::new(crate::tour::StartTour)),
         e("Fuji", "Restart to Update", || Box::new(RestartToUpdate)),
         e("Fuji", "Install Command Line Tools…", || {
             Box::new(InstallCommand)
@@ -379,6 +389,7 @@ mod tests {
             .chain(crate::editor::key_bindings())
             .chain(crate::pr::key_bindings())
             .chain(crate::changes_pane::key_bindings())
+            .chain(crate::tour::key_bindings())
             .collect();
         assert!(all.len() > 50);
         let save = if cfg!(target_os = "macos") {

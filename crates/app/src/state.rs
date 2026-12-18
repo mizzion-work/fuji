@@ -77,6 +77,8 @@ pub struct AppState {
     /// Settings dialog values.
     #[serde(deserialize_with = "lenient")]
     pub settings: Settings,
+    /// The in-app tour has been shown (it starts on its own once).
+    pub tour_seen: bool,
 }
 
 /// A persisted tab group.
@@ -148,6 +150,7 @@ impl Default for AppState {
             ui: UiPrefs::default(),
             tab_groups: Vec::new(),
             settings: Settings::default(),
+            tour_seen: false,
         }
     }
 }

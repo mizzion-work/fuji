@@ -67,6 +67,7 @@ mod theme_switch;
 mod tool_cli;
 mod tool_window;
 mod toolbar;
+mod tour;
 mod ui;
 mod updates;
 mod watcher;

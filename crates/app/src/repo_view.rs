@@ -1314,7 +1314,12 @@ impl RepoView {
             Side::Left => Pane::Sidebar,
             Side::Right => Pane::Detail,
         };
-        let content = pane_region(&self.pane_regions[pane as usize], rings[pane as usize], content);
+        let content = pane_region(
+            pane,
+            &self.pane_regions[pane as usize],
+            rings[pane as usize],
+            content,
+        );
         let shift = match side {
             Side::Left => -width,
             Side::Right => width,
@@ -1442,6 +1447,7 @@ impl RepoView {
                     .size_range(px(responsive::SPLIT_MIN)..gpui_kit::Pixels::MAX)
                     .child(pane_style::pane(
                         pane_region(
+                            Pane::Terminal,
                             &self.pane_regions[Pane::Terminal as usize],
                             rings[Pane::Terminal as usize],
                             self.terminal.clone(),
@@ -1454,6 +1460,7 @@ impl RepoView {
                     .size_range(px(responsive::SPLIT_MIN)..gpui_kit::Pixels::MAX)
                     .child(pane_style::pane(
                         pane_region(
+                            Pane::Center,
                             &self.pane_regions[Pane::Center as usize],
                             rings[Pane::Center as usize],
                             self.live_diff.clone(),
@@ -1468,15 +1475,23 @@ impl RepoView {
 /// A pane's content inside its F6 focus region, with the focus ring on top
 /// when `ring` is set.
 fn pane_region(
+    pane: Pane,
     region: &FocusHandle,
     ring: Option<gpui_kit::Hsla>,
     content: impl IntoElement,
 ) -> gpui_kit::Div {
+    let anchor = match pane {
+        Pane::Sidebar => crate::tour::Anchor::Sidebar,
+        Pane::Center => crate::tour::Anchor::Center,
+        Pane::Detail => crate::tour::Anchor::Detail,
+        Pane::Terminal => crate::tour::Anchor::Terminal,
+    };
     div()
         .size_full()
         .relative()
         .track_focus(region)
         .child(content)
+        .child(crate::tour::anchor(anchor))
         .when_some(ring, |d, color| {
             d.child(div().absolute().inset_0().border_2().border_color(color))
         })
@@ -1644,6 +1659,7 @@ impl Render for RepoView {
                         p.child(pane_style::pane(
                             div().size_full().bg(crate::theme::surface_side(cx)).child(
                                 pane_region(
+                                    Pane::Sidebar,
                                     &self.pane_regions[Pane::Sidebar as usize],
                                     rings[Pane::Sidebar as usize],
                                     self.sidebar.clone(),
@@ -1658,6 +1674,7 @@ impl Render for RepoView {
                     .size_range(px(responsive::CENTER_MIN)..gpui_kit::Pixels::MAX)
                     .child(pane_style::pane(
                         pane_region(
+                            Pane::Center,
                             &self.pane_regions[Pane::Center as usize],
                             rings[Pane::Center as usize],
                             self.render_center(cx),
@@ -1675,6 +1692,7 @@ impl Render for RepoView {
                         p.child(pane_style::pane(
                             div().size_full().bg(crate::theme::surface_side(cx)).child(
                                 pane_region(
+                                    Pane::Detail,
                                     &self.pane_regions[Pane::Detail as usize],
                                     rings[Pane::Detail as usize],
                                     detail,
@@ -1706,6 +1724,7 @@ impl Render for RepoView {
                         .fixed()
                         .child(pane_style::pane(
                             pane_region(
+                                Pane::Terminal,
                                 &self.pane_regions[Pane::Terminal as usize],
                                 rings[Pane::Terminal as usize],
                                 self.terminal.clone(),
@@ -1812,12 +1831,20 @@ impl Render for RepoView {
                 pane_style::frame(div().flex_1().min_h_0().relative(), cx)
                     .child(body)
                     .child(crate::ui::measure(&self.body_size, cx.entity().downgrade()))
+                    .child(crate::tour::anchor(crate::tour::Anchor::Body))
                     .child(crate::a11y::live_region(cx))
                     .when_some(drawer, |el, side| {
                         el.child(self.render_drawer(side, drawer_detail, body_w, rings, cx))
                     }),
             )
-            .child(crate::status_bar::render(self, window, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_none()
+                    .w_full()
+                    .child(crate::status_bar::render(self, window, cx))
+                    .child(crate::tour::anchor(crate::tour::Anchor::StatusBar)),
+            )
     }
 }
 
