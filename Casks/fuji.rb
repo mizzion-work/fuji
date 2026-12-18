@@ -3,8 +3,8 @@
 #   brew install --cask mizzion-work/fuji/fuji   # the full name trusts this cask (Homebrew 6)
 # version and sha256 are rewritten by tools/update-packaging.sh on each release.
 cask "fuji" do
-  version "1.2.0"
-  sha256 "13ca474f9d313f6edbe0f44a0d246d93796b5fb7de3652b72e5049f60a0eb35a"
+  version "1.3.0"
+  sha256 "b9a04a10b3bd791331960baf72490cc7e5b7ca4f21bb2ce22eb1f16d39ddd98a"
 
   url "https://github.com/mizzion-work/fuji/releases/download/v#{version}/Fuji-#{version}-macos-arm64.zip"
   name "Fuji"
@@ -22,8 +22,8 @@ cask "fuji" do
 
   app "Fuji.app"
   # `fuji` opens repositories in the running Fuji (same as the launcher that
-  # Settings ▸ Install Command Line Tools writes); `fuji-tui` is the terminal app.
-  binary "#{appdir}/Fuji.app/Contents/MacOS/fuji-tui"
+  # Settings ▸ Install Command Line Tools writes); `yama` is the terminal app.
+  binary "#{appdir}/Fuji.app/Contents/MacOS/yama"
   command_wrapper "fuji",
                   executable: "#{appdir}/Fuji.app/Contents/MacOS/fuji",
                   env:        { "FUJI_DETACH" => "1" }

@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
 PackageIdentifier: mizzion-work.Fuji
-PackageVersion: 1.2.0
+PackageVersion: 1.3.0
 InstallerType: inno
 Scope: user
 InstallModes:
@@ -9,19 +9,19 @@ InstallModes:
   - silentWithProgress
 InstallerSwitches:
   # Per-user install without the "all users or just me" dialog, and fuji and
-  # fuji-tui on PATH (the installer's "Add to PATH" option).
+  # yama on PATH (the installer's "Add to PATH" option).
   Custom: /CURRENTUSER /TASKS="addtopath"
 UpgradeBehavior: install
 ProductCode: '{28A139A3-D1DF-46FD-B6A9-E19C4997BAFB}_is1'
 Commands:
   - fuji
-  - fuji-tui
+  - yama
 Dependencies:
   PackageDependencies:
     - PackageIdentifier: Git.Git
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/mizzion-work/fuji/releases/download/v1.2.0/Fuji-1.2.0-windows-x86_64-setup.exe
-    InstallerSha256: 2001DFECEA52367343833A9E2409062EA40B53A889D0209AA6D14A88A31D0C15
+    InstallerUrl: https://github.com/mizzion-work/fuji/releases/download/v1.3.0/Fuji-1.3.0-windows-x86_64-setup.exe
+    InstallerSha256: AAA5B3C4D2F57CDDD0875E57E27DA87290192CC466B81A26B64B297C3180A841
 ManifestType: installer
 ManifestVersion: 1.10.0
