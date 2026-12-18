@@ -190,8 +190,7 @@ $ cargo install --path crates/yama
 $ yama ~/path/to/repo    # press ? for every key`}</Code>
               <p className="text-sm text-muted">
                 Fuji 1.2 and earlier call it <Mono>fuji-tui</Mono> (files named{" "}
-                <Mono>fuji-tui-&lt;version&gt;-…</Mono>). The release after 1.2 still answers to{" "}
-                <Mono>fuji-tui</Mono>, with a note to switch to <Mono>yama</Mono>.
+                <Mono>fuji-tui-&lt;version&gt;-…</Mono>).
               </p>
             </Block>
 

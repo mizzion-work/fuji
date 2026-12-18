@@ -168,35 +168,13 @@ pub const TUI_NAME: &str = if cfg!(windows) { "yama.exe" } else { "yama" };
 /// The terminal app's command.
 pub const TUI_COMMAND: &str = "yama";
 
-/// Its name up to Fuji 1.2. A launcher we wrote under this name is kept
-/// working (it now runs yama, with a note to switch).
-pub const OLD_TUI_COMMAND: &str = "fuji-tui";
-
 /// First argument that makes the AppImage's `AppRun` start yama instead of
-/// `fuji` (tools/release-linux.sh). Launchers written by Fuji 1.2 pass it
-/// too, so it stays `--tui`.
+/// `fuji` (tools/release-linux.sh).
 pub const APPIMAGE_TUI_ARG: &str = "--tui";
 
 /// The `yama` launcher script: runs `exe` (with `lead` first) in the
 /// terminal it was started from.
 pub fn tui_launcher_script(exe: &Path, lead: &[&str]) -> String {
-    tui_script(exe, lead, TUI_COMMAND, "")
-}
-
-/// The `fuji-tui` launcher, for those who installed it before the rename:
-/// runs yama like [`tui_launcher_script`] after a note on stderr.
-pub fn old_tui_launcher_script(exe: &Path, lead: &[&str]) -> String {
-    tui_script(
-        exe,
-        lead,
-        OLD_TUI_COMMAND,
-        &format!(
-            "echo \"{OLD_TUI_COMMAND} is now called {TUI_COMMAND}; run {TUI_COMMAND} instead.\" >&2\n"
-        ),
-    )
-}
-
-fn tui_script(exe: &Path, lead: &[&str], name: &str, note: &str) -> String {
     let exe = sh_quote(&exe.display().to_string());
     let lead: String = lead.iter().map(|a| format!(" {}", sh_quote(a))).collect();
     format!(
@@ -205,10 +183,9 @@ fn tui_script(exe: &Path, lead: &[&str], name: &str, note: &str) -> String {
          # Runs yama, Fuji in the terminal.\n\
          YAMA={exe}\n\
          if [ ! -x \"$YAMA\" ]; then\n\
-         \x20 echo \"{name}: $YAMA is missing; reinstall the command from Fuji's menu.\" >&2\n\
+         \x20 echo \"{TUI_COMMAND}: $YAMA is missing; reinstall the command from Fuji's menu.\" >&2\n\
          \x20 exit 1\n\
          fi\n\
-         {note}\
          exec \"$YAMA\"{lead} \"$@\"\n"
     )
 }
@@ -237,8 +214,6 @@ pub struct Launcher {
 /// The launchers for a Fuji running as `exe` (or from the AppImage file
 /// `appimage`, whose inside is a temporary mount): `fuji`, and `yama` when
 /// that ships with this copy (next to `exe`, or always in the AppImage).
-/// A `fuji-tui` launcher that an older Fuji wrote in `dir` is rewritten to
-/// run yama; nobody gets a new one.
 pub fn launchers(exe: &Path, appimage: Option<&Path>, dir: &Path) -> Vec<Launcher> {
     let gui = appimage.unwrap_or(exe);
     let mut out = vec![Launcher {
@@ -257,13 +232,6 @@ pub fn launchers(exe: &Path, appimage: Option<&Path>, dir: &Path) -> Vec<Launche
             script: tui_launcher_script(&tui, lead),
             target: dir.join(TUI_COMMAND),
         });
-        let old = dir.join(OLD_TUI_COMMAND);
-        if std::fs::read_to_string(&old).is_ok_and(|s| s.contains(LAUNCHER_MARKER)) {
-            out.push(Launcher {
-                script: old_tui_launcher_script(&tui, lead),
-                target: old,
-            });
-        }
     }
     out
 }
@@ -647,7 +615,6 @@ mod tests {
         assert!(l[1].script.contains(&format!("YAMA={}\n", sh_quote(&tui))));
         assert!(l[1].script.contains("exec \"$YAMA\" \"$@\"\n"));
         assert!(!l[1].script.contains(DETACH_ENV));
-        assert!(!l[1].script.contains("fuji-tui"));
         // From an AppImage both run the AppImage file, yama with --tui.
         let image = Path::new("/home/u/Apps/Fuji.AppImage");
         let l = launchers(Path::new("/tmp/.mount_x/usr/bin/fuji"), Some(image), &bin);
@@ -655,21 +622,6 @@ mod tests {
         assert!(l[0].script.contains("FUJI='/home/u/Apps/Fuji.AppImage'\n"));
         assert!(l[1].script.contains("YAMA='/home/u/Apps/Fuji.AppImage'\n"));
         assert!(l[1].script.contains("exec \"$YAMA\" '--tui' \"$@\"\n"));
-        // A fuji-tui launcher from Fuji 1.2 is rewritten to run yama; a
-        // file of someone else's under that name isn't touched.
-        std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("fuji-tui"), "mine\n").unwrap();
-        assert_eq!(launchers(&exe, None, &bin).len(), 2);
-        std::fs::write(
-            bin.join("fuji-tui"),
-            format!("#!/bin/sh\n{LAUNCHER_MARKER}\nexec old\n"),
-        )
-        .unwrap();
-        let l = launchers(&exe, None, &bin);
-        assert_eq!(l.len(), 3);
-        assert_eq!(l[2].target, bin.join("fuji-tui"));
-        assert!(l[2].script.contains(&format!("YAMA={}\n", sh_quote(&tui))));
-        assert!(l[2].script.contains("now called yama"));
     }
 
     #[cfg(unix)]
@@ -698,19 +650,9 @@ mod tests {
         assert!(errors[0].contains("yama"), "{errors:?}");
         assert_eq!(std::fs::read_to_string(bin.join("yama")).unwrap(), "mine\n");
         std::fs::remove_file(bin.join("yama")).unwrap();
-        // A fuji-tui launcher from Fuji 1.2 (pointing at a fuji-tui that's
-        // gone) is rewritten to run yama.
-        std::fs::write(
-            bin.join("fuji-tui"),
-            tui_script(&app.join("fuji-tui"), &[], "fuji-tui", ""),
-        )
-        .unwrap();
         let (ok, errors) = install_all(&launchers(&exe, None, &bin));
         assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(
-            ok,
-            vec![bin.join("fuji"), bin.join("yama"), bin.join("fuji-tui")]
-        );
+        assert_eq!(ok, vec![bin.join("fuji"), bin.join("yama")]);
         let run = |name: &str| {
             let out = std::process::Command::new(bin.join(name))
                 .arg("x y")
@@ -723,9 +665,6 @@ mod tests {
         };
         assert_eq!(run("fuji").0, "gui 1 x y\n");
         assert_eq!(run("yama"), ("tui none x y\n".into(), String::new()));
-        let (out, err) = run("fuji-tui");
-        assert_eq!(out, "tui none x y\n");
-        assert!(err.contains("fuji-tui is now called yama"), "{err}");
     }
 
     #[test]

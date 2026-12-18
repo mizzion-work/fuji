@@ -7,8 +7,7 @@
 ;
 ; Installs into %LOCALAPPDATA%\Programs\Fuji without asking for admin rights,
 ; so the in-app updater can replace fuji.exe (and yama.exe, Fuji in the
-; terminal) later. yama was called fuji-tui up to 1.2; fuji-tui.exe, a copy
-; of yama.exe, stays one more release so existing scripts keep working. The Start menu shortcut
+; terminal) later. The Start menu shortcut
 ; carries Fuji's AppUserModelID, which Windows needs to show Fuji's
 ; notifications under Fuji's name.
 
@@ -60,7 +59,10 @@ Name: "addtopath"; Description: "Add the &fuji and yama commands to PATH"; Flags
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "fuji.exe"; Flags: ignoreversion
 Source: "{#SourceTuiExe}"; DestDir: "{app}"; DestName: "yama.exe"; Flags: ignoreversion
-Source: "{#SourceTuiExe}"; DestDir: "{app}"; DestName: "fuji-tui.exe"; Flags: ignoreversion
+
+[InstallDelete]
+; fuji-tui.exe: yama's name up to Fuji 1.2.
+Type: files; Name: "{app}\fuji-tui.exe"
 
 [Icons]
 Name: "{autoprograms}\Fuji"; Filename: "{app}\fuji.exe"; AppUserModelID: "com.mizzion-work.fuji"

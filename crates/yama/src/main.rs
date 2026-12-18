@@ -1,5 +1,4 @@
-//! yama: Fuji in the terminal (called fuji-tui up to 1.2; that name still
-//! runs it for one more release, with a note to switch).
+//! yama: Fuji in the terminal (called fuji-tui up to 1.2).
 //!
 //! Same git engine as the fuji app (`git-core`, which drives the git CLI).
 //! Runs every git call on a worker thread; the UI thread draws and reads keys.
@@ -49,31 +48,12 @@ usage: yama [path]
 
 Press ? inside for every key. NO_COLOR=1 turns colours off.";
 
-/// The old name, still shipped next to `yama` for one release so existing
-/// launchers, scripts and agent configs keep working.
-const OLD_NAME: &str = "fuji-tui";
-
-/// Started under the old name (`fuji-tui`, `fuji-tui.exe`)?
-fn started_as_old_name(argv0: Option<&std::ffi::OsStr>) -> bool {
-    argv0
-        .map(std::path::Path::new)
-        .and_then(|p| p.file_stem())
-        .is_some_and(|stem| stem == OLD_NAME)
-}
-
 fn main() {
     // git and ssh run this same program to ask for passwords.
     if let Some(code) = git_core::askpass::client_main() {
         std::process::exit(code);
     }
-    let old_name = started_as_old_name(std::env::args_os().next().as_deref());
-    let result = run();
-    if old_name {
-        eprintln!(
-            "{OLD_NAME} is now called yama; run `yama` instead. {OLD_NAME} goes away in a later release."
-        );
-    }
-    if let Err(e) = result {
+    if let Err(e) = run() {
         eprintln!("yama: {e:#}");
         std::process::exit(1);
     }
@@ -238,17 +218,5 @@ mod tests {
         assert_eq!(super::base64(b"fo"), "Zm8=");
         assert_eq!(super::base64(b"foo"), "Zm9v");
         assert_eq!(super::base64(b"foobar"), "Zm9vYmFy");
-    }
-
-    #[test]
-    fn knows_its_old_name() {
-        use std::ffi::OsStr;
-        let old = |s: &str| super::started_as_old_name(Some(OsStr::new(s)));
-        assert!(old("fuji-tui"));
-        assert!(old("/usr/bin/fuji-tui"));
-        assert!(old("fuji-tui.exe"));
-        assert!(!old("yama"));
-        assert!(!old("/Applications/Fuji.app/Contents/MacOS/yama"));
-        assert!(!super::started_as_old_name(None));
     }
 }

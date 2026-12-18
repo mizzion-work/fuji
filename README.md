@@ -161,7 +161,7 @@ cargo install --path crates/yama   # install the yama binary
 
 Every Fuji download contains `yama` (in `Fuji.app/Contents/MacOS`, the Linux packages and the Windows installer), and Fuji's updater keeps it up to date. **Settings ▸ General ▸ Install Command Line Tools** (or **Install Command Line Tools…** in the menu) puts `fuji` and `yama` launchers in `/usr/local/bin` on Mac or `~/.local/bin` on Linux; on Windows the installer's “Add fuji to PATH” option covers both. Each release also has `yama-<version>-<os>-<arch>` archives on their own (the Mac build is signed and notarized).
 
-Up to 1.2, yama was called `fuji-tui` (1.1 and 1.2 ship it under that name). For one more release, `fuji-tui` still runs yama and prints a note to switch; a `fuji-tui` launcher that Fuji installed earlier is rewritten to run yama when you install the command line tools again.
+Up to 1.2, yama was called `fuji-tui` (1.1 and 1.2 ship it under that name). Later releases ship only `yama`: install the command line tools again to get the `yama` launcher, and remove an old `fuji-tui` one.
 
 Tabs: `1` Log (graph, commit details, checkout/branch/tag/merge/rebase/revert/cherry-pick), `2` Status (stage/unstage whole files, by hunk or by line, commit/amend, conflict ours/theirs), `3` Branches, `4` Stash, `5` Worktrees, `6` Board (the worktree board: start agents, review, approve, assign, estimate, cycles, land). `f`/`p`/`P` fetch/pull/push, `z`/`Z` undo/redo, `?` shows all keys. Status uses letters and symbols (`M A D ?`, `+ -`, `↑↓`), not just red/green. `NO_COLOR=1` turns colour off.
 

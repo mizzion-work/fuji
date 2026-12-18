@@ -50,10 +50,9 @@ jobs:
           test -d /Applications/Fuji.app
           spctl --assess --type execute -vv /Applications/Fuji.app
           codesign --verify --deep --strict /Applications/Fuji.app
-          fuji-tui --version
-          # yama (fuji-tui's new name) ships from the release after 1.2.0;
-          # tools/update-packaging.sh adds it to the manifests then.
-          if grep -q 'MacOS/yama"' Casks/fuji.rb; then yama --version; fi
+          # The terminal app: fuji-tui up to 1.2.0, yama after (the manifests
+          # switch when tools/update-packaging.sh runs for that release).
+          if grep -q 'MacOS/yama"' Casks/fuji.rb; then yama --version; else fuji-tui --version; fi
           bin=$(brew --prefix)/bin
           cat "$bin/fuji"
           grep -q FUJI_DETACH "$bin/fuji"
@@ -147,13 +146,13 @@ jobs:
         shell: pwsh
         run: |
           $dir = Join-Path $env:LOCALAPPDATA 'Programs\Fuji'
-          $files = @('fuji.exe', 'fuji-tui.exe')
-          # yama (fuji-tui's new name) ships from the release after 1.2.0.
-          if (Select-String -Quiet -Pattern '^  - yama$' packaging/winget/mizzion-work.Fuji.installer.yaml) { $files += 'yama.exe' }
+          # The terminal app: fuji-tui.exe up to 1.2.0, yama.exe after.
+          $tui = if (Select-String -Quiet -Pattern '^  - yama$' packaging/winget/mizzion-work.Fuji.installer.yaml) { 'yama.exe' } else { 'fuji-tui.exe' }
+          $files = @('fuji.exe', $tui)
           foreach ($f in $files) {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "$f missing in $dir" }
           }
-          & (Join-Path $dir 'fuji-tui.exe') --version
+          & (Join-Path $dir $tui) --version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
           if ($userPath -notlike "*$dir*") { throw "installer didn't add $dir to the user PATH: $userPath" }
@@ -194,9 +193,8 @@ jobs:
           namcap /home/builder/fuji-bin/fuji-bin-*.pkg.tar.zst || true
       - name: Check the install
         run: |
-          fuji-tui --version
-          # yama (fuji-tui's new name) ships from the release after 1.2.0.
-          if grep -q 'usr/bin/yama' packaging/aur/fuji-bin/PKGBUILD; then yama --version; fi
+          # The terminal app: fuji-tui up to 1.2.0, yama after.
+          if grep -q 'usr/bin/yama' packaging/aur/fuji-bin/PKGBUILD; then yama --version; else fuji-tui --version; fi
           test -x /usr/bin/fuji
           test -f /usr/share/applications/fuji.desktop
           test -f /usr/share/icons/hicolor/256x256/apps/fuji.png

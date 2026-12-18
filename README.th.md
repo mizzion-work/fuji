@@ -160,7 +160,7 @@ cargo install --path crates/yama   # ติดตั้ง binary yama
 
 ไฟล์ download ของ Fuji ทุกแบบมี `yama` อยู่ข้างใน (`Fuji.app/Contents/MacOS`, package ของ Linux และ installer ของ Windows) และ updater ของ Fuji อัปเดตให้ด้วย **Settings ▸ General ▸ Install Command Line Tools** (หรือ **Install Command Line Tools…** ในเมนู) ติดตั้ง launcher `fuji` กับ `yama` ไว้ที่ `/usr/local/bin` บน Mac หรือ `~/.local/bin` บน Linux ส่วน Windows ใช้ตัวเลือก “Add fuji to PATH” ของ installer ได้ทั้งสองตัว ทุก release มีไฟล์ `yama-<version>-<os>-<arch>` แยกด้วย (build ของ Mac signed และ notarized)
 
-จนถึง 1.2 yama ชื่อ `fuji-tui` (1.1 และ 1.2 ใช้ชื่อนั้น) อีกหนึ่ง release คำสั่ง `fuji-tui` ยังรัน yama ได้และจะขึ้นข้อความให้เปลี่ยนไปใช้ `yama` ส่วน launcher `fuji-tui` ที่ Fuji เคยติดตั้งไว้ จะถูกเขียนใหม่ให้รัน yama เมื่อกด Install Command Line Tools อีกครั้ง
+จนถึง 1.2 yama ชื่อ `fuji-tui` (1.1 และ 1.2 ใช้ชื่อนั้น) release หลังจากนั้นมีแค่ `yama` ให้กด Install Command Line Tools อีกครั้งเพื่อได้ launcher `yama` และลบ launcher `fuji-tui` ตัวเก่าออกเอง
 
 Tab: `1` Log (graph, รายละเอียด commit, checkout/branch/tag/merge/rebase/revert/cherry-pick), `2` Status (stage/unstage ทั้งไฟล์, ทีละ hunk หรือทีละบรรทัด, commit/amend, conflict ours/theirs), `3` Branches, `4` Stash, `5` Worktrees, `6` Board (worktree board: start agent, review, approve, assign, estimate, cycle, land) กด `f`/`p`/`P` fetch/pull/push, `z`/`Z` undo/redo, `?` ดู key ทั้งหมด Status ใช้ตัวอักษรและสัญลักษณ์ (`M A D ?`, `+ -`, `↑↓`) ไม่ได้ใช้แค่สีแดง/เขียว `NO_COLOR=1` ปิดสี
 

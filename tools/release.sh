@@ -96,10 +96,8 @@ FUJI_TEAM_ID="$TEAM_ID" sh tools/bundle.sh ${BUNDLE_ARGS:-}
 app="$here/target/release/Fuji.app"
 
 # 2. Sign with the hardened runtime (required for notarization). Nested
-#    code first: signing the app seals yama's signature into it. fuji-tui
-#    is a copy of yama under its old name, kept for one more release.
+#    code first: signing the app seals yama's signature into it.
 sign "$app/Contents/MacOS/yama" --identifier com.mizzion-work.yama
-sign "$app/Contents/MacOS/fuji-tui" --identifier com.mizzion-work.fuji-tui
 sign "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 signed_team=$(codesign -dv --verbose=2 "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')

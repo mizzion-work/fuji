@@ -15,10 +15,6 @@
 #                                         installing the next .deb
 #   yama-<version>-linux-<arch>.tar.gz    the terminal app (yama binary)
 #
-# yama was called fuji-tui up to 1.2. For one more release the tar.gz also
-# has a fuji-tui copy (a 1.2 updater only knows that name) and the .deb a
-# /usr/bin/fuji-tui link, so existing launchers and scripts keep working.
-#
 # Needs: cargo, the GPUI build dependencies (see .github/workflows/ci.yml),
 # dpkg-deb, and appimagetool on PATH or APPIMAGETOOL=/path/to/appimagetool
 # (the AppImage is skipped without it).
@@ -66,15 +62,14 @@ folder="$work/fuji-$version"
 mkdir -p "$folder"
 install -m 755 "$bin" "$folder/fuji"
 install -m 755 "$tui" "$folder/yama"
-install -m 755 "$tui" "$folder/fuji-tui"  # old name, for one more release
 install -m 644 "$desktop" "$folder/fuji.desktop"
 install -m 644 "$icon256" "$folder/fuji.png"
 cat > "$folder/README.txt" <<TXT
 Fuji $version for Linux
 
-Run ./fuji to start, or ./yama for Fuji in the terminal (./fuji-tui is its
-old name and goes away in a later release). Fuji's Settings ▸ Install
-Command Line Tools puts \`fuji\` and \`yama\` launchers in ~/.local/bin.
+Run ./fuji to start, or ./yama for Fuji in the terminal. Fuji's Settings ▸
+Install Command Line Tools puts \`fuji\` and \`yama\` launchers in
+~/.local/bin.
 To find it in your app menu, copy fuji.desktop to ~/.local/share/applications/
 (change Exec= to the full path of ./fuji) and fuji.png to
 ~/.local/share/icons/hicolor/256x256/apps/.
@@ -90,7 +85,6 @@ mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/share/applications" \
   "$pkg/usr/share/icons/hicolor/256x256/apps"
 install -m 755 "$bin" "$pkg/usr/bin/fuji"
 install -m 755 "$tui" "$pkg/usr/bin/yama"
-ln -s yama "$pkg/usr/bin/fuji-tui"  # old name, for one more release
 install -m 644 "$desktop" "$pkg/usr/share/applications/fuji.desktop"
 install -m 644 "$icon256" "$pkg/usr/share/icons/hicolor/256x256/apps/fuji.png"
 size=$(du -sk "$pkg/usr" | cut -f1)

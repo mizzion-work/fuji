@@ -70,19 +70,18 @@ Files in a release (every file has a matching `.sha256`):
 | `Fuji-<version>-macos-arm64.zip` | the updater on Mac |
 | `Fuji-<version>.dmg` | manual install on Mac |
 | `Fuji-<version>-linux-x86_64.AppImage` | single file that runs on almost any distro, can update itself; `Fuji…AppImage --tui` runs yama |
-| `Fuji-<version>-linux-x86_64.tar.gz` | a `fuji-<version>/` folder with `fuji`, `yama`, `.desktop` + icon (and `fuji-tui`, a copy of `yama`) |
-| `Fuji-<version>-linux-x86_64.deb` | Debian/Ubuntu, installs `/usr/bin/fuji` and `/usr/bin/yama` (and `/usr/bin/fuji-tui`, a link to it) |
-| `Fuji-<version>-windows-x86_64-setup.exe` | per-user installer (no admin needed), installs `fuji.exe` and `yama.exe` (and `fuji-tui.exe`, a copy) to `%LOCALAPPDATA%\Programs\Fuji`, Start menu shortcut, optionally adds that folder to PATH |
-| `Fuji-<version>-windows-x86_64.zip` | `fuji.exe`, `yama.exe` and `fuji-tui.exe` (a copy); the updater on Windows uses this file |
+| `Fuji-<version>-linux-x86_64.tar.gz` | a `fuji-<version>/` folder with `fuji`, `yama`, `.desktop` + icon |
+| `Fuji-<version>-linux-x86_64.deb` | Debian/Ubuntu, installs `/usr/bin/fuji` and `/usr/bin/yama` |
+| `Fuji-<version>-windows-x86_64-setup.exe` | per-user installer (no admin needed), installs `fuji.exe` and `yama.exe` (and removes `fuji-tui.exe`, its name up to 1.2) to `%LOCALAPPDATA%\Programs\Fuji`, Start menu shortcut, optionally adds that folder to PATH |
+| `Fuji-<version>-windows-x86_64.zip` | `fuji.exe` and `yama.exe`; the updater on Windows uses this file |
 | `yama-<version>-macos-arm64.tar.gz` | `yama` (terminal) on its own: the copy from `Fuji.app/Contents/MacOS`, signed + notarized with the app, but can't be stapled because it's a bare binary; Gatekeeper checks the ticket online |
 | `yama-<version>-linux-x86_64.tar.gz` | `yama` binary |
 | `yama-<version>-windows-x86_64.zip` | `yama.exe` (signed if the Windows secrets are set) |
 
-`yama` was called `fuji-tui` up to 1.2. The first release after 1.2 still ships `fuji-tui` next to `yama` (inside `Fuji.app` too)
-so existing launchers, scripts, agent configs and 1.2 updaters (which only know that name) keep working; started as `fuji-tui`
-it prints a note to switch. In the release after that, drop the `fuji-tui` copies from `tools/bundle.sh`, `tools/release.sh`,
-`tools/release-linux.sh`, `tools/release-windows.ps1`, `tools/windows/fuji.iss`, the updater (`crates/updater/src/install.rs`)
-and the package manifests (`tools/update-packaging.sh` adds `yama` to them on the next stable release).
+`yama` was called `fuji-tui` up to 1.2; releases after that ship only `yama`. A 1.2 updater on Linux (tar.gz) or Windows
+(zip) only knows the old name, so its first update brings the new `fuji` but leaves the old `fuji-tui` next to it; `yama`
+arrives with the update after that, or by downloading the release again. `tools/update-packaging.sh` switches the package
+manifests from `fuji-tui` to `yama` on the next stable release.
 
 Right now only Mac arm64, Linux x86_64 and Windows x86_64 are built. To add Intel Mac / ARM Linux / ARM Windows,
 add a job on that runner (the updater already finds files by their `<os>-<arch>` name).

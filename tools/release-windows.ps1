@@ -10,10 +10,6 @@
 #                                            the in-app updater downloads
 #   yama-<version>-windows-x86_64.zip        yama.exe, the terminal app
 #
-# yama was called fuji-tui up to 1.2. For one more release the installer
-# and the updater zip also carry fuji-tui.exe, a copy of yama.exe (a 1.2
-# updater only knows that name), so existing scripts keep working.
-#
 # Needs: Rust (MSVC toolchain), Inno Setup 6 (iscc.exe; the setup.exe is
 # skipped without it).
 #
@@ -64,16 +60,11 @@ function Sign-File($file) {
 if ($signing) { Write-Host 'Signing with WINDOWS_CERTIFICATE_PATH' } else { Write-Host 'No WINDOWS_CERTIFICATE_PATH: files stay unsigned' }
 Sign-File $exe
 Sign-File $tuiExe
-# The old name, a copy of the signed yama.exe, for one more release.
-$oldTuiDir = Join-Path $root 'target\release\old-name'
-New-Item -ItemType Directory -Force -Path $oldTuiDir | Out-Null
-$oldTuiExe = Join-Path $oldTuiDir 'fuji-tui.exe'
-Copy-Item -Force $tuiExe $oldTuiExe
 
-# 1. zip (fuji.exe, yama.exe and fuji-tui.exe at the top)
+# 1. zip (fuji.exe and yama.exe at the top)
 $zip = Join-Path $dist "$base.zip"
 if (Test-Path $zip) { Remove-Item $zip }
-Compress-Archive -Path $exe, $tuiExe, $oldTuiExe -DestinationPath $zip
+Compress-Archive -Path $exe, $tuiExe -DestinationPath $zip
 
 # 2. yama zip (yama.exe at the top)
 $tuiZip = Join-Path $dist "$tuiBase.zip"
