@@ -87,6 +87,10 @@ export function Download() {
 
             <Block id="install" title="Install">
               <Sub title="macOS">
+                <p className="mb-2 text-muted">With Homebrew, which also adds the fuji and fuji-tui commands:</p>
+                <Code>{`$ brew tap mizzion-work/fuji https://github.com/mizzion-work/fuji
+$ brew install --cask mizzion-work/fuji/fuji`}</Code>
+                <p className="mb-2 mt-4 text-muted">Or by hand:</p>
                 <ol className="list-decimal space-y-2 pl-5 text-muted marker:text-ink">
                   <li>
                     Open <Mono>Fuji-{v}.dmg</Mono> and drag <b className="text-ink">Fuji</b> into Applications.

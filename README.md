@@ -22,6 +22,17 @@ Every file except the `.dmg` has a `.sha256` next to it. Windows builds aren't c
 warn the first time: choose More info ▸ Run anyway. fuji needs `git` on your PATH. Install notes for each platform
 are on the website's download page (`site/`).
 
+### Homebrew (macOS)
+
+```sh
+brew tap mizzion-work/fuji https://github.com/mizzion-work/fuji
+brew install --cask mizzion-work/fuji/fuji
+```
+
+This installs `Fuji.app` and puts the `fuji` and `fuji-tui` commands on your PATH. Fuji updates itself, so
+`brew upgrade` skips it unless you add `--greedy`. Package files for other package managers are in
+[packaging/](packaging/README.md).
+
 To build it yourself, clone the repo first:
 
 ```sh

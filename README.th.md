@@ -21,6 +21,16 @@ Git client สำหรับ macOS, Linux และ Windows เขียนด�
 ทุกไฟล์ยกเว้น `.dmg` มีไฟล์ `.sha256` อยู่คู่กัน build ของ Windows ยังไม่ได้ code-sign ครั้งแรกที่เปิด SmartScreen อาจเตือน
 ให้กด More info ▸ Run anyway fuji ต้องมี `git` อยู่ใน PATH วิธีติดตั้งของแต่ละ platform อยู่ในหน้า download ของเว็บไซต์ (`site/`)
 
+### Homebrew (macOS)
+
+```sh
+brew tap mizzion-work/fuji https://github.com/mizzion-work/fuji
+brew install --cask mizzion-work/fuji/fuji
+```
+
+คำสั่งนี้ติดตั้ง `Fuji.app` และใส่คำสั่ง `fuji` กับ `fuji-tui` ไว้ใน PATH ให้ Fuji อัปเดตตัวเองได้ `brew upgrade` จึงข้ามมันไป
+เว้นแต่จะใส่ `--greedy` ไฟล์สำหรับ package manager อื่นอยู่ใน [packaging/](packaging/README.md)
+
 ถ้าจะ build เอง ให้ clone repo ก่อน:
 
 ```sh
