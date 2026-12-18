@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
+PackageIdentifier: mizzion-work.Fuji
+PackageVersion: 1.2.0
+PackageLocale: en-US
+Publisher: mizzion-work
+PublisherUrl: https://github.com/mizzion-work
+PublisherSupportUrl: https://github.com/mizzion-work/fuji/issues
+PackageName: Fuji
+PackageUrl: https://github.com/mizzion-work/fuji
+License: Apache-2.0
+LicenseUrl: https://github.com/mizzion-work/fuji/blob/main/LICENSE
+ShortDescription: Git client for reviewing and landing the worktrees your agents work in.
+Description: |-
+  Fuji is a Git client written in Rust and GPUI. Besides the usual graph, diffs, staging and
+  rebase, it has a worktree board where coding agents report their work over MCP so you can
+  review, comment on and land each worktree. It also ships fuji-tui, the same client in the terminal.
+Tags:
+  - git
+  - git-client
+  - worktree
+  - diff
+  - gpui
+  - rust
+ReleaseNotesUrl: https://github.com/mizzion-work/fuji/releases/tag/v1.2.0
+ManifestType: defaultLocale
+ManifestVersion: 1.10.0

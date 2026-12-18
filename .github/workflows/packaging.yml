@@ -1,0 +1,116 @@
+# Installs Fuji through each package manifest in this repo, the way a user
+# would, so a broken cask, winget manifest or PKGBUILD shows up here and not
+# on someone's machine. Runs when the manifests change (the release workflow's
+# packaging commit doesn't start workflows, so run it from the Actions tab
+# after a release if you want a check of the new version).
+name: Packaging
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "Casks/**"
+      - "packaging/**"
+      - "tools/update-packaging.sh"
+      - ".github/workflows/packaging.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  homebrew:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tap this checkout
+        run: |
+          git config --global init.defaultBranch main
+          brew tap mizzion-work/fuji "$GITHUB_WORKSPACE"
+      - name: Style and audit
+        env:
+          HOMEBREW_NO_INSTALL_FROM_API: "1"
+        run: |
+          brew style --cask mizzion-work/fuji/fuji
+          brew audit --cask --online --strict mizzion-work/fuji/fuji
+      - name: Install
+        run: brew install --cask mizzion-work/fuji/fuji
+      - name: Check the install
+        run: |
+          test -d /Applications/Fuji.app
+          spctl --assess --type execute -vv /Applications/Fuji.app
+          codesign --verify --deep --strict /Applications/Fuji.app
+          fuji-tui --version
+          bin=$(brew --prefix)/bin
+          cat "$bin/fuji"
+          grep -q 'FUJI_DETACH=1 exec' "$bin/fuji"
+          test -x "$(readlink -f "$bin/fuji")"
+      - name: Uninstall
+        run: |
+          brew uninstall --cask --zap fuji
+          test ! -e /Applications/Fuji.app
+          test ! -e "$(brew --prefix)/bin/fuji-tui"
+
+  winget:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate
+        shell: pwsh
+        run: |
+          winget --version
+          winget validate --manifest packaging/winget
+      - name: Install from the manifest
+        shell: pwsh
+        run: |
+          winget settings --enable LocalManifestFiles
+          # git is already on the runner; the Git.Git dependency is checked by validate.
+          winget install --manifest packaging/winget --skip-dependencies `
+            --accept-package-agreements --accept-source-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check files and PATH
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Fuji'
+          foreach ($f in 'fuji.exe', 'fuji-tui.exe') {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "$f missing in $dir" }
+          }
+          & (Join-Path $dir 'fuji-tui.exe') --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          if ($userPath -notlike "*$dir*") { throw "installer didn't add $dir to the user PATH: $userPath" }
+          winget list --id mizzion-work.Fuji --exact --disable-interactivity --accept-source-agreements
+      - name: Uninstall
+        shell: pwsh
+        run: |
+          winget uninstall --id mizzion-work.Fuji --exact --silent --disable-interactivity --accept-source-agreements
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  aur:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    container: archlinux:base-devel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build user
+        run: |
+          pacman -Syu --noconfirm --needed namcap
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+          cp -r packaging/aur/fuji-bin /home/builder/fuji-bin
+          chown -R builder: /home/builder/fuji-bin
+      - name: .SRCINFO matches PKGBUILD
+        run: su builder -c 'cd ~/fuji-bin && makepkg --printsrcinfo | diff -u .SRCINFO -'
+      - name: Lint, build and install
+        run: |
+          su builder -c 'cd ~/fuji-bin && namcap PKGBUILD && makepkg --syncdeps --install --noconfirm'
+          namcap /home/builder/fuji-bin/fuji-bin-*.pkg.tar.zst || true
+      - name: Check the install
+        run: |
+          fuji-tui --version
+          test -x /usr/bin/fuji
+          test -f /usr/share/applications/fuji.desktop
+          test -f /usr/share/icons/hicolor/256x256/apps/fuji.png
+          pacman -Qi fuji-bin

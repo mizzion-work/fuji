@@ -251,3 +251,44 @@ jobs:
           set -- "v$VERSION" dist/* --title "Fuji $VERSION" --generate-notes --target "$GITHUB_SHA"
           case "$VERSION" in *-*) set -- "$@" --prerelease ;; esac
           gh release create "$@"
+
+  # Points Casks/fuji.rb, packaging/winget and packaging/aur at the new stable
+  # release and commits that to main (packaging/README.md says how each one
+  # reaches its package manager). Pre-releases are skipped.
+  packaging:
+    needs: [version, publish]
+    if: ${{ !contains(needs.version.outputs.version, '-') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Update and commit the manifests
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          sh tools/update-packaging.sh "$VERSION" dist
+          if git diff --quiet; then
+            echo "manifests already point at $VERSION"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Packaging: point the cask, winget and AUR manifests at Fuji $VERSION"
+          # Other pushes may land on main meanwhile: rebase and try again.
+          for attempt in 1 2 3 4 5; do
+            if git pull --rebase origin main && git push origin HEAD:main; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "couldn't push the packaging commit to main" >&2
+          exit 1

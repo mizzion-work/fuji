@@ -85,6 +85,13 @@ Linux builds on Ubuntu 22.04 so the binary works with glibc 2.35 and later. The 
 libraries (it uses the machine's libxkbcommon, libxcb, libwayland, Vulkan loader and fontconfig). The GitHub token is stored in the
 Secret Service (GNOME Keyring / KWallet); if the machine doesn't have one, it is only remembered while the app is open.
 
+## Package managers
+
+After a stable release is published, the `packaging` job runs `tools/update-packaging.sh <version>` and commits the new
+version and checksums to `Casks/fuji.rb` (Homebrew), `packaging/winget` and `packaging/aur/fuji-bin` on main. The
+Homebrew tap in this repo picks that up by itself; winget and the AUR need the new files sent to them by hand, as
+[packaging/README.md](../packaging/README.md) describes. Pre-releases don't touch the manifests.
+
 ## Secrets to set
 
 GitHub ▸ `mizzion-work/fuji` ▸ Settings ▸ Secrets and variables ▸ Actions ▸ New repository secret

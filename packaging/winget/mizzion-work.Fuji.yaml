@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.10.0.schema.json
+# Rewritten by tools/update-packaging.sh on each release. To submit, copy the three
+# files to manifests/m/mizzion-work/Fuji/<version>/ in microsoft/winget-pkgs
+# (packaging/README.md).
+PackageIdentifier: mizzion-work.Fuji
+PackageVersion: 1.2.0
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: 1.10.0

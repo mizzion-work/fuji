@@ -5,9 +5,9 @@ name: CI
 on:
   push:
     branches: [main]
-    paths-ignore: ["site/**", "docs/**", "**.md"]
+    paths-ignore: ["site/**", "docs/**", "**.md", "Casks/**", "packaging/**"]
   pull_request:
-    paths-ignore: ["site/**", "docs/**", "**.md"]
+    paths-ignore: ["site/**", "docs/**", "**.md", "Casks/**", "packaging/**"]
   workflow_dispatch:
 
 permissions:

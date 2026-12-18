@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
+PackageIdentifier: mizzion-work.Fuji
+PackageVersion: 1.2.0
+InstallerType: inno
+Scope: user
+InstallModes:
+  - interactive
+  - silent
+  - silentWithProgress
+InstallerSwitches:
+  # Puts fuji and fuji-tui on PATH (the installer's "Add to PATH" option).
+  Custom: /TASKS="addtopath"
+UpgradeBehavior: install
+ProductCode: '{28A139A3-D1DF-46FD-B6A9-E19C4997BAFB}_is1'
+Commands:
+  - fuji
+  - fuji-tui
+Dependencies:
+  PackageDependencies:
+    - PackageIdentifier: Git.Git
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/mizzion-work/fuji/releases/download/v1.2.0/Fuji-1.2.0-windows-x86_64-setup.exe
+    InstallerSha256: 2001DFECEA52367343833A9E2409062EA40B53A889D0209AA6D14A88A31D0C15
+ManifestType: installer
+ManifestVersion: 1.10.0

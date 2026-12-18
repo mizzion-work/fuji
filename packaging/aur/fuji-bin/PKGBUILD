@@ -1,0 +1,26 @@
+# Maintainer: mizzion-work <https://github.com/mizzion-work>
+# pkgver and sha256sums are rewritten by tools/update-packaging.sh on each
+# release; .SRCINFO must be regenerated to match (packaging/README.md).
+pkgname=fuji-bin
+_pkgname=fuji
+pkgver=1.2.0
+pkgrel=1
+pkgdesc="Git client for reviewing and landing the worktrees your agents work in (GUI and terminal)"
+arch=('x86_64')
+url="https://github.com/mizzion-work/fuji"
+license=('Apache-2.0')
+depends=('git' 'glibc' 'gcc-libs' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11'
+         'wayland' 'vulkan-icd-loader' 'fontconfig' 'freetype2')
+provides=("$_pkgname" 'fuji-tui')
+conflicts=("$_pkgname" 'fuji-tui')
+options=('!strip' '!debug')
+source=("$pkgname-$pkgver.tar.gz::https://github.com/mizzion-work/fuji/releases/download/v$pkgver/Fuji-$pkgver-linux-x86_64.tar.gz")
+sha256sums=('9fc15fb5efab9b5e48f33c4c9506d12bc39b130a7b6b453d3ef24b7ac9fb30a1')
+
+package() {
+  cd "$_pkgname-$pkgver"
+  install -Dm755 fuji "$pkgdir/usr/bin/fuji"
+  install -Dm755 fuji-tui "$pkgdir/usr/bin/fuji-tui"
+  install -Dm644 fuji.desktop "$pkgdir/usr/share/applications/fuji.desktop"
+  install -Dm644 fuji.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/fuji.png"
+}
