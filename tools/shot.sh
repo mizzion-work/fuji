@@ -5,7 +5,11 @@
 OUT=$1; REPO=$2; THEME=${3:-light}; shift 3
 BIN=${FUJI_BIN:-/tmp/target-main/debug/fuji}
 CFG=$(mktemp -d); mkdir -p $CFG/fuji
-printf '{"open_repos":["%s"],"active_tab":0,"theme":"%s","window":{"x":0,"y":0,"width":1600,"height":1000}}' "$REPO" "$THEME" > $CFG/fuji/state.json
+# Fonts: Inter + Cascadia Mono (apt: fonts-inter fonts-cascadia-code; no code
+# ligatures, so -> stays ->), close to
+# what macOS shows; Linux's default DejaVu looks rough on the website.
+UI_FONT=${FUJI_UI_FONT:-Inter}; CODE_FONT=${FUJI_CODE_FONT:-Cascadia Mono}
+printf '{"open_repos":["%s"],"active_tab":0,"theme":"%s","window":{"x":0,"y":0,"width":1600,"height":1000},"ui":{"general":{"ui_font":"%s","code_font":"%s"}}}' "$REPO" "$THEME" "$UI_FONT" "$CODE_FONT" > $CFG/fuji/state.json
 cat > $CFG/run.sh <<INNER
 export XDG_CONFIG_HOME=$CFG WGPU_BACKEND=vulkan
 $BIN "$REPO" > $CFG/log 2>&1 &

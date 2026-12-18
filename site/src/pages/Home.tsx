@@ -63,7 +63,7 @@ function Hero() {
       </div>
       <div className="relative z-10 mx-auto -mt-24 max-w-6xl px-4 sm:-mt-32 sm:px-6">
         <div className="rise" style={{ animationDelay: "250ms" }}>
-          <Shot name="graph" alt="fuji showing a repository's commit graph, branches sidebar and working copy" eager />
+          <Shot name="graph" alt="fuji showing a repository's commit graph, branches sidebar and working copy" h={975} eager />
         </div>
         <ul className="mt-8 flex flex-wrap justify-center gap-x-8 gap-y-2 font-mono text-xs text-muted">
           <li>◆ Native, drawn on the GPU</li>

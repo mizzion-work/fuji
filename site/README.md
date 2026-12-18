@@ -39,3 +39,5 @@ The download links use the version from `Cargo.toml`, so after a version bump th
 ## Screenshots
 
 `public/shots/*-light.webp` / `*-dark.webp` switch with the site theme; taken from a Linux build with `tools/shot.sh`
+
+The shots use Inter for the interface and Cascadia Mono for code (`tools/shot.sh` sets them; install `fonts-inter fonts-cascadia-code` first), because Linux's default DejaVu looks rough. `graph` is cropped below the Linux in-window menu bar (1600×975); `conflict` is cropped to the ours and result columns (822×484) and `rebase` to the commit list (640×376). Save with `cwebp -q 90`.
