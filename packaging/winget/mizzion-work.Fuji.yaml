@@ -3,7 +3,7 @@
 # files to manifests/m/mizzion-work/Fuji/<version>/ in microsoft/winget-pkgs
 # (packaging/README.md).
 PackageIdentifier: mizzion-work.Fuji
-PackageVersion: 1.3.0
+PackageVersion: 1.4.0
 DefaultLocale: en-US
 ManifestType: version
 ManifestVersion: 1.10.0
