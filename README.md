@@ -142,7 +142,7 @@ Besides Fuji Light and Fuji Dark, Fuji ships with these, ready to pick in Settin
 
 Each uses its authors' published palette (credits and MIT licences in [`crates/app/assets/themes/NOTICE.md`](crates/app/assets/themes/NOTICE.md)). Syntax colours never use a palette's red or green, and git state colours stay Fuji's own in every theme.
 
-Settings ▸ General ▸ Panes sets how panes sit together: **Attached** (the default, panes touch with a line between them) or **Islands** (the toolbar and each pane are rounded cards with a small gap around them).
+Settings ▸ General ▸ Panes sets how panes sit together: **Attached** (the default, panes touch with a line between them) or **Islands** (the tabs, the toolbar and each pane are rounded cards with a small gap around them).
 
 ### Custom themes
 

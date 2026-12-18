@@ -141,7 +141,7 @@ fuji uninstall          # คืนค่า diff.tool / merge.tool เดิม
 
 แต่ละ theme ใช้ palette ที่ผู้สร้างเผยแพร่ (เครดิตและ MIT license อยู่ใน [`crates/app/assets/themes/NOTICE.md`](crates/app/assets/themes/NOTICE.md)) สี syntax ไม่ใช้สีแดงหรือเขียวของ palette และสีสถานะ Git ยังเป็นของ Fuji เองในทุก theme
 
-Settings ▸ General ▸ Panes เลือกว่าแต่ละ pane วางชิดกันแบบไหน: **Attached** (ค่าเริ่มต้น pane ติดกันมีเส้นคั่น) หรือ **Islands** (toolbar และแต่ละ pane เป็นการ์ดมุมมนมีช่องว่างเล็ก ๆ รอบ ๆ)
+Settings ▸ General ▸ Panes เลือกว่าแต่ละ pane วางชิดกันแบบไหน: **Attached** (ค่าเริ่มต้น pane ติดกันมีเส้นคั่น) หรือ **Islands** (tab, toolbar และแต่ละ pane เป็นการ์ดมุมมนมีช่องว่างเล็ก ๆ รอบ ๆ)
 
 ### Theme ของตัวเอง
 

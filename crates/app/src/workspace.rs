@@ -1318,14 +1318,18 @@ impl Workspace {
             })
             .collect();
         let clones = self.render_clones(cx);
+        let islands = crate::pane_style::islands(cx);
         h_flex()
             .h(TAB_BAR_H)
             .flex_none()
             .w_full()
             .items_center()
             .bg(theme::surface_chrome(cx))
-            .border_b_1()
-            .border_color(theme::hairline(cx))
+            // Islands: the tabs float on the canvas like the cards below, so
+            // no line under the bar.
+            .when(!islands, |d| {
+                d.border_b_1().border_color(theme::hairline(cx))
+            })
             .when(crate::chrome::INLINE_TITLEBAR, |d| {
                 d.child(crate::chrome::drag_region(
                     div()
@@ -1341,6 +1345,16 @@ impl Workspace {
                     .h_full()
                     .min_w_0()
                     .overflow_x_scroll()
+                    .when(islands, |d| {
+                        // Each tab a rounded tab card, a gap from the window
+                        // edge and from each other, standing on the bar's
+                        // bottom so the toolbar card's own gap sits under it.
+                        d.items_end()
+                            .gap(crate::pane_style::GAP / 2.)
+                            .when(!crate::chrome::INLINE_TITLEBAR, |d| {
+                                d.pl(crate::pane_style::GAP)
+                            })
+                    })
                     .children(children),
             )
             .child(
@@ -1446,6 +1460,9 @@ impl Workspace {
         let menu_weak = weak.clone();
         let menu_group = tab.group;
         let menu_groups = group_list.clone();
+        let islands = crate::pane_style::islands(cx);
+        let square = crate::pixel::square(cx);
+        let radius = crate::pane_style::RADIUS;
         fade.apply(h_flex().id(("repo-tab", ix)))
             .group(group_name.clone())
             .relative()
@@ -1457,8 +1474,23 @@ impl Workspace {
             .gap_2()
             .items_center()
             .text_sm()
-            .border_r_1()
-            .border_color(theme::hairline(cx))
+            .map(|d| {
+                if islands {
+                    // The active tab is a card like the panes (a border on
+                    // the hairline); the others only show their hover fill.
+                    // A transparent border keeps every tab the same size.
+                    d.h(TAB_BAR_H - crate::pane_style::GAP)
+                        .when(!square, |d| d.rounded(radius))
+                        .border_1()
+                        .border_color(if active {
+                            theme::hairline(cx)
+                        } else {
+                            gpui_kit::transparent_black()
+                        })
+                } else {
+                    d.border_r_1().border_color(theme::hairline(cx))
+                }
+            })
             .when(active, |d| d.text_color(fg))
             .when(!active, |d| d.text_color(muted))
             .child(if busy {
@@ -1508,11 +1540,14 @@ impl Workspace {
                     .child(close),
             )
             .when_some(color, |d, c| {
+                // Inset past the rounded corners on an island tab, which
+                // GPUI's rectangular clip wouldn't round.
+                let inset = if islands && !square { radius } else { px(0.) };
                 d.child(
                     div()
                         .absolute()
-                        .left_0()
-                        .right_0()
+                        .left(inset)
+                        .right(inset)
                         .bottom_0()
                         .h(px(2.))
                         .bg(c),
@@ -1567,14 +1602,20 @@ impl Workspace {
         let click_weak = weak.clone();
         let drop_weak = weak.clone();
         let menu_weak = weak.clone();
+        let islands = crate::pane_style::islands(cx);
         h_flex()
             .id(("group-chip", gid as usize))
             .h_full()
             .flex_none()
             .px_1p5()
             .items_center()
-            .border_r_1()
-            .border_color(theme::hairline(cx))
+            .map(|d| {
+                if islands {
+                    d.h(TAB_BAR_H - crate::pane_style::GAP)
+                } else {
+                    d.border_r_1().border_color(theme::hairline(cx))
+                }
+            })
             .child(
                 h_flex()
                     .h(px(22.))
