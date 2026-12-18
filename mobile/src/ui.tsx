@@ -1,7 +1,7 @@
 // Shared pieces of the screens. State is always a glyph and a word, never a
 // colour alone (no red/green pairs anywhere): the person using this is
 // red–green colour blind.
-import { Text, View } from "nsh";
+import { colorScheme, Text, View } from "nsh";
 import { Button, NavPage } from "nsh/base";
 import type { JSX } from "nsh/types";
 import { needsYou } from "./model";
@@ -60,6 +60,10 @@ export function Page(props: { title: string; right?: JSX.Element; children?: JSX
       testID={props.testID}
       header={<DesktopHeader title={props.title} right={props.right} />}
       headerRight={props.right}
+      // The system header on iOS and Android takes the theme's colours, not
+      // the platform's, and the status bar's icons stay readable on it.
+      headerClass="bg-background text-foreground tint-primary"
+      statusBar={{ foreground: colorScheme() === "dark" ? "light" : "dark" }}
     >
       <View class="flex-1 bg-background">{props.children}</View>
     </NavPage>

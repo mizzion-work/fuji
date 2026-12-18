@@ -1,7 +1,7 @@
 //! A stand-in for the phone app, for trying phone access from a terminal:
 //!
 //! ```sh
-//! cargo run -p remote --example phone -- FUJI1…   # the code under the QR code
+//! cargo run -p remote --example phone -- FUJI2…   # the code under the QR code
 //! ```
 //!
 //! Pairs with the Fuji showing the code, then prints what the phone's Inbox

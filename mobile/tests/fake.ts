@@ -85,7 +85,7 @@ export function fakeLink(computer: string | null, sent: Request[] = []) {
   return {
     "FujiLink.status": computer,
     "FujiLink.pair": async (code: string) => {
-      if (!code.startsWith("FUJI1")) throw new Error("That isn't a Fuji pairing code.");
+      if (!/^FUJI[12]/.test(code)) throw new Error("That isn't a Fuji pairing code.");
       return "Mee's Mac";
     },
     "FujiLink.request": async (json: string) => {

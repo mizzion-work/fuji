@@ -588,16 +588,20 @@ fn pairing(v: &View, cx: &App) -> AnyElement {
 }
 
 /// The pairing code as a QR code: dark on light with a quiet zone, whatever
-/// the theme, so phone cameras read it.
+/// the theme, so phone cameras read it. Low error correction keeps it to as
+/// few, large modules as it can be: a screen doesn't get scratched, and a
+/// dense code is what a photo of a screen fails on.
 fn qr(ticket: &str) -> AnyElement {
-    let Ok(code) = qrcode::QrCode::new(ticket.as_bytes()) else {
+    let Ok(code) =
+        qrcode::QrCode::with_error_correction_level(ticket.as_bytes(), qrcode::EcLevel::L)
+    else {
         return div()
             .child("! The code is too long for a QR code.")
             .into_any_element();
     };
     let w = code.width();
     const QUIET: usize = 4;
-    let module = (280.0 / (w + 2 * QUIET) as f32).floor().max(3.0);
+    let module = (320.0 / (w + 2 * QUIET) as f32).floor().max(4.0);
     let colors = code.to_colors();
     v_flex()
         .flex_none()

@@ -50,7 +50,7 @@ nsh package --target android --keystore release.jks --key-alias fuji  # .apk for
 
 1. In Fuji on the computer, turn on **Settings ▸ Mobile ▸ Phone access** and
    click **Pair a Phone**. It shows a QR code and the same code as text
-   (`FUJI1…`). The code works once.
+   (`FUJI2…`). The code works once.
 2. On the phone, tap **Scan the QR code** (the camera takes a photo and the app
    reads the code from it) or paste the text, check the phone's name, and tap
    **Pair**.

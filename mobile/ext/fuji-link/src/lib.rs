@@ -44,7 +44,7 @@ impl FujiLink {
         store::load_computer(&dir).ok().flatten().map(|c| c.name)
     }
 
-    /// Pairs with the computer whose code (`FUJI1…`, from its QR code or
+    /// Pairs with the computer whose code (`FUJI2…`, from its QR code or
     /// pasted) is `code`, naming this phone `device`; the computer's name.
     pub async fn pair(code: String, device: String) -> Result<String, String> {
         // The app's folder is only known on the engine thread: read it here,

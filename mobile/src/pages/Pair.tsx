@@ -105,7 +105,7 @@ export function PairScreen() {
             value={code()}
             onChange={({ value }) => code.set(value)}
             onSubmit={() => void pairWith(code())}
-            placeholder="FUJI1…"
+            placeholder="FUJI2…"
             autoCapitalize="characters"
             autoCorrect={false}
             multiline

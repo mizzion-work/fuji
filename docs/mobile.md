@@ -32,7 +32,7 @@ SVGs are the source; `tools/make-mobile-icon.sh` renders the PNGs that
 
 1. In Fuji: **Settings ▸ Mobile ▸ Phone access**. Fuji starts listening (the
    status says what name phones see).
-2. **Pair a Phone** shows a QR code and the same code as text (`FUJI1…`). It
+2. **Pair a Phone** shows a QR code and the same code as text (`FUJI2…`). It
    works once, for 10 minutes, and stops after 5 wrong tries.
 3. In the phone app, scan it (or paste the text) and tap **Pair**.
 
@@ -69,7 +69,7 @@ To try phone access without the app, the `remote` crate has a terminal
 stand-in that pairs and lists what the Inbox would show:
 
 ```sh
-cargo run -p remote --example phone -- FUJI1…   # the code under the QR code
+cargo run -p remote --example phone -- FUJI2…   # the code under the QR code
 ```
 
 ## Push notifications
