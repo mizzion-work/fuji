@@ -2,7 +2,7 @@
 
 | Package manager | Manifest | How it reaches users |
 |---|---|---|
-| Homebrew (macOS) | [`Casks/fuji.rb`](../Casks/fuji.rb) | This repo is its own tap: `brew tap mizzion-work/fuji https://github.com/mizzion-work/fuji` then `brew install --cask fuji` |
+| Homebrew (macOS) | [`Casks/fuji.rb`](../Casks/fuji.rb) | This repo is its own tap: `brew tap mizzion-work/fuji https://github.com/mizzion-work/fuji` then `brew install --cask mizzion-work/fuji/fuji` (Homebrew 6 only loads a third-party cask once it is trusted, and the full name trusts just this cask) |
 | winget (Windows) | [`winget/`](winget) | Has to be merged into [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) |
 | AUR (Arch Linux) | [`aur/fuji-bin/`](aur/fuji-bin) | Has to be pushed to the AUR by an AUR account |
 

@@ -1,6 +1,6 @@
 # Homebrew cask for Fuji. This repo doubles as its tap:
 #   brew tap mizzion-work/fuji https://github.com/mizzion-work/fuji
-#   brew install --cask fuji
+#   brew install --cask mizzion-work/fuji/fuji   # the full name trusts this cask (Homebrew 6)
 # version and sha256 are rewritten by tools/update-packaging.sh on each release.
 cask "fuji" do
   version "1.2.0"
