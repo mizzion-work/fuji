@@ -52,6 +52,13 @@
   --glow: rgb(216 67 47 / 0.32);
   --star: transparent;
 
+  /* Pixel scene levels (see components/pixelScene.ts): sky to ink, snow, sun. */
+  --px-1: #c3cbd4;
+  --px-2: #7c8fa4;
+  --px-3: #1a2b3f;
+  --px-snow: #ffffff;
+  --px-sun: #d8432f;
+
   color-scheme: light;
 }
 
@@ -78,6 +85,13 @@
   --mist: rgb(17 26 36 / 0.7);
   --glow: rgb(216 67 47 / 0.42);
   --star: #dfe6ef;
+
+  /* A night scene: sky a little lighter than the page, the mountain darker. */
+  --px-1: #1e2f43;
+  --px-2: #2a4360;
+  --px-3: #090e14;
+  --px-snow: #dae1e9;
+  --px-sun: #d8432f;
 
   color-scheme: dark;
 }
@@ -139,26 +153,42 @@ body {
     0 0 120px -30px rgb(216 67 47 / 0.25);
 }
 
-/* Hero mountain: wide enough to keep the peak and the sun, centred on the peak on phones. */
-.hero-mountain {
+/* Pixel art: the browser scales the canvas up without smoothing. */
+.pixelated {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+/* Hero: the dithered scene fills the sky; a soft wash of the page colour
+   behind the text keeps it easy to read. */
+.hero-scene {
   position: absolute;
-  bottom: 0;
-  left: 50%;
-  height: 80%;
-  width: max(100%, 1100px);
-  transform: translateX(-50%);
-  overflow: visible;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.hero-wash {
+  background: radial-gradient(
+    ellipse 60% 70% at 22% 42%,
+    color-mix(in srgb, var(--bg) 82%, transparent) 0%,
+    color-mix(in srgb, var(--bg) 55%, transparent) 45%,
+    transparent 75%
+  );
+}
+.hero-wash-center {
+  background: radial-gradient(
+    ellipse 50% 45% at 50% 30%,
+    color-mix(in srgb, var(--bg) 82%, transparent) 0%,
+    transparent 80%
+  );
 }
 @media (max-width: 640px) {
   .hero-sky {
     height: auto !important;
     padding-bottom: 280px;
   }
-  .hero-mountain {
-    height: 300px;
-    width: 760px;
-    transform: translateX(-62%);
-    overflow: visible;
+  .hero-wash {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--bg) 80%, transparent) 0%, color-mix(in srgb, var(--bg) 60%, transparent) 60%, transparent 85%);
   }
 }
 

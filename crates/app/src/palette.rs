@@ -288,7 +288,7 @@ impl Render for PalettePane {
             )
             .child(div().h(px(1.)).bg(crate::theme::hairline(cx)))
             .child(v_flex().p_1p5().gap_px().children(rows).when(empty, |d| {
-                d.child(div().h(px(120.)).child(crate::ui::empty_state(
+                d.child(div().h(px(120.)).child(crate::ui::empty_state_plain(
                     IconName::Search,
                     "No matching commands",
                     None,

@@ -1640,11 +1640,14 @@ impl Workspace {
             .cloned()
             .collect();
         let weak = cx.entity().downgrade();
+        let art = crate::pixel::art_on(cx);
         v_flex()
             .size_full()
             .items_center()
             .justify_center()
             .gap_4()
+            // Pixel style: a dithered Mt Fuji over the name.
+            .when(art, |d| d.child(crate::pixel::art(180, 72, 2., 0, cx)))
             .child(
                 div()
                     .text_xl()
@@ -2004,14 +2007,15 @@ pub fn apply_theme(pref: ThemePref, window: &mut Window, cx: &mut App) {
     apply_general_prefs(cx);
 }
 
-/// Settings that live outside a view: fonts, zoom, the date style and the
-/// menu bar icon.
+/// Settings that live outside a view: fonts, square corners (Pixel style),
+/// zoom, the date style and the menu bar icon.
 pub fn apply_general_prefs(cx: &mut App) {
     let general = crate::state::ui_prefs(cx).general;
     crate::commit_details::set_absolute_dates(
         general.dates == crate::state::DateStylePref::Absolute,
     );
     crate::fonts::apply(cx);
+    crate::pixel::apply(cx);
     crate::zoom::apply(cx);
     crate::menubar::set_visible(general.menu_bar_icon, cx);
 }

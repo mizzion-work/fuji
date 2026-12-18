@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Mountain } from "../components/Mountain";
+import { PixelScene } from "../components/PixelScene";
 import { AgentTrails, MiniDiff, MiniPRs, Summit } from "../components/Scenes";
 import { Code, DownloadButton, Footer, Kbd, Nav, PlatformList, Reveal, Shot, Station, useMod, useReveal } from "../components/ui";
 import { site } from "../site.config";
@@ -31,8 +31,14 @@ function Hero() {
   return (
     <section className="relative">
       <div className="sky hero-sky relative h-[max(640px,min(92vh,880px))] overflow-hidden">
-        <div className="grid-paper pointer-events-none absolute inset-0 [mask-image:linear-gradient(to_bottom,black,transparent_75%)]" />
-        <Mountain className="hero-mountain" />
+        <PixelScene
+          cols={300}
+          rows={170}
+          options={{ peak: 0.64, sky: 0.55, fadeEdges: false, treesLeft: 0, treesRight: 0.5 }}
+          position="64% 100%"
+          className="hero-scene"
+        />
+        <div className="hero-wash pointer-events-none absolute inset-0" />
         <div className="relative mx-auto max-w-6xl px-5 pt-28 sm:px-6 sm:pt-40">
           <div className="rise max-w-2xl">
             <p className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 rounded-2xl border border-line bg-card/70 px-3 py-1 font-mono text-xs text-muted backdrop-blur sm:rounded-full">

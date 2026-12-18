@@ -49,6 +49,7 @@ mod palette;
 mod pane_style;
 mod picker_list;
 mod pickers;
+mod pixel;
 mod pr;
 mod rebase_view;
 mod repo_view;

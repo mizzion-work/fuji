@@ -12,36 +12,87 @@ use crate::icons::IconName;
 use crate::theme;
 
 /// A centred empty state: a large muted icon, a title and an optional hint.
-/// Use wherever a pane has nothing to show ("Select a file…").
+/// Use wherever a pane has nothing to show ("Select a file…"). With Pixel
+/// style on, the icon sits on a small dithered scene (see `pixel`).
 pub fn empty_state(
     icon: IconName,
     title: impl Into<SharedString>,
     hint: Option<SharedString>,
     cx: &App,
 ) -> Div {
+    let art = crate::pixel::art_on(cx);
+    empty_state_with(icon, title.into(), hint, art, cx)
+}
+
+/// [`empty_state`] that never shows pixel art, for places too small for it.
+pub fn empty_state_plain(
+    icon: IconName,
+    title: impl Into<SharedString>,
+    hint: Option<SharedString>,
+    cx: &App,
+) -> Div {
+    empty_state_with(icon, title.into(), hint, false, cx)
+}
+
+fn empty_state_with(
+    icon: IconName,
+    title: SharedString,
+    hint: Option<SharedString>,
+    art: bool,
+    cx: &App,
+) -> Div {
     let muted = cx.theme().muted_foreground;
+    let badge = if art {
+        // The scene with the icon on a square tile at its foot.
+        div()
+            .relative()
+            .flex_none()
+            .w(px(112.))
+            .h(px(58.))
+            .child(crate::pixel::art(
+                56,
+                24,
+                2.,
+                crate::pixel::seed_of(&title),
+                cx,
+            ))
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left(px(42.))
+                    .size(px(28.))
+                    .bg(cx.theme().background)
+                    .border_1()
+                    .border_color(crate::theme::hairline(cx))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(icon).size(px(16.)).text_color(muted)),
+            )
+    } else {
+        div()
+            .size(px(44.))
+            .rounded_full()
+            .bg(cx.theme().muted)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(Icon::new(icon).size(px(22.)).text_color(muted))
+    };
     v_flex()
         .size_full()
         .items_center()
         .justify_center()
         .gap_2()
         .p_6()
-        .child(
-            div()
-                .size(px(44.))
-                .rounded_full()
-                .bg(cx.theme().muted)
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Icon::new(icon).size(px(22.)).text_color(muted)),
-        )
+        .child(badge)
         .child(
             div()
                 .text_sm()
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .text_color(cx.theme().foreground)
-                .child(title.into()),
+                .child(title),
         )
         .when_some(hint, |el, hint| {
             el.child(

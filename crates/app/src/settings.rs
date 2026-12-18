@@ -31,7 +31,7 @@ use gpui_kit::{
 use crate::icons::IconName;
 use crate::state::{
     COMMITS_PER_PAGE_CHOICES, ChangesSortPref, DateStylePref, DiffContextPref, DiffLayoutPref,
-    EDITOR_PRESETS, MAX_FETCH_MINUTES, PaneStylePref, PullPref, TERMINAL_APPS, ThemePref,
+    EDITOR_PRESETS, MAX_FETCH_MINUTES, PaneStylePref, PixelStylePref, PullPref, TERMINAL_APPS, ThemePref,
     UiPrefsStore, ui_prefs, update_ui_prefs,
 };
 use crate::terminal::{
@@ -569,6 +569,26 @@ impl SettingsView {
             |v, cx| update_ui_prefs(cx, |p| p.general.pane_style = v),
             cx,
         );
+        let pixel = segments(
+            "pixel-style",
+            vec![
+                (PixelStylePref::Off, "Off".into()),
+                (PixelStylePref::Art, "Art".into()),
+                (PixelStylePref::Full, "Full".into()),
+            ],
+            g.pixel_style,
+            |v, cx| update_ui_prefs(cx, |p| p.general.pixel_style = v),
+            cx,
+        );
+        // A taste of the art next to the choice, in the current theme.
+        let pixel = h_flex()
+            .gap_3()
+            .items_center()
+            .child(pixel)
+            .when(g.pixel_style != PixelStylePref::Off, |d| {
+                d.child(crate::pixel::art(48, 20, 2., 5, cx))
+            })
+            .into_any_element();
         let dates = segments(
             "dates",
             vec![
@@ -709,6 +729,14 @@ impl SettingsView {
                  toolbar and each pane are rounded cards with a small gap \
                  around them.",
                 panes,
+                cx,
+            ),
+            row(
+                "Pixel style",
+                "Art: a dithered pixel scene on the Welcome screen and in empty \
+                 panes. Full: the art plus square corners. The graph, file lists \
+                 and diffs stay plain so text is easy to read.",
+                pixel,
                 cx,
             ),
             row(

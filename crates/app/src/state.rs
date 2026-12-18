@@ -418,6 +418,19 @@ pub enum PaneStylePref {
     Islands,
 }
 
+/// Settings ▸ General ▸ Appearance ▸ Pixel style (see `pixel`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PixelStylePref {
+    /// No pixel art.
+    #[default]
+    Off,
+    /// Dithered pixel art on the Welcome screen and empty states.
+    Art,
+    /// Art plus square corners.
+    Full,
+}
+
 /// What the toolbar's Pull button does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -508,6 +521,8 @@ pub struct GeneralPrefs {
     pub dark_theme: String,
     /// Islands or attached panes.
     pub pane_style: PaneStylePref,
+    /// Dithered pixel art (and square corners); off by default.
+    pub pixel_style: PixelStylePref,
 }
 
 impl Default for GeneralPrefs {
@@ -529,6 +544,7 @@ impl Default for GeneralPrefs {
             light_theme: String::new(),
             dark_theme: String::new(),
             pane_style: PaneStylePref::Attached,
+            pixel_style: PixelStylePref::Off,
         }
     }
 }
@@ -766,6 +782,7 @@ mod tests {
                 light_theme: "Paper".into(),
                 dark_theme: "Ocean Dark".into(),
                 pane_style: PaneStylePref::Islands,
+                pixel_style: PixelStylePref::Full,
             },
             ..Default::default()
         };

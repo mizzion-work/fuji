@@ -94,18 +94,19 @@ pub fn island(content: impl IntoElement, cx: &App) -> Div {
     div().size_full().p(GAP / 2.).child(card(content, cx))
 }
 
-/// The rounded card itself.
+/// The rounded card itself; square with Pixel style ▸ Full.
 fn card(content: impl IntoElement, cx: &App) -> Div {
+    let square = crate::pixel::square(cx);
     div()
         .relative()
         .size_full()
-        .rounded(RADIUS)
+        .when(!square, |d| d.rounded(RADIUS))
         .border_1()
         .border_color(crate::theme::hairline(cx))
         .bg(cx.theme().background)
         .overflow_hidden()
         .child(content)
-        .child(corner_cover(canvas(cx)))
+        .when(!square, |d| d.child(corner_cover(canvas(cx))))
 }
 
 /// GPUI clips children with a rectangle, so a pane's own background would
