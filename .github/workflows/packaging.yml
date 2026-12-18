@@ -156,11 +156,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
           if ($userPath -notlike "*$dir*") { throw "installer didn't add $dir to the user PATH: $userPath" }
-          winget list --id mizzion-work.Fuji --exact --disable-interactivity --accept-source-agreements
+          # A package installed from a local manifest isn't listed by its id (no
+          # source has it), so check the ProductCode the manifest declares instead.
+          $code = '{28A139A3-D1DF-46FD-B6A9-E19C4997BAFB}_is1'
+          $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$code"
+          $arp = Get-ItemProperty $key -ErrorAction Stop
+          "$($arp.DisplayName) $($arp.DisplayVersion)"
+          $want = (Select-String -Path packaging/winget/mizzion-work.Fuji.yaml -Pattern '^PackageVersion: (\S+)').Matches[0].Groups[1].Value
+          if ($arp.DisplayVersion -ne $want) { throw "installed $($arp.DisplayVersion), manifest says $want" }
       - name: Uninstall
         shell: pwsh
         run: |
-          winget uninstall --id mizzion-work.Fuji --exact --silent --disable-interactivity --accept-source-agreements
+          winget uninstall --product-code '{28A139A3-D1DF-46FD-B6A9-E19C4997BAFB}_is1' --silent --disable-interactivity --accept-source-agreements
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path (Join-Path $env:LOCALAPPDATA 'Programs\Fuji\fuji.exe')) { throw "fuji.exe still there after uninstall" }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   aur:
