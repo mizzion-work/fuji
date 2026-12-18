@@ -780,6 +780,7 @@ impl ChangesPane {
                     ops::line_action(rv, file, selection, action, window, cx)
                 });
             }
+            DiffViewEvent::Loaded => {}
         }
     }
 

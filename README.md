@@ -115,6 +115,8 @@ claude mcp add fuji -- fuji mcp
 
 The server runs over stdio with no network port, and agents can't merge, rebase or delete anything through it. Keys, search syntax and the tool list: [docs/worktree-board.md](docs/worktree-board.md).
 
+To watch an agent work, press ⌘⇧D (Ctrl+Shift+D on Linux and Windows), click **Live diff** in the terminal header, or select a worktree on the board and click **Live diff**. The window splits into the terminal on one side and a diff of that worktree against HEAD on the other, new files included. The diff updates as the agent saves files, files changed in the last few seconds are marked, and **Follow** scrolls to the latest change until you pick a file yourself.
+
 ### Fuji on your phone
 
 A companion app for iOS and Android ([`mobile/`](mobile)) shows the Worktrees boards while you're away: a notification when an agent is blocked or ready for review, an inbox of every agent's worktree, answering a blocked agent's question (the agent reads it with the MCP tool `get_answers`), and diff review with line comments, Approve and Request changes. It has the same themes as the desktop app. Landing stays on the computer. Turn on **Settings ▸ Mobile ▸ Phone access**, click **Pair a Phone** and scan the QR code. Fuji and the phone connect peer to peer over [iroh](https://iroh.computer), end-to-end encrypted, with no account; Fuji can keep the computer awake while agents work. The app isn't in the App Store or Play Store yet: build it from `mobile/`. Details, push notifications and what's been tested: [docs/mobile.md](docs/mobile.md).
@@ -139,6 +141,8 @@ Besides Fuji Light and Fuji Dark, Fuji ships with these, ready to pick in Settin
 - Dark: Catppuccin Mocha, Dracula, Gruvbox Dark, Nord, One Dark, Solarized Dark, Tokyo Night
 
 Each uses its authors' published palette (credits and MIT licences in [`crates/app/assets/themes/NOTICE.md`](crates/app/assets/themes/NOTICE.md)). Syntax colours never use a palette's red or green, and git state colours stay Fuji's own in every theme.
+
+Settings ▸ General ▸ Panes sets how panes sit together: **Attached** (the default, panes touch with a line between them) or **Islands** (each pane is a rounded card with a small gap around it).
 
 ### Custom themes
 

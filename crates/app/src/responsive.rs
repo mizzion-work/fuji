@@ -22,6 +22,8 @@ pub const DETAIL_MIN: f32 = 300.;
 pub const DETAIL_MAX: f32 = 1600.;
 /// Shortest the terminal gets.
 pub const TERMINAL_MIN_H: f32 = 120.;
+/// Narrowest each half of the agent split (terminal | live diff) gets.
+pub const SPLIT_MIN: f32 = 240.;
 /// Height kept for the panes above the terminal.
 pub const PANES_MIN_H: f32 = 180.;
 /// Room left beside a drawer, so the pane under it stays in view.

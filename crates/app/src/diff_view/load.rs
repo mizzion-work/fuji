@@ -91,6 +91,10 @@ pub fn load_diff(
             }
         }
         DiffSource::Paths(sides) => no_index::diff_paths(sides, opts),
+        DiffSource::Live { path, .. } => {
+            let paths: Vec<String> = path.iter().cloned().collect();
+            diff::diff_worktree_head(repo, &paths, opts)
+        }
     }
 }
 
@@ -175,6 +179,7 @@ fn revs(repo: &Repo, source: &DiffSource) -> git_core::Result<(Option<Rev>, Vec<
             (base.map(Rev::Commit), new)
         }
         DiffSource::Paths(_) => (None, Vec::new()),
+        DiffSource::Live { .. } => (Some(Rev::Head), vec![Rev::Worktree]),
     })
 }
 

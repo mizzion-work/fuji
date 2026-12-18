@@ -1599,6 +1599,14 @@ impl WorktreeBoard {
         }
     }
 
+    /// The selected worktree's terminal beside a live diff of it.
+    pub(crate) fn watch_live(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = self.selected_path() {
+            self.repo_view
+                .update(cx, |rv, cx| rv.watch_live(p, window, cx));
+        }
+    }
+
     // ------------------------------------------------------ land, remove
 
     /// The land dialog: method, cleanup, and what will happen. Nothing

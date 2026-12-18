@@ -1138,10 +1138,36 @@ pub(crate) fn untracked_files(repo: &Repo, paths: &[String]) -> Result<Vec<Strin
 
 /// Index → worktree diff, untracked files included as all-added files.
 pub fn diff_unstaged(repo: &Repo, paths: &[String], opts: &DiffOptions) -> Result<Vec<FileDiff>> {
+    diff_worktree_against(repo, Vec::new(), paths, opts)
+}
+
+/// HEAD → worktree diff (staged and unstaged together, empty tree when HEAD
+/// is unborn), untracked files included as all-added files: everything the
+/// worktree changed since its last commit, as an agent's live diff shows it.
+pub fn diff_worktree_head(
+    repo: &Repo,
+    paths: &[String],
+    opts: &DiffOptions,
+) -> Result<Vec<FileDiff>> {
+    let base = match repo.rev_parse("HEAD")? {
+        Some(o) => o.0,
+        None => empty_tree(repo)?,
+    };
+    diff_worktree_against(repo, vec![base], paths, opts)
+}
+
+/// `git diff [revs]` with the worktree as the new side, untracked files
+/// marked intent-to-add in a private copy of the index.
+fn diff_worktree_against(
+    repo: &Repo,
+    revs: Vec<String>,
+    paths: &[String],
+    opts: &DiffOptions,
+) -> Result<Vec<FileDiff>> {
     let untracked = untracked_files(repo, paths)?;
     let mut run = DiffRun {
         repo,
-        revs: Vec::new(),
+        revs,
         index_file: None,
         new_side: NewSide::Worktree,
     };
@@ -1494,6 +1520,35 @@ mod tests {
         // Path filter.
         let d = diff_unstaged(&t.repo, &["dir".into()], &opts()).unwrap();
         assert_eq!(d.len(), 1);
+    }
+
+    #[test]
+    fn worktree_head_combines_staged_unstaged_and_untracked() {
+        let t = TestRepo::new();
+        t.commit("init", &[("a.txt", "one\ntwo\n"), ("b.txt", "keep\n")]);
+        // Staged, then changed again in the worktree.
+        t.write("a.txt", "ONE\ntwo\n");
+        t.git(&["add", "a.txt"]);
+        t.write("a.txt", "ONE\nTWO\n");
+        t.write("new.txt", "fresh\n");
+        let d = diff_worktree_head(&t.repo, &[], &opts()).unwrap();
+        let names: Vec<&str> = d.iter().map(|f| f.new_path.as_str()).collect();
+        assert_eq!(names, vec!["a.txt", "new.txt"]);
+        let a = texts(&d[0].hunks[0]);
+        assert!(a.contains(&(LineKind::Removed, "one")));
+        assert!(a.contains(&(LineKind::Added, "TWO")));
+        assert_eq!(d[1].change, ChangeKind::Added);
+        // Real index untouched: new.txt still untracked.
+        assert_eq!(t.git(&["ls-files"]).trim(), "a.txt\nb.txt");
+    }
+
+    #[test]
+    fn worktree_head_on_unborn() {
+        let t = TestRepo::new();
+        t.write("a.txt", "hello\n");
+        let d = diff_worktree_head(&t.repo, &[], &opts()).unwrap();
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].change, ChangeKind::Added);
     }
 
     #[test]

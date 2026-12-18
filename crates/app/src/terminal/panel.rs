@@ -25,7 +25,7 @@ use super::status::{TabStatus, ago};
 use super::view::{TerminalView, TerminalViewEvent, ViewOptions, wake_channel};
 use super::{
     ClearTerminal, CloseTerminalTab, NewAgent, NewTerminal, NextTerminalTab, PreviousTerminalTab,
-    ShowAgents,
+    ShowAgents, ToggleAgentSplit,
 };
 use crate::actions::ToggleTerminal;
 use crate::icons::IconName;
@@ -118,6 +118,8 @@ pub struct TerminalPanel {
     tabs: Vec<Tab>,
     active: usize,
     show_agents: bool,
+    /// The repository tab shows the agent split (terminal | live diff).
+    split: bool,
     next_id: u64,
     repo_root: Option<PathBuf>,
     worktrees: Vec<Worktree>,
@@ -146,10 +148,18 @@ impl TerminalPanel {
                 }
             }),
             cx.observe(&repo_view, |this, rv, cx| {
-                let (visible, root) = {
+                let (visible, root, split) = {
                     let rv = rv.read(cx);
-                    (rv.terminal_visible(), rv.repo().workdir.clone())
+                    (
+                        rv.terminal_visible(),
+                        rv.repo().workdir.clone(),
+                        rv.agent_split(),
+                    )
                 };
+                if this.split != split {
+                    this.split = split;
+                    cx.notify();
+                }
                 if this.repo_root.is_none() {
                     this.repo_root = Some(root);
                 }
@@ -177,6 +187,7 @@ impl TerminalPanel {
             tabs: Vec::new(),
             active: 0,
             show_agents: false,
+            split: false,
             next_id: 1,
             repo_root: None,
             worktrees: Vec::new(),
@@ -206,6 +217,30 @@ impl TerminalPanel {
         }
         self.applied = Some(next);
         cx.notify();
+    }
+
+    /// Where the active tab's shell started.
+    pub fn active_cwd(&self, cx: &App) -> Option<PathBuf> {
+        let tab = self.tabs.get(self.active)?;
+        Some(tab.view.read(cx).session().cwd().to_path_buf())
+    }
+
+    /// Shows the tab that runs in `dir` (an agent's first); false when none
+    /// does.
+    pub fn activate_tab_in(&mut self, dir: &Path, cx: &mut Context<Self>) -> bool {
+        let in_dir = |t: &Tab| t.view.read(cx).session().cwd().starts_with(dir);
+        let found = self
+            .tabs
+            .iter()
+            .rposition(|t| t.is_agent && in_dir(t))
+            .or_else(|| self.tabs.iter().rposition(|t| in_dir(t)));
+        match found {
+            Some(i) => {
+                self.activate(i, cx);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Number of open terminal tabs.
@@ -726,6 +761,26 @@ impl Render for TerminalPanel {
                     .selected(self.show_agents)
                     .tooltip("Overview of every terminal and agent")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_agents(cx))),
+            )
+            .child(
+                Button::new("terminal-split")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Columns2))
+                    .label("Live diff")
+                    .selected(self.split)
+                    .tooltip_with_action(
+                        if self.split {
+                            "Back to the bottom panel"
+                        } else {
+                            "Terminal beside a live diff of its worktree"
+                        },
+                        &ToggleAgentSplit,
+                        Some("RepoView"),
+                    )
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(ToggleAgentSplit), cx);
+                    }),
             )
             .child(
                 Button::new("terminal-hide")

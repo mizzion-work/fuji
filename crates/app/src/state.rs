@@ -406,6 +406,18 @@ pub enum DateStylePref {
     Absolute,
 }
 
+/// How the panes of a repository window sit together (Settings ▸ General ▸
+/// Panes; see `pane_style`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PaneStylePref {
+    /// The sheet style: panes touch, a hairline between them.
+    #[default]
+    Attached,
+    /// Each pane a rounded card with a gap around it.
+    Islands,
+}
+
 /// What the toolbar's Pull button does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -494,6 +506,8 @@ pub struct GeneralPrefs {
     pub light_theme: String,
     /// Theme used in dark mode; empty: Fuji Dark.
     pub dark_theme: String,
+    /// Islands or attached panes.
+    pub pane_style: PaneStylePref,
 }
 
 impl Default for GeneralPrefs {
@@ -514,6 +528,7 @@ impl Default for GeneralPrefs {
             code_font: String::new(),
             light_theme: String::new(),
             dark_theme: String::new(),
+            pane_style: PaneStylePref::Attached,
         }
     }
 }
@@ -750,6 +765,7 @@ mod tests {
                 code_font: "JetBrains Mono".into(),
                 light_theme: "Paper".into(),
                 dark_theme: "Ocean Dark".into(),
+                pane_style: PaneStylePref::Islands,
             },
             ..Default::default()
         };

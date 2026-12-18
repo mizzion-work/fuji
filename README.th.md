@@ -113,6 +113,8 @@ claude mcp add fuji -- fuji mcp
 
 server รันผ่าน stdio ไม่เปิด network port และ agent merge, rebase หรือลบอะไรผ่านมันไม่ได้ ปุ่มลัด, search syntax และรายการ tool: [docs/worktree-board.md](docs/worktree-board.md)
 
+ถ้าอยากดู agent ทำงานแบบสด ๆ กด ⌘⇧D (Ctrl+Shift+D บน Linux และ Windows) กด **Live diff** ที่ header ของ terminal หรือเลือก worktree ใน board แล้วกด **Live diff** หน้าต่างจะแบ่งเป็น terminal ด้านหนึ่ง และ diff ของ worktree นั้นเทียบกับ HEAD อีกด้านหนึ่ง (รวมไฟล์ใหม่ด้วย) diff อัปเดตทุกครั้งที่ agent save ไฟล์ ไฟล์ที่เพิ่งเปลี่ยนในไม่กี่วินาทีจะมีเครื่องหมาย และ **Follow** จะเลื่อนไปที่จุดที่เปลี่ยนล่าสุดจนกว่าคุณจะเลือกไฟล์เอง
+
 ### Fuji บนมือถือ
 
 แอปคู่หูสำหรับ iOS และ Android ([`mobile/`](mobile)) ให้ดู Worktrees board ตอนไม่ได้อยู่หน้าเครื่อง: แจ้งเตือนเมื่อ agent ติดคำถาม (blocked) หรือพร้อมให้ review, inbox รวม worktree ของทุก agent, ตอบคำถามของ agent ที่ blocked (agent อ่านคำตอบผ่าน MCP tool `get_answers`) และ review diff พร้อม comment รายบรรทัด, Approve และ Request changes ใช้ theme ชุดเดียวกับแอปบนคอมพิวเตอร์ ส่วนการ land ยังทำบนคอมพิวเตอร์เท่านั้น เปิด **Settings ▸ Mobile ▸ Phone access** กด **Pair a Phone** แล้วสแกน QR code Fuji กับมือถือต่อกันแบบ peer to peer ผ่าน [iroh](https://iroh.computer) เข้ารหัส end-to-end ไม่ต้องมี account และ Fuji สั่งให้คอมพิวเตอร์ไม่ sleep ระหว่างที่ agent ทำงานได้ ตอนนี้แอปยังไม่อยู่ใน App Store หรือ Play Store ต้อง build เองจาก `mobile/` รายละเอียด, push notification และสิ่งที่ทดสอบแล้ว: [docs/mobile.md](docs/mobile.md)
@@ -138,6 +140,8 @@ fuji uninstall          # คืนค่า diff.tool / merge.tool เดิม
 - Dark: Catppuccin Mocha, Dracula, Gruvbox Dark, Nord, One Dark, Solarized Dark, Tokyo Night
 
 แต่ละ theme ใช้ palette ที่ผู้สร้างเผยแพร่ (เครดิตและ MIT license อยู่ใน [`crates/app/assets/themes/NOTICE.md`](crates/app/assets/themes/NOTICE.md)) สี syntax ไม่ใช้สีแดงหรือเขียวของ palette และสีสถานะ Git ยังเป็นของ Fuji เองในทุก theme
+
+Settings ▸ General ▸ Panes เลือกว่าแต่ละ pane วางชิดกันแบบไหน: **Attached** (ค่าเริ่มต้น pane ติดกันมีเส้นคั่น) หรือ **Islands** (แต่ละ pane เป็นการ์ดมุมมนมีช่องว่างเล็ก ๆ รอบ ๆ)
 
 ### Theme ของตัวเอง
 

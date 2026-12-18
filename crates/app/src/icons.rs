@@ -59,6 +59,7 @@ gpui_kit::assets::icon_assets!(
         List,
         ListOrdered,
         PanelBottom,
+        LocateFixed,
         PanelBottomClose,
         PanelLeft,
         PanelRight,

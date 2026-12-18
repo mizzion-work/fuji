@@ -31,8 +31,8 @@ use gpui_kit::{
 use crate::icons::IconName;
 use crate::state::{
     COMMITS_PER_PAGE_CHOICES, ChangesSortPref, DateStylePref, DiffContextPref, DiffLayoutPref,
-    EDITOR_PRESETS, MAX_FETCH_MINUTES, PullPref, TERMINAL_APPS, ThemePref, UiPrefsStore, ui_prefs,
-    update_ui_prefs,
+    EDITOR_PRESETS, MAX_FETCH_MINUTES, PaneStylePref, PullPref, TERMINAL_APPS, ThemePref,
+    UiPrefsStore, ui_prefs, update_ui_prefs,
 };
 use crate::terminal::{
     CursorStylePref, FONT_SIZES, SCROLLBACK_CHOICES, TerminalConfigStore, terminal_config,
@@ -559,6 +559,16 @@ impl SettingsView {
                 })
                 .collect(),
         );
+        let panes = segments(
+            "pane-style",
+            vec![
+                (PaneStylePref::Attached, "Attached".into()),
+                (PaneStylePref::Islands, "Islands".into()),
+            ],
+            g.pane_style,
+            |v, cx| update_ui_prefs(cx, |p| p.general.pane_style = v),
+            cx,
+        );
         let dates = segments(
             "dates",
             vec![
@@ -691,6 +701,13 @@ impl SettingsView {
                  Saved changes load right away. Colours for added, removed and \
                  conflicted changes stay the same in every theme.",
                 theme_files,
+                cx,
+            ),
+            row(
+                "Panes",
+                "Attached: panes touch, with a line between them. Islands: each \
+                 pane is a rounded card with a small gap around it.",
+                panes,
                 cx,
             ),
             row(

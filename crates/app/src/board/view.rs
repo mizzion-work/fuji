@@ -1307,6 +1307,17 @@ impl WorktreeBoard {
                                 })),
                         )
                         .child(
+                            Button::new("bp-live")
+                                .xsmall()
+                                .ghost()
+                                .icon(IconName::Columns2)
+                                .label("Live diff")
+                                .tooltip("Its terminal beside a diff that updates as files change")
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.watch_live(window, cx)),
+                                ),
+                        )
+                        .child(
                             Button::new("bp-remove")
                                 .xsmall()
                                 .ghost()

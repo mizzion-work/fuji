@@ -36,6 +36,7 @@ use crate::dialogs::{self, Field};
 use crate::graph_pane::GraphPane;
 use crate::model::{self, DetailKind, RepoModel};
 use crate::motion::Tween;
+use crate::pane_style;
 use crate::responsive::{self, PaneFit, Side};
 use crate::sidebar::Sidebar;
 use crate::watcher::{self, RepoWatcher, WatchRoots};
@@ -197,6 +198,12 @@ pub struct RepoView {
     /// it (the board has its own side panel); restored on leaving.
     detail_before_board: Option<bool>,
     terminal: Entity<TerminalPanel>,
+    /// The agent split: the terminal beside a live diff of the worktree its
+    /// active tab runs in, in place of the usual panes.
+    agent_split: bool,
+    live_diff: Entity<crate::live_diff::LiveDiffPane>,
+    /// The agent split's sizes.
+    split_layout: Entity<ResizableState>,
     center: CenterMode,
     /// The details/changes diff is shown in the centre pane in place of
     /// `center` (see `diff_focus.rs`).
@@ -314,6 +321,14 @@ impl RepoView {
         let prs = cx.new(|cx| PullRequestsPane::new(this.clone(), window, cx));
         let board = cx.new(|cx| crate::board::WorktreeBoard::new(this.clone(), window, cx));
         let terminal = cx.new(|cx| TerminalPanel::new(this.clone(), window, cx));
+        let live_diff = cx.new(|cx| crate::live_diff::LiveDiffPane::new(this.clone(), window, cx));
+        // The live diff follows the active terminal tab.
+        cx.observe(&terminal, |this: &mut Self, _, cx| {
+            if this.agent_split {
+                this.update_live_target(cx);
+            }
+        })
+        .detach();
 
         // File watching, debounced.
         let (tx, mut rx) = mpsc::unbounded::<RefreshScope>();
@@ -353,6 +368,9 @@ impl RepoView {
             board,
             detail_before_board: None,
             terminal,
+            agent_split: false,
+            live_diff,
+            split_layout: cx.new(|_| ResizableState::default()),
             center: CenterMode::Graph,
             diff_expanded: false,
             center_gen: 0,
@@ -432,6 +450,70 @@ impl RepoView {
             self.slide.terminal.slide(visible, Instant::now(), cx.reduce_motion());
             cx.notify();
         }
+    }
+
+    /// Whether the agent split (terminal | live diff) is shown.
+    pub fn agent_split(&self) -> bool {
+        self.agent_split
+    }
+
+    /// Shows or leaves the agent split. Leaving it keeps the terminal open
+    /// at the bottom.
+    pub fn set_agent_split(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_split == on {
+            return;
+        }
+        self.agent_split = on;
+        if on {
+            self.drawer = None;
+            self.update_live_target(cx);
+            // The terminal is part of the split; it stays when the split
+            // closes, without sliding in again.
+            self.terminal_visible = true;
+            self.slide.terminal.slide(true, Instant::now(), true);
+            let handle = self.terminal.read(cx).focus_target(cx);
+            window.focus(&handle, cx);
+        } else {
+            self.live_diff.update(cx, |p, cx| p.stop(cx));
+        }
+        cx.emit(RepoEvent::LayoutChanged);
+        cx.notify();
+    }
+
+    /// The agent split on `worktree`: its terminal tab (an agent's first),
+    /// or a new shell there when none runs in it.
+    pub fn watch_live(&mut self, worktree: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let panel = self.terminal.clone();
+        let found = panel.update(cx, |p, cx| p.activate_tab_in(&worktree, cx));
+        if !found {
+            panel.update(cx, |p, cx| {
+                p.open(worktree, None, None, window, cx);
+            });
+        }
+        if self.agent_split {
+            self.update_live_target(cx);
+        } else {
+            self.set_agent_split(true, window, cx);
+        }
+    }
+
+    /// Points the live diff at the worktree the active terminal tab runs
+    /// in (the repository's own when no tab is open).
+    fn update_live_target(&mut self, cx: &mut Context<Self>) {
+        let cwd = self.terminal.read(cx).active_cwd(cx);
+        let worktrees = &self.model.worktrees;
+        let root = cwd
+            .as_deref()
+            .and_then(|cwd| {
+                worktrees
+                    .iter()
+                    .filter(|w| cwd.starts_with(&w.path))
+                    .max_by_key(|w| w.path.components().count())
+                    .map(|w| w.path.clone())
+            })
+            .unwrap_or_else(|| self.model.repo.workdir.clone());
+        let label = crate::terminal::worktree_label(worktrees, &root);
+        self.live_diff.update(cx, |p, cx| p.watch(root, label, cx));
     }
 
     #[allow(dead_code)] // shared API for the M5 panes
@@ -679,6 +761,9 @@ impl RepoView {
                         }
                         this.load_error = None;
                         cx.emit(RepoEvent::ModelChanged);
+                        if this.agent_split {
+                            this.update_live_target(cx);
+                        }
                         if this.model.selection != before {
                             cx.emit(RepoEvent::SelectionChanged);
                         }
@@ -1281,6 +1366,15 @@ impl RepoView {
     /// The panes on screen, in F6 order, each with where focus lands in it.
     fn focus_panes(&self, cx: &App) -> Vec<(Pane, FocusHandle, &'static str)> {
         let mut out = Vec::new();
+        if self.agent_split {
+            out.push((
+                Pane::Terminal,
+                self.terminal.read(cx).focus_target(cx),
+                "Terminal",
+            ));
+            out.push((Pane::Center, self.live_diff.focus_handle(cx), "Live diff"));
+            return out;
+        }
         if self.drawer == Some(Side::Left) || (self.sidebar_visible && self.fit.dock_sidebar) {
             out.push((Pane::Sidebar, self.sidebar.focus_handle(cx), "Sidebar"));
         }
@@ -1330,6 +1424,44 @@ impl RepoView {
             self.pane_ring = true;
             cx.notify();
         }
+    }
+}
+
+impl RepoView {
+    /// The agent split: the terminal on the left, the live diff of its
+    /// worktree on the right.
+    fn render_agent_split(
+        &self,
+        rings: [Option<gpui_kit::Hsla>; 4],
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        pane_style::group(h_resizable("agent-split"), cx)
+            .with_state(&self.split_layout)
+            .child(
+                resizable_panel()
+                    .size_range(px(responsive::SPLIT_MIN)..gpui_kit::Pixels::MAX)
+                    .child(pane_style::pane(
+                        pane_region(
+                            &self.pane_regions[Pane::Terminal as usize],
+                            rings[Pane::Terminal as usize],
+                            self.terminal.clone(),
+                        ),
+                        cx,
+                    )),
+            )
+            .child(
+                resizable_panel()
+                    .size_range(px(responsive::SPLIT_MIN)..gpui_kit::Pixels::MAX)
+                    .child(pane_style::pane(
+                        pane_region(
+                            &self.pane_regions[Pane::Center as usize],
+                            rings[Pane::Center as usize],
+                            self.live_diff.clone(),
+                        ),
+                        cx,
+                    )),
+            )
+            .into_any_element()
     }
 }
 
@@ -1496,7 +1628,7 @@ impl Render for RepoView {
         } else {
             (Some(detail), None)
         };
-        let panes = h_resizable("repo-panes")
+        let panes = pane_style::group(h_resizable("repo-panes"), cx)
             .with_state(&self.layout)
             .on_resize(move |_, _, cx| {
                 weak.update(cx, |_, cx| cx.emit(RepoEvent::LayoutChanged))
@@ -1509,25 +1641,28 @@ impl Render for RepoView {
                     .fixed()
                     .visible(frame.sidebar_shown)
                     .when(frame.sidebar_shown, |p| {
-                        p.child(
-                            div()
-                                .size_full()
-                                .bg(crate::theme::surface_side(cx))
-                                .child(pane_region(
+                        p.child(pane_style::pane(
+                            div().size_full().bg(crate::theme::surface_side(cx)).child(
+                                pane_region(
                                     &self.pane_regions[Pane::Sidebar as usize],
                                     rings[Pane::Sidebar as usize],
                                     self.sidebar.clone(),
-                                )),
-                        )
+                                ),
+                            ),
+                            cx,
+                        ))
                     }),
             )
             .child(
                 resizable_panel()
                     .size_range(px(responsive::CENTER_MIN)..gpui_kit::Pixels::MAX)
-                    .child(pane_region(
-                        &self.pane_regions[Pane::Center as usize],
-                        rings[Pane::Center as usize],
-                        self.render_center(cx),
+                    .child(pane_style::pane(
+                        pane_region(
+                            &self.pane_regions[Pane::Center as usize],
+                            rings[Pane::Center as usize],
+                            self.render_center(cx),
+                        ),
+                        cx,
                     )),
             )
             .child(
@@ -1537,16 +1672,16 @@ impl Render for RepoView {
                     .fixed()
                     .visible(frame.detail_shown)
                     .when_some(detail.filter(|_| frame.detail_shown), |p, detail| {
-                        p.child(
-                            div()
-                                .size_full()
-                                .bg(crate::theme::surface_side(cx))
-                                .child(pane_region(
+                        p.child(pane_style::pane(
+                            div().size_full().bg(crate::theme::surface_side(cx)).child(
+                                pane_region(
                                     &self.pane_regions[Pane::Detail as usize],
                                     rings[Pane::Detail as usize],
                                     detail,
-                                )),
-                        )
+                                ),
+                            ),
+                            cx,
+                        ))
                     }),
             );
 
@@ -1554,8 +1689,10 @@ impl Render for RepoView {
         // or out sits partly past the edge (clipped), and the centre widens
         // or narrows with it frame by frame.
         let panes = slide_frame(panes.into_any_element(), frame.left, frame.right, 0.);
-        let body = if frame.terminal_shown {
-            let split = v_resizable("repo-terminal")
+        let body = if self.agent_split {
+            self.render_agent_split(rings, cx)
+        } else if frame.terminal_shown {
+            let split = pane_style::group(v_resizable("repo-terminal"), cx)
                 .with_state(&self.terminal_layout)
                 .child(resizable_panel().child(panes))
                 .child(
@@ -1567,10 +1704,13 @@ impl Render for RepoView {
                         // Keeps its height while it slides and when the
                         // window resizes; the panes above take the change.
                         .fixed()
-                        .child(pane_region(
-                            &self.pane_regions[Pane::Terminal as usize],
-                            rings[Pane::Terminal as usize],
-                            self.terminal.clone(),
+                        .child(pane_style::pane(
+                            pane_region(
+                                &self.pane_regions[Pane::Terminal as usize],
+                                rings[Pane::Terminal as usize],
+                                self.terminal.clone(),
+                            ),
+                            cx,
                         )),
                 );
             slide_frame(split.into_any_element(), 0., 0., frame.bottom).into_any_element()
@@ -1628,7 +1768,13 @@ impl Render for RepoView {
             }))
             .on_action(cx.listener(|this, _: &ExpandDiff, w, cx| this.toggle_diff_expanded(w, cx)))
             .on_action(cx.listener(|this, _: &PopOutDiff, _, cx| this.pop_out_diff(cx)))
-            .on_action(cx.listener(|this, _: &ToggleTerminal, _, cx| {
+            .on_action(cx.listener(|this, _: &ToggleTerminal, w, cx| {
+                if this.agent_split {
+                    // Hiding the terminal closes the split it is half of.
+                    this.set_agent_split(false, w, cx);
+                    this.set_terminal_visible(false, cx);
+                    return;
+                }
                 let v = !this.terminal_visible;
                 this.set_terminal_visible(v, cx)
             }))
@@ -1663,10 +1809,7 @@ impl Render for RepoView {
                 }))
             })
             .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .relative()
+                pane_style::frame(div().flex_1().min_h_0().relative(), cx)
                     .child(body)
                     .child(crate::ui::measure(&self.body_size, cx.entity().downgrade()))
                     .child(crate::a11y::live_region(cx))

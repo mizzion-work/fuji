@@ -93,6 +93,14 @@ pub enum DiffSource {
     /// Two files or two directories outside any repository
     /// (`fuji difftool`); only for a view made with [`DiffView::standalone`].
     Paths(git_core::no_index::Sides),
+    /// Everything the worktree at `workdir` changed since its HEAD (staged,
+    /// unstaged and untracked together): the agent split's live diff. Any
+    /// worktree of the repository, not only the tab's own; the owner calls
+    /// [`DiffView::refresh`] when its files change. `path: None` = every file.
+    Live {
+        workdir: std::path::PathBuf,
+        path: Option<String>,
+    },
 }
 
 /// Which side of the working copy the staging controls act on.
@@ -123,6 +131,9 @@ pub enum DiffViewEvent {
         selection: LineSelection,
         action: LineAction,
     },
+    /// A load finished and its content differs from what was shown (the
+    /// live diff marks the files that changed).
+    Loaded,
 }
 
 /// Row height (and line height) of the diff body.
@@ -455,13 +466,28 @@ impl DiffView {
         if self.content.is_none() {
             self.state = LoadState::Loading;
         }
-        let repo = self.repo.as_ref().map(|r| r.read(cx).repo().clone());
+        let live_dir = match &source {
+            DiffSource::Live { workdir, .. } => Some(workdir.clone()),
+            _ => None,
+        };
+        // A live diff opens its own worktree (and may be set from inside a
+        // `RepoView` update, where the tab can't be read).
+        let repo = match live_dir {
+            Some(_) => None,
+            None => self.repo.as_ref().map(|r| r.read(cx).repo().clone()),
+        };
         let opts = self.diff_options();
         let syntax = self.prefs.syntax.then_some(self.prefs.context.value());
         let window = self.window;
         self._load_task = Some(cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
+                    // A live diff reads its own worktree, which may not be
+                    // the tab's.
+                    let repo = match live_dir {
+                        Some(dir) => Some(git_core::Repo::open(&dir)?),
+                        None => repo,
+                    };
                     let (l, missing) = match (&source, &repo) {
                         (DiffSource::Paths(sides), _) => {
                             let mut l = load::load_paths(sides, &opts)?;
@@ -498,7 +524,9 @@ impl DiffView {
                     Ok((files, binary, missing)) => {
                         this.syntax_missing = missing;
                         let fresh = std::mem::take(&mut this.pending_fresh);
-                        this.apply(files, binary, fresh);
+                        if this.apply(files, binary, fresh) {
+                            cx.emit(DiffViewEvent::Loaded);
+                        }
                     }
                     Err(e) => {
                         let msg = error_text(&anyhow::Error::from(e));
@@ -525,13 +553,14 @@ impl DiffView {
         }));
     }
 
-    fn apply(&mut self, files: Vec<FileDiff>, binary: Vec<Option<BinInfo>>, fresh: bool) {
+    /// Shows a finished load; false when it is what was already shown.
+    fn apply(&mut self, files: Vec<FileDiff>, binary: Vec<Option<BinInfo>>, fresh: bool) -> bool {
         self.state = LoadState::Idle;
         if let Some(c) = &self.content
             && c.files == files
             && c.binary == binary
         {
-            return; // unchanged: keep scroll and selection
+            return false; // unchanged: keep scroll and selection
         }
         let top = self.top_row();
         let content = Content::new(files, binary, self.layout());
@@ -550,6 +579,33 @@ impl DiffView {
                 offset_in_item: px(0.),
             });
         }
+        true
+    }
+
+    /// Loads the source again (the live diff, when its worktree's files
+    /// change). Scroll position is kept; nothing happens when the content
+    /// is the same.
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.reload(false, cx);
+    }
+
+    /// Scrolls a multi-file diff so `path`'s header is at the top. False
+    /// when the loaded diff has no such file.
+    pub fn scroll_to_file(&mut self, path: &str, cx: &mut Context<Self>) -> bool {
+        let Some(c) = &self.content else { return false };
+        let Some(file) = c
+            .files
+            .iter()
+            .position(|f| f.new_path == path || f.old_path == path)
+        else {
+            return false;
+        };
+        let Some(row) = c.rows.iter().position(|r| r.file() == file) else {
+            return false;
+        };
+        self.scroll_to_row(row);
+        cx.notify();
+        true
     }
 
     // ----------------------------------------------------------- settings
@@ -2142,6 +2198,10 @@ fn source_title(source: Option<&DiffSource>) -> String {
                 sides.display_name()
             }
         }
+        Some(DiffSource::Live { workdir, path }) => path.clone().unwrap_or_else(|| {
+            let name = workdir.file_name().map(|n| n.to_string_lossy().to_string());
+            format!("{} · since HEAD", name.unwrap_or_default())
+        }),
     }
 }
 

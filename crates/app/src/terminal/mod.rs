@@ -41,7 +41,7 @@ use gpui_kit::{Context, Div, Entity, InteractiveElement as _, KeyBinding, Window
 use crate::actions::CommandEntry;
 use crate::repo_view::RepoView;
 
-pub use panel::TerminalPanel;
+pub use panel::{TerminalPanel, worktree_label};
 pub use profiles::{
     CursorStylePref, FONT_SIZES, SCROLLBACK_CHOICES, TerminalConfigStore, init_terminal_config,
     terminal_config, update_terminal_config,
@@ -60,6 +60,7 @@ gpui_kit::actions!(
         NextTerminalTab,
         PreviousTerminalTab,
         ShowAgents,
+        ToggleAgentSplit,
     ]
 );
 
@@ -91,6 +92,11 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(k("cmd-c", "ctrl-shift-c"), TerminalCopy, Some("Terminal")),
         KeyBinding::new(k("cmd-v", "ctrl-shift-v"), TerminalPaste, Some("Terminal")),
         KeyBinding::new("ctrl-shift-`", NewTerminal, Some("RepoView")),
+        KeyBinding::new(
+            crate::ui::sk("secondary-shift-d"),
+            ToggleAgentSplit,
+            Some("RepoView"),
+        ),
     ];
     if !mac {
         bindings.extend(
@@ -139,6 +145,11 @@ pub fn commands() -> Vec<CommandEntry> {
             category: "Terminal",
             name: "Show Agents Overview",
             action: || Box::new(ShowAgents),
+        },
+        CommandEntry {
+            category: "Terminal",
+            name: "Toggle Terminal and Live Diff Split",
+            action: || Box::new(ToggleAgentSplit),
         },
     ]
 }
@@ -223,6 +234,10 @@ pub fn repo_view_actions(el: Div, cx: &mut Context<RepoView>) -> Div {
     .on_action(cx.listener(|rv, _: &ClearTerminal, _, cx| {
         let panel = rv.terminal_panel().clone();
         panel.update(cx, |p, cx| p.clear_active(cx));
+    }))
+    .on_action(cx.listener(|rv, _: &ToggleAgentSplit, window, cx| {
+        let on = !rv.agent_split();
+        rv.set_agent_split(on, window, cx);
     }))
     .on_action(cx.listener(|rv, _: &ShowAgents, _, cx| {
         rv.set_terminal_visible(true, cx);
