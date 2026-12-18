@@ -115,7 +115,7 @@ server รันผ่าน stdio ไม่เปิด network port และ 
 
 ### Fuji บนมือถือ
 
-แอปคู่หูสำหรับ iOS และ Android ([`mobile/`](mobile)) ให้ดู Worktrees board ตอนไม่ได้อยู่หน้าเครื่อง: แจ้งเตือนเมื่อ agent ติดคำถาม (blocked) หรือพร้อมให้ review, inbox รวม worktree ของทุก agent, ตอบคำถามของ agent ที่ blocked (agent อ่านคำตอบผ่าน MCP tool `get_answers`) และ review diff พร้อม comment รายบรรทัด, Approve และ Request changes ส่วนการ land ยังทำบนคอมพิวเตอร์เท่านั้น เปิด **Settings ▸ Mobile ▸ Phone access** กด **Pair a Phone** แล้วสแกน QR code Fuji กับมือถือต่อกันแบบ peer to peer ผ่าน [iroh](https://iroh.computer) เข้ารหัส end-to-end ไม่ต้องมี account และ Fuji สั่งให้คอมพิวเตอร์ไม่ sleep ระหว่างที่ agent ทำงานได้ ตอนนี้แอปยังไม่อยู่ใน App Store หรือ Play Store ต้อง build เองจาก `mobile/` รายละเอียด, push notification และสิ่งที่ทดสอบแล้ว: [docs/mobile.md](docs/mobile.md)
+แอปคู่หูสำหรับ iOS และ Android ([`mobile/`](mobile)) ให้ดู Worktrees board ตอนไม่ได้อยู่หน้าเครื่อง: แจ้งเตือนเมื่อ agent ติดคำถาม (blocked) หรือพร้อมให้ review, inbox รวม worktree ของทุก agent, ตอบคำถามของ agent ที่ blocked (agent อ่านคำตอบผ่าน MCP tool `get_answers`) และ review diff พร้อม comment รายบรรทัด, Approve และ Request changes ใช้ theme ชุดเดียวกับแอปบนคอมพิวเตอร์ ส่วนการ land ยังทำบนคอมพิวเตอร์เท่านั้น เปิด **Settings ▸ Mobile ▸ Phone access** กด **Pair a Phone** แล้วสแกน QR code Fuji กับมือถือต่อกันแบบ peer to peer ผ่าน [iroh](https://iroh.computer) เข้ารหัส end-to-end ไม่ต้องมี account และ Fuji สั่งให้คอมพิวเตอร์ไม่ sleep ระหว่างที่ agent ทำงานได้ ตอนนี้แอปยังไม่อยู่ใน App Store หรือ Play Store ต้อง build เองจาก `mobile/` รายละเอียด, push notification และสิ่งที่ทดสอบแล้ว: [docs/mobile.md](docs/mobile.md)
 
 ### ใช้เป็น git difftool / mergetool
 

@@ -135,3 +135,23 @@ export function Problem(props: { message: string | null | undefined }) {
 export function Muted(props: { children?: JSX.Element; class?: string }) {
   return <Text class={`text-sm text-muted-foreground ${props.class ?? ""}`}>{props.children}</Text>;
 }
+
+/** One choice of a set: a ✓ and a filled row mark the chosen one, not colour alone. */
+export function Choice(props: { label: string; selected: boolean; onPress: () => void; class?: string }) {
+  return (
+    <Button
+      onPress={props.onPress}
+      role="radio"
+      accessibilityState={{ checked: props.selected }}
+      accessibilityLabel={props.label}
+      class={`flex-row items-center gap-2 rounded-lg px-3 py-2.5 active:opacity-70 ${
+        props.selected ? "bg-primary" : "active:bg-muted"
+      } ${props.class ?? ""}`}
+    >
+      <Text class={props.selected ? "w-4 font-semibold text-primary-foreground" : "w-4 text-muted-foreground"}>
+        {props.selected ? "✓" : ""}
+      </Text>
+      <Text class={props.selected ? "font-medium text-primary-foreground" : "text-foreground"}>{props.label}</Text>
+    </Button>
+  );
+}

@@ -1,11 +1,27 @@
-// Settings: the paired computer, notifications, the push relay, forgetting.
+// Settings: the paired computer, the look, notifications, the push relay, forgetting.
 import { Notifications, Scroll, signal, Text, View } from "nsh";
 import { AlertDialog, Input } from "nsh/base";
 import { forget, messageOf } from "../link";
 import { nav } from "../nav";
 import { PLACEHOLDER_RELAY, pushStatus, relayUrl, setRelay } from "../push";
 import { computer, online, unpaired } from "../store";
-import { Btn, Card, Muted, Page, Problem, Section } from "../ui";
+import {
+  appearance,
+  type Appearance,
+  darkTheme,
+  darkThemes,
+  lightTheme,
+  lightThemes,
+  pickTheme,
+  setAppearance,
+} from "../theme";
+import { Btn, Card, Choice, Muted, Page, Problem, Section } from "../ui";
+
+const APPEARANCES: readonly { id: Appearance; label: string }[] = [
+  { id: "system", label: "System" },
+  { id: "light", label: "Light" },
+  { id: "dark", label: "Dark" },
+];
 
 export function SettingsPage() {
   const relayDraft = signal(relayUrl());
@@ -75,6 +91,44 @@ export function SettingsPage() {
               <Muted>
                 {online() === "online" ? "● Connected" : online() === "offline" ? "○ Can't reach it now" : "◌ Connecting…"}
               </Muted>
+            </Card>
+          </Section>
+
+          <Section title="Appearance">
+            <Card>
+              <Muted>The same themes as Fuji on your computer.</Muted>
+              <View class="flex-row gap-2">
+                <Each of={APPEARANCES}>
+                  {(a) => (
+                    <Choice
+                      class="flex-1 justify-center"
+                      label={a().label}
+                      selected={appearance() === a().id}
+                      onPress={() => void setAppearance(a().id)}
+                    />
+                  )}
+                </Each>
+              </View>
+            </Card>
+          </Section>
+
+          <Section title="Light theme">
+            <Card class="gap-0 p-1">
+              <Each of={lightThemes} key={(t) => t.name}>
+                {(t) => (
+                  <Choice label={t().name} selected={lightTheme() === t().name} onPress={() => void pickTheme("light", t().name)} />
+                )}
+              </Each>
+            </Card>
+          </Section>
+
+          <Section title="Dark theme">
+            <Card class="gap-0 p-1">
+              <Each of={darkThemes} key={(t) => t.name}>
+                {(t) => (
+                  <Choice label={t().name} selected={darkTheme() === t().name} onPress={() => void pickTheme("dark", t().name)} />
+                )}
+              </Each>
             </Card>
           </Section>
 

@@ -15,6 +15,19 @@ computer, for the time you're away from it while agents work:
 State is always a glyph and a word (`? Needs input`, `◎ In review`), never
 colour alone.
 
+**Themes**: the same ones as Fuji on the computer. In the app's **Settings ▸
+Appearance** pick System, Light or Dark, and a light and a dark theme (Fuji
+Light and Fuji Dark by default). They come from Fuji's theme files through
+`tools/make-mobile-themes.py`, which writes `mobile/src/themes.gen.ts`; run it
+after changing a theme (CI fails while the file is out of date). The screens are
+each platform's own views (UIKit on iOS, Android views), coloured by the theme,
+so system controls, the keyboard and the navigation bar still look native.
+
+**App icon**: Fuji's, from `mobile/assets/icon/`: `icon.svg` for iOS, and the
+foreground, background and themed-icon layers of Android's adaptive icon. The
+SVGs are the source; `tools/make-mobile-icon.sh` renders the PNGs that
+`nsh.json` points at (it needs `resvg`).
+
 ## Turn it on
 
 1. In Fuji: **Settings ▸ Mobile ▸ Phone access**. Fuji starts listening (the

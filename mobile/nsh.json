@@ -3,6 +3,14 @@
   "id": "dev.gitfuji.mobile",
   "version": "0.1.0",
   "build": 1,
+  "icon": {
+    "ios": "assets/icon/icon.png",
+    "android": {
+      "foreground": "assets/icon/android-foreground.png",
+      "background": "assets/icon/android-background.png",
+      "monochrome": "assets/icon/android-monochrome.png"
+    }
+  },
   "dependencies": {
     "fuji-link": {
       "path": "ext/fuji-link"

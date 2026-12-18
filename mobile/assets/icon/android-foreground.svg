@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- Android adaptive icon, foreground layer: keeps inside the 66dp safe zone of the 108dp canvas -->
+  <defs><clipPath id="sunclip"><circle cx="676" cy="330" r="160"/></clipPath><clipPath id="mtn"><path d="M170,742 C322,716 392,540 428,360 L480,350 L512,374 L544,350 L596,360 C632,540 702,716 854,742 Z"/></clipPath></defs>
+  <g transform="translate(512 512) scale(0.74) translate(-512 -470)">
+    <circle cx="676" cy="330" r="132" fill="#D8432F"/>
+    <path d="M170,742 C322,716 392,540 428,360 L480,350 L512,374 L544,350 L596,360 C632,540 702,716 854,742 Z" fill="#F7F6F4" stroke="#F7F6F4" stroke-width="36" stroke-linejoin="round" clip-path="url(#sunclip)"/>
+    <path d="M170,742 C322,716 392,540 428,360 L480,350 L512,374 L544,350 L596,360 C632,540 702,716 854,742 Z" fill="#2D4B6E"/>
+    <path d="M395.8,486.0 C408.9,445.5 419.4,402.9 428.0,360.0 L480,350 L512,374 L544,350 L596,360 C604.6,402.9 615.1,445.5 628.2,486.0 L570.1,556.0 L512.0,494.0 L453.9,556.0 Z" fill="#E4E7EB"/>
+    <path d="M170,742 C322,716 392,540 428,360 L480,350 L512,374 L544,350 L596,360 C632,540 702,716 854,742 Z" fill="none" stroke="#2D4B6E" stroke-width="44" stroke-linejoin="round" clip-path="url(#mtn)"/>
+  </g>
+</svg>

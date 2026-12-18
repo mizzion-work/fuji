@@ -13,6 +13,7 @@ import { PairScreen } from "./src/pages/Pair";
 import { SettingsPage } from "./src/pages/Settings";
 import { loadPushSettings, setupPush } from "./src/push";
 import { computer, refresh, start } from "./src/store";
+import { loadTheme } from "./src/theme";
 
 function Main() {
   // Push, once paired: a press opens the inbox, fresh.
@@ -67,4 +68,5 @@ function App() {
 // Read the pairing once, outside any component: a component's body re-runs
 // when the signals it reads change.
 start();
+void loadTheme();
 mount(() => <Window id="main">{App}</Window>);
