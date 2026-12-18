@@ -209,6 +209,10 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "6 Board (one worktree per agent)",
         &[
+            (
+                "n",
+                "start agents: task → agent → how many → branch → herdr / tmux / custom",
+            ),
             ("enter", "review: read the diff (marks it read)"),
             ("a r", "approve · request changes (again clears)"),
             ("R", "copy the review comments for the agent"),

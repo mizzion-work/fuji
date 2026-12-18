@@ -40,8 +40,11 @@ const USAGE: &str = "\
 fuji-tui: a terminal git client
 
 usage: fuji-tui [path]
+       fuji-tui mcp
 
   path   a folder inside the repository (default: the current folder)
+  mcp    serve the worktree board to coding agents over stdio (MCP), like
+         `fuji mcp`; the board's Start agent connects agents to it
 
 Press ? inside for every key. NO_COLOR=1 turns colours off.";
 
@@ -56,7 +59,25 @@ fn main() {
     }
 }
 
+/// `fuji-tui mcp`: the board's MCP server on stdin/stdout.
+fn serve_mcp() -> Result<()> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let server = git_core::board_mcp::Server::from_env(cwd, env!("CARGO_PKG_VERSION"));
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    server
+        .serve(stdin.lock(), stdout.lock())
+        .context("serving MCP")?;
+    Ok(())
+}
+
 fn run() -> Result<()> {
+    if std::env::args_os().nth(1).is_some_and(|a| a == "mcp") {
+        if let Some(extra) = std::env::args().nth(2) {
+            anyhow::bail!("unexpected argument {extra} after mcp\n\n{USAGE}");
+        }
+        return serve_mcp();
+    }
     let mut path: Option<PathBuf> = None;
     for arg in std::env::args_os().skip(1) {
         match arg.to_str() {

@@ -283,7 +283,7 @@ fn draw_list(f: &mut Frame, app: &mut App, area: Rect, focused: bool) {
             Tab::Board if !app.board.loaded => "Loading…",
             Tab::Board if app.board.error.is_some() => "Couldn't read the board",
             Tab::Board if app.board.rows.is_empty() => {
-                "No worktrees yet · each agent works in its own (n on tab 5)"
+                "No worktrees yet · n starts agents, each in its own worktree"
             }
             Tab::Board => "Nothing matches · v changes the view · esc clears search",
         };

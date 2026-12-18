@@ -71,6 +71,11 @@ pub struct TerminalConfig {
     /// Start Claude Code with fuji's hooks and Codex with its notify
     /// program, so a tab knows when its agent works, asks or finishes.
     pub agent_hooks: bool,
+    /// Where the board's Start agent ran agents last (`None`: herdr when
+    /// it's installed, else this terminal).
+    pub board_launcher: Option<git_core::board_agent::Launcher>,
+    /// The command line for Start agent's custom launcher.
+    pub custom_launcher: String,
 }
 
 impl Default for TerminalConfig {
@@ -86,6 +91,8 @@ impl Default for TerminalConfig {
             copy_on_select: false,
             confirm_close_running: true,
             agent_hooks: true,
+            board_launcher: None,
+            custom_launcher: String::new(),
         }
     }
 }

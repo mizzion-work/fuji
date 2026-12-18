@@ -116,11 +116,19 @@ pub fn rows(entries: &[BoardEntry], data: &BoardData) -> Vec<Row> {
     out
 }
 
-/// The agent's title, else the last commit's subject, else the branch.
+/// The agent's title, else the task it was started with, else the last
+/// commit's subject, else the branch.
 pub fn title_for(e: &BoardEntry, meta: Option<&ItemMeta>) -> String {
     if let Some(t) = meta
         .and_then(|m| m.agent.as_ref())
         .map(|a| a.title.trim())
+        .filter(|t| !t.is_empty())
+    {
+        return t.to_string();
+    }
+    if let Some(t) = meta
+        .and_then(|m| m.started.as_ref())
+        .map(|s| s.task.trim())
         .filter(|t| !t.is_empty())
     {
         return t.to_string();

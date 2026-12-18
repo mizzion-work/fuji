@@ -20,6 +20,7 @@
 //! the Pull Requests pane.
 
 pub mod logic;
+mod start;
 mod view;
 
 use std::cell::Cell;
@@ -72,6 +73,7 @@ gpui_kit::actions!(
         EndBoardCycle,
         ShowMyWorktrees,
         ShowCurrentCycle,
+        StartAgentFromBoard,
     ]
 );
 
@@ -90,6 +92,9 @@ pub fn commands() -> Vec<CommandEntry> {
         action,
     };
     vec![
+        e("Worktrees: Start Agent…", || {
+            Box::new(StartAgentFromBoard)
+        }),
         e("Worktrees: Refresh", || Box::new(RefreshBoard)),
         e("Worktrees: Approve", || Box::new(ApproveWorktree)),
         e("Worktrees: Request Changes", || {
@@ -143,6 +148,7 @@ pub fn bind_actions(el: Div, pane: &Entity<WorktreeBoard>) -> Div {
             })
         })
     }
+    let el = on::<StartAgentFromBoard>(el, pane, |p, w, cx| p.open_start_agent(w, cx));
     let el = on::<RefreshBoard>(el, pane, |p, _, cx| p.reload(cx));
     let el = on::<ApproveWorktree>(el, pane, |p, _, cx| p.set_verdict(Verdict::Approved, cx));
     let el = on::<RequestWorktreeChanges>(el, pane, |p, _, cx| {
@@ -852,6 +858,7 @@ impl WorktreeBoard {
             "o" => self.open_in_tab(cx),
             "e" => self.open_in_editor(window, cx),
             "t" => self.open_in_terminal(window, cx),
+            "n" => self.open_start_agent(window, cx),
             "/" => self.inputs.search.update(cx, |s, cx| s.focus(window, cx)),
             key => {
                 let Some(p) = Priority::from_key(key) else {

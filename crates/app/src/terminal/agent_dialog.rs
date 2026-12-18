@@ -3,7 +3,7 @@
 //! running the profile's command in the login shell.
 
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use git_core::Worktree;
@@ -41,26 +41,7 @@ pub struct AgentChoice {
 
 /// Folder for a new worktree: next to the main worktree,
 /// `<repo>-<branch with / and spaces as ->`.
-pub fn new_worktree_path(main_workdir: &Path, branch: &str) -> PathBuf {
-    let repo = main_workdir
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "repo".into());
-    let slug: String = branch
-        .chars()
-        .map(|c| {
-            if c == '/' || c.is_whitespace() {
-                '-'
-            } else {
-                c
-            }
-        })
-        .collect();
-    main_workdir
-        .parent()
-        .unwrap_or(main_workdir)
-        .join(format!("{repo}-{slug}"))
-}
+pub use git_core::board_agent::new_worktree_path;
 
 /// Builds the choice from the dialog's state; `Err` explains what is
 /// missing.
@@ -413,6 +394,7 @@ fn start_agent(
 mod tests {
     use super::*;
     use crate::testutil::TestRepo;
+    use std::path::Path;
 
     #[test]
     fn worktree_path_is_next_to_the_repo() {

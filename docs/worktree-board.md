@@ -4,6 +4,30 @@ The board is for working with AI agents that each run in their own git worktree 
 
 Open it with the **Worktrees** button in the toolbar (the stacked layers icon), **⌘⌥4** (Ctrl+Alt+4 on Linux and Windows), or **Show Worktrees** in the command palette.
 
+## Start agents
+
+**Start agent** (the button at the top of the board, **N**, or **Worktrees: Start Agent…** in the command palette) gives a task to one or more agents in one step:
+
+1. Type the task. It becomes the agent's first prompt, and its first line is the row's title.
+2. Pick the agent: the profiles from Settings ▸ Terminal (Claude Code and Codex by default; add your own there).
+3. Pick how many (1 to 8). Each agent gets the same task in its own branch and worktree (`agent/fix-login-1`, `agent/fix-login-2`, …), so you can compare their work and land the best one.
+4. Check the branch (empty: `agent/` plus the task in a few words) and the base it starts from (the board's base).
+5. Pick where it runs:
+   - **fuji terminal**: a tab in the window's terminal panel.
+   - **herdr**: a new herdr workspace per agent, labelled with the agent's name (`herdr workspace create --cwd … --label …`, then `herdr pane run`). herdr has to be running.
+   - **tmux**: a new window when fuji runs inside tmux, otherwise a detached session named after the agent (`tmux attach -t <name>`).
+   - **custom command**: any command line, with `{path}`, `{branch}`, `{name}` and `{command}` filled in (quoted), for example `wezterm cli spawn --cwd {path} -- sh -c {command}`.
+
+   fuji remembers the choice. Until you pick one, herdr is offered when it's installed.
+
+Nothing is created until you press **Start**, and nothing is created at all when a branch name or folder is already taken. Each worktree goes next to the repository (`<repo>-<branch>`), the same place **New Agent…** uses.
+
+The new rows show up **In progress** before the first commit, assigned to the agent (`claude-fix-login-1`, a square avatar), in the running cycle, with "Started … in herdr" in the activity log.
+
+**MCP is connected for you** (untick **Connect fuji's MCP server** to leave it out). Claude Code gets `--mcp-config` with a file in `.git/fuji/agents/` and a short note in its system prompt that asks it to report on the board; Codex gets `-c mcp_servers.fuji…`. Nothing is written into the worktree, so it stays clean for landing. The server knows the agent's name (`FUJI_AGENT`), so reports land on the right row without the agent naming itself. Other agents start with the task as their prompt only when their profile's command has `{prompt}` in it (for example `aider --message {prompt}`); connect their MCP yourself.
+
+The preview at the bottom of the dialog shows the folder and the exact command line before you start.
+
 ## What a row shows
 
 Rows are grouped by state, most urgent first:
@@ -70,6 +94,7 @@ fuji-tui has the same board on tab **6**, reading and writing the same `board.js
 
 | Key | |
 |---|---|
+| `n` | Start agents: task, agent, how many, branch, then herdr, tmux or a custom command (fuji-tui has no terminal panel), and a last look before anything is created |
 | `enter` | Read the diff (marks the worktree read); `tab` / `esc` move between list and diff |
 | `a` `r` | Approve · request changes (again clears) |
 | `R` | Copy the open comments for the agent (OSC 52) |
@@ -83,11 +108,11 @@ fuji-tui has the same board on tab **6**, reading and writing the same `board.js
 | `v` `/` | View (all, inbox, ready to land, my work, current cycle, saved views) · search with the words above |
 | `o` `B` | Open that worktree in fuji-tui · change the base branch |
 
-The line above the list shows the running cycle and its progress. Line comments are written in the app; the terminal shows how many are open.
+The line above the list shows the running cycle and its progress. Agents started from fuji-tui connect to `fuji-tui mcp`, the same server as `fuji mcp`. Line comments are written in the app; the terminal shows how many are open.
 
 ## Where the data lives
 
-Git facts (branches, diffs, conflicts) are read from git each time. Everything else (status, priority, labels, estimates, assignees, cycles, notes, comments, approvals, activity, landed records) is in `.git/fuji/board.json` in the main repo, shared by every worktree. It isn't committed or pushed. The board reloads when the file changes, so agents' reports show up within a few seconds. Writes take a lock, so several agents and people can change it at the same time.
+Git facts (branches, diffs, conflicts) are read from git each time. Everything else (status, priority, labels, estimates, assignees, cycles, notes, comments, approvals, activity, landed records) is in `.git/fuji/board.json` in the main repo, shared by every worktree. Start agent keeps each agent's MCP config in `.git/fuji/agents/`. It isn't committed or pushed. The board reloads when the file changes, so agents' reports show up within a few seconds. Writes take a lock, so several agents and people can change it at the same time.
 
 That file belongs to one clone: people on other machines see their own board, not yours. Assignees and cycles are shared by everyone and every agent working in the same clone.
 
@@ -95,7 +120,7 @@ That file belongs to one clone: people on other machines see their own board, no
 
 `fuji mcp` is a Model Context Protocol server over stdio. It runs inside the agent's worktree, writes to the same `board.json`, and opens no network port.
 
-Add it to Claude Code once:
+Start agent connects it by itself. For an agent you started another way, add it to Claude Code once:
 
 ```sh
 claude mcp add fuji -- fuji mcp

@@ -47,6 +47,7 @@ pub mod worktree;
 
 // The worktree board
 pub mod board;
+pub mod board_agent;
 pub mod board_mcp;
 pub mod board_store;
 pub mod board_view;

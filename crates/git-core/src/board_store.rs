@@ -259,6 +259,33 @@ pub struct ItemMeta {
     /// The [`Cycle`] the work is planned in.
     #[serde(default)]
     pub cycle: Option<u32>,
+    /// How the board started an agent here (Start agent), if it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<StartedAgent>,
+}
+
+/// What Start agent did for a worktree: kept so the board can show the
+/// task before the agent reports, and who started what where.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct StartedAgent {
+    /// The agent's member name (also its assignee), e.g. `claude-fix-login`.
+    pub agent: String,
+    /// The profile it was started with ("Claude Code").
+    #[serde(default)]
+    pub profile: String,
+    /// Where it runs: "fuji terminal", "herdr", "tmux" or "custom".
+    #[serde(default)]
+    pub launcher: String,
+    /// One line, shown as the title until the agent reports its own.
+    #[serde(default)]
+    pub task: String,
+    /// Everything that was asked of the agent.
+    #[serde(default)]
+    pub prompt: String,
+    /// Who started it (git `user.name`).
+    #[serde(default)]
+    pub by: String,
+    pub at: i64,
 }
 
 /// At most this many activity entries per worktree are kept.
@@ -687,6 +714,10 @@ pub fn derive_status(entry: &BoardEntry, meta: Option<&ItemMeta>) -> Status {
     }
     if entry.ahead() > 0 {
         return Status::InReview;
+    }
+    // Started from the board and nothing to show yet: the agent is at work.
+    if agent.is_none() && meta.is_some_and(|m| m.started.is_some()) {
+        return Status::InProgress;
     }
     Status::NoChanges
 }

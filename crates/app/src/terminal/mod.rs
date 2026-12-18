@@ -46,6 +46,7 @@ pub use profiles::{
     CursorStylePref, FONT_SIZES, SCROLLBACK_CHOICES, TerminalConfigStore, init_terminal_config,
     terminal_config, update_terminal_config,
 };
+pub use session::login_shell;
 
 gpui_kit::actions!(
     terminal,
@@ -180,6 +181,19 @@ fn open_terminal_named(
     panel.update(cx, |p, cx| {
         p.open(cwd, command, name, window, cx);
     });
+}
+
+/// Opens a terminal tab named `name` in `cwd` running `command` (the
+/// board's Start agent).
+pub fn open_agent_tab(
+    rv: &mut RepoView,
+    cwd: PathBuf,
+    command: String,
+    name: String,
+    window: &mut Window,
+    cx: &mut Context<RepoView>,
+) {
+    open_terminal_named(rv, cwd, Some(command), Some(name), window, cx);
 }
 
 /// Opens the New Agent dialog with the worktree containing `cwd` selected.

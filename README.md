@@ -96,7 +96,7 @@ The **Syntax** diff mode (diff by language syntax) uses [difftastic](https://dif
 
 ### Worktree board and agents
 
-If you run AI agents in their own git worktrees, the **Worktrees** view (toolbar, ⌘⌥4) lists every worktree with its state, diff against main, CI and last activity. Enter opens the diff to comment on lines, **A**/**R** approve or request changes, and **M** lands the branch (rebase, merge or squash) and removes the worktree and branch, after you confirm. For many agents and people at once, each worktree can have an assignee, an estimate in points and a cycle (a time box like a sprint) with its progress, and the same board is tab `6` in fuji-tui. Agents report their status and read your comments through fuji's MCP server:
+If you run AI agents in their own git worktrees, the **Worktrees** view (toolbar, ⌘⌥4) lists every worktree with its state, diff against main, CI and last activity. Enter opens the diff to comment on lines, **A**/**R** approve or request changes, and **M** lands the branch (rebase, merge or squash) and removes the worktree and branch, after you confirm. **Start agent** (**N**) covers the start too: type a task, pick the agent and how many, and fuji creates a branch and worktree for each, runs the agent there in its terminal, herdr, tmux or a command of yours, and connects it to the board. For many agents and people at once, each worktree can have an assignee, an estimate in points and a cycle (a time box like a sprint) with its progress, and the same board is tab `6` in fuji-tui. Agents report their status and read your comments through fuji's MCP server (Start agent connects it; for agents you start yourself):
 
 ```sh
 claude mcp add fuji -- fuji mcp
@@ -137,7 +137,7 @@ cargo install --path crates/tui   # install the fuji-tui binary
 
 From the release after 1.0.0, every Fuji download contains `fuji-tui` (in `Fuji.app/Contents/MacOS`, the Linux packages and the Windows installer), and Fuji's updater keeps it up to date. **Settings ▸ General ▸ Install Command Line Tools** (or **Install Command Line Tools…** in the menu) puts `fuji` and `fuji-tui` launchers in `/usr/local/bin` on Mac or `~/.local/bin` on Linux; on Windows the installer's “Add fuji to PATH” option covers both. Those releases also have `fuji-tui-<version>-<os>-<arch>` archives on their own (the Mac build is signed and notarized). v1.0.0 doesn't have any of this yet.
 
-Tabs: `1` Log (graph, commit details, checkout/branch/tag/merge/rebase/revert/cherry-pick), `2` Status (stage/unstage whole files, by hunk or by line, commit/amend, conflict ours/theirs), `3` Branches, `4` Stash, `5` Worktrees, `6` Board (the worktree board: review, approve, assign, estimate, cycles, land). `f`/`p`/`P` fetch/pull/push, `z`/`Z` undo/redo, `?` shows all keys. Status uses letters and symbols (`M A D ?`, `+ -`, `↑↓`), not just red/green. `NO_COLOR=1` turns colour off.
+Tabs: `1` Log (graph, commit details, checkout/branch/tag/merge/rebase/revert/cherry-pick), `2` Status (stage/unstage whole files, by hunk or by line, commit/amend, conflict ours/theirs), `3` Branches, `4` Stash, `5` Worktrees, `6` Board (the worktree board: start agents, review, approve, assign, estimate, cycles, land). `f`/`p`/`P` fetch/pull/push, `z`/`Z` undo/redo, `?` shows all keys. Status uses letters and symbols (`M A D ?`, `+ -`, `↑↓`), not just red/green. `NO_COLOR=1` turns colour off.
 
 ## Test
 

@@ -95,7 +95,7 @@ Diff mode **Syntax** (diff ตาม syntax ของภาษา) ใช้ [di
 
 ### Worktree board และ agent
 
-ถ้ารัน AI agent แยก git worktree ละตัว หน้า **Worktrees** (toolbar, ⌘⌥4) จะแสดงทุก worktree พร้อมสถานะ, diff เทียบ main, CI และ activity ล่าสุด กด Enter เปิด diff เพื่อ comment ทีละบรรทัด **A**/**R** approve หรือขอให้แก้ และ **M** land branch (rebase, merge หรือ squash) แล้วลบ worktree กับ branch หลังจากกดยืนยัน รองรับ agent และคนหลายคนทำงานพร้อมกัน: แต่ละ worktree มี assignee, estimate เป็น point และ cycle (ช่วงเวลาแบบ sprint) พร้อม progress และ board เดียวกันอยู่ที่ tab `6` ใน fuji-tui agent รายงานสถานะและอ่าน comment ผ่าน MCP server ของ fuji:
+ถ้ารัน AI agent แยก git worktree ละตัว หน้า **Worktrees** (toolbar, ⌘⌥4) จะแสดงทุก worktree พร้อมสถานะ, diff เทียบ main, CI และ activity ล่าสุด กด Enter เปิด diff เพื่อ comment ทีละบรรทัด **A**/**R** approve หรือขอให้แก้ และ **M** land branch (rebase, merge หรือ squash) แล้วลบ worktree กับ branch หลังจากกดยืนยัน ส่วนขาเริ่มงานใช้ **Start agent** (**N**): พิมพ์ task เลือก agent และจำนวน แล้ว fuji จะสร้าง branch กับ worktree ให้ agent ละชุด รัน agent ใน terminal ของ fuji, herdr, tmux หรือคำสั่งของคุณเอง และต่อเข้ากับ board ให้ รองรับ agent และคนหลายคนทำงานพร้อมกัน: แต่ละ worktree มี assignee, estimate เป็น point และ cycle (ช่วงเวลาแบบ sprint) พร้อม progress และ board เดียวกันอยู่ที่ tab `6` ใน fuji-tui agent รายงานสถานะและอ่าน comment ผ่าน MCP server ของ fuji (Start agent ต่อให้เอง ส่วน agent ที่เริ่มเองให้ใช้):
 
 ```sh
 claude mcp add fuji -- fuji mcp
@@ -137,7 +137,7 @@ cargo install --path crates/tui   # ติดตั้ง binary fuji-tui
 
 ตั้งแต่ release หลัง 1.0.0 ไฟล์ download ของ Fuji ทุกแบบมี `fuji-tui` อยู่ข้างใน (`Fuji.app/Contents/MacOS`, package ของ Linux และ installer ของ Windows) และ updater ของ Fuji อัปเดตให้ด้วย **Settings ▸ General ▸ Install Command Line Tools** (หรือ **Install Command Line Tools…** ในเมนู) ติดตั้ง launcher `fuji` กับ `fuji-tui` ไว้ที่ `/usr/local/bin` บน Mac หรือ `~/.local/bin` บน Linux ส่วน Windows ใช้ตัวเลือก “Add fuji to PATH” ของ installer ได้ทั้งสองตัว release เหล่านั้นมีไฟล์ `fuji-tui-<version>-<os>-<arch>` แยกด้วย (build ของ Mac signed และ notarized) v1.0.0 ยังไม่มี
 
-Tab: `1` Log (graph, รายละเอียด commit, checkout/branch/tag/merge/rebase/revert/cherry-pick), `2` Status (stage/unstage ทั้งไฟล์, ทีละ hunk หรือทีละบรรทัด, commit/amend, conflict ours/theirs), `3` Branches, `4` Stash, `5` Worktrees, `6` Board (worktree board: review, approve, assign, estimate, cycle, land) กด `f`/`p`/`P` fetch/pull/push, `z`/`Z` undo/redo, `?` ดู key ทั้งหมด Status ใช้ตัวอักษรและสัญลักษณ์ (`M A D ?`, `+ -`, `↑↓`) ไม่ได้ใช้แค่สีแดง/เขียว `NO_COLOR=1` ปิดสี
+Tab: `1` Log (graph, รายละเอียด commit, checkout/branch/tag/merge/rebase/revert/cherry-pick), `2` Status (stage/unstage ทั้งไฟล์, ทีละ hunk หรือทีละบรรทัด, commit/amend, conflict ours/theirs), `3` Branches, `4` Stash, `5` Worktrees, `6` Board (worktree board: start agent, review, approve, assign, estimate, cycle, land) กด `f`/`p`/`P` fetch/pull/push, `z`/`Z` undo/redo, `?` ดู key ทั้งหมด Status ใช้ตัวอักษรและสัญลักษณ์ (`M A D ?`, `+ -`, `↑↓`) ไม่ได้ใช้แค่สีแดง/เขียว `NO_COLOR=1` ปิดสี
 
 ## Test
 

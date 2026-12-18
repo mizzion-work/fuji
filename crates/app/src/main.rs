@@ -156,7 +156,7 @@ fn run_mcp(rest: &[std::ffi::OsString]) -> i32 {
         }
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let server = git_core::board_mcp::Server::new(cwd, env!("CARGO_PKG_VERSION"));
+    let server = git_core::board_mcp::Server::from_env(cwd, env!("CARGO_PKG_VERSION"));
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     match server.serve(stdin.lock(), stdout.lock()) {

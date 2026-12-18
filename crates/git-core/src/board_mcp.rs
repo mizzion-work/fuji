@@ -36,6 +36,9 @@ each comment with reply_to_comment. You can't merge or delete anything through t
 pub struct Server {
     cwd: PathBuf,
     version: String,
+    /// The agent's name when `report_status` gives none (`FUJI_AGENT`,
+    /// set by the board's Start agent).
+    agent: Option<String>,
 }
 
 impl Server {
@@ -43,7 +46,21 @@ impl Server {
         Self {
             cwd,
             version: version.into(),
+            agent: None,
         }
+    }
+
+    /// Names the agent for reports that don't name themselves.
+    pub fn with_agent(mut self, agent: Option<String>) -> Self {
+        self.agent = agent
+            .map(|a| a.trim().chars().take(40).collect::<String>())
+            .filter(|a| !a.is_empty());
+        self
+    }
+
+    /// [`Server::new`] named by `FUJI_AGENT`, as `fuji mcp` runs it.
+    pub fn from_env(cwd: PathBuf, version: impl Into<String>) -> Self {
+        Self::new(cwd, version).with_agent(std::env::var("FUJI_AGENT").ok())
     }
 
     /// Reads requests from `input` until it ends, answering on `output`.
@@ -140,7 +157,7 @@ impl Server {
         let here = Here::find(&dir)?;
         match name {
             "board_status" => here.status(),
-            "report_status" => here.report(args),
+            "report_status" => here.report(args, self.agent.as_deref()),
             "get_review_comments" => here.comments(
                 args.get("include_resolved")
                     .and_then(Value::as_bool)
@@ -352,7 +369,7 @@ impl Here {
         Ok(out)
     }
 
-    fn report(&self, args: &Value) -> Result<String, String> {
+    fn report(&self, args: &Value, default_agent: Option<&str>) -> Result<String, String> {
         let state = args
             .get("status")
             .and_then(Value::as_str)
@@ -371,7 +388,8 @@ impl Here {
         }
         let agent = text_arg(args, "agent", 40)
             .map(|a| a.trim().to_string())
-            .filter(|a| !a.is_empty());
+            .filter(|a| !a.is_empty())
+            .or_else(|| default_agent.map(str::to_string));
         let head = self.head();
         let key = self.key.clone();
         board_store::update(&self.repo.common_dir, |d| {
@@ -725,6 +743,27 @@ mod tests {
         assert!(
             s.call("reply_to_comment", &json!({"id": 9, "body": "x"}))
                 .is_err()
+        );
+        drop(t);
+    }
+
+    #[test]
+    fn started_agents_report_under_their_own_name() {
+        let (t, wt) = setup();
+        let s = Server::new(wt.clone(), "0").with_agent(Some(" claude-x ".into()));
+        s.call("report_status", &json!({"status": "working"}))
+            .unwrap();
+        let common = Repo::open(&wt).unwrap().common_dir;
+        let d = board_store::load(&common).unwrap();
+        assert_eq!(
+            d.items.get("agent/x").and_then(|m| m.assignee.as_deref()),
+            Some("claude-x")
+        );
+        assert!(
+            Server::new(wt, "0")
+                .with_agent(Some("  ".into()))
+                .agent
+                .is_none()
         );
         drop(t);
     }

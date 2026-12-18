@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
 use git_core::board::{self, BoardEntry, LandMethod, LandOutcome};
+use git_core::board_agent::{self, Launcher, ShellKind};
 use git_core::board_store::{
     self, Actor, BoardData, LandedRecord, MemberKind, Priority, ReviewMark, Status, Verdict,
 };
@@ -35,6 +36,55 @@ pub enum BoardLine {
         points: u32,
     },
     Item(usize),
+}
+
+/// Where fuji-tui can run a started agent (it has no built-in terminal).
+const TUI_LAUNCHERS: [Launcher; 3] = [Launcher::Herdr, Launcher::Tmux, Launcher::Custom];
+
+/// Start agent's choices so far.
+#[derive(Debug, Clone)]
+pub struct StartDraft {
+    task: String,
+    profile: board_agent::Profile,
+    branch: String,
+    count: usize,
+    launcher: Launcher,
+    custom: String,
+    main_workdir: PathBuf,
+}
+
+/// The status line after Start agent, or why every agent failed.
+pub fn start_message(started: &[board_agent::Started]) -> Result<String, String> {
+    let ok: Vec<String> = started
+        .iter()
+        .filter_map(|s| {
+            s.outcome
+                .as_ref()
+                .ok()
+                .map(|w| format!("{} ({w})", s.agent))
+        })
+        .collect();
+    let failed: Vec<String> = started
+        .iter()
+        .filter_map(|s| {
+            s.outcome
+                .as_ref()
+                .err()
+                .map(|e| format!("{}: {e}", s.agent))
+        })
+        .collect();
+    match (ok.is_empty(), failed.is_empty()) {
+        (_, true) => Ok(format!("Started {}", ok.join(", "))),
+        (true, false) => Err(format!(
+            "Created the worktrees but couldn't start the agents: {}",
+            failed.join("; ")
+        )),
+        (false, false) => Ok(format!(
+            "Started {}; couldn't start {}",
+            ok.join(", "),
+            failed.join("; ")
+        )),
+    }
 }
 
 /// What a full load brings back.
@@ -400,6 +450,7 @@ impl App {
             KeyCode::Char('v') => self.board_view_menu(),
             KeyCode::Char('B') => self.board_base_prompt(),
             KeyCode::Char('Y') => self.board_cycle_menu(),
+            KeyCode::Char('n') => self.start_agent_task(),
             _ => {
                 let Some(row) = self.board.selected_row().cloned() else {
                     return false;
@@ -675,6 +726,257 @@ impl App {
         self.board.view = v;
         self.board.rebuild();
         self.update_board_diff(false);
+    }
+
+    // ----------------------------------------------------- start agent
+
+    /// Start agent, step 1: the task (the agent's first prompt).
+    fn start_agent_task(&mut self) {
+        let prefs = board_agent::LaunchPrefs::load();
+        let launchers: Vec<Launcher> = TUI_LAUNCHERS
+            .into_iter()
+            .filter(|l| l.available())
+            .collect();
+        let launcher = prefs
+            .launcher
+            .filter(|l| launchers.contains(l))
+            .unwrap_or_else(|| Launcher::default_for(false));
+        let main_workdir = self
+            .worktrees
+            .iter()
+            .find(|w| w.is_main)
+            .map(|w| w.path.clone())
+            .unwrap_or_else(|| self.repo.workdir.clone());
+        let draft = StartDraft {
+            task: String::new(),
+            profile: prefs.profiles.first().cloned().unwrap_or_default(),
+            branch: String::new(),
+            count: 1,
+            launcher,
+            custom: prefs.custom.clone(),
+            main_workdir,
+        };
+        self.modal = Some(Modal::input(
+            "Start agent: the task",
+            "the agent's first prompt; Enter goes on",
+            "",
+            move |app: &mut App, task: String| {
+                let task = task.trim().to_string();
+                if task.is_empty() {
+                    app.toast_warn("Start agent needs a task");
+                    return;
+                }
+                let branch = board_agent::auto_branch(&task, board_store::now());
+                app.start_agent_profile(
+                    StartDraft {
+                        task,
+                        branch,
+                        ..draft
+                    },
+                    prefs.profiles,
+                );
+            },
+        ));
+    }
+
+    /// Step 2: which agent (skipped when there is one profile).
+    fn start_agent_profile(&mut self, draft: StartDraft, profiles: Vec<board_agent::Profile>) {
+        if profiles.len() <= 1 {
+            return self.start_agent_count(draft);
+        }
+        let items = profiles
+            .into_iter()
+            .take(9)
+            .enumerate()
+            .map(|(i, p)| {
+                let key = char::from_digit(i as u32 + 1, 10).unwrap_or('?');
+                let label = format!("{} ({})", p.name, p.command);
+                let d = StartDraft {
+                    profile: p,
+                    ..draft.clone()
+                };
+                MenuItem::new(key, label, move |app: &mut App| app.start_agent_count(d))
+            })
+            .collect();
+        self.modal = Some(Modal::menu("Start agent: which agent", items));
+    }
+
+    /// Step 3: how many agents get the task.
+    fn start_agent_count(&mut self, draft: StartDraft) {
+        let items = (1..=board_agent::MAX_AGENTS)
+            .map(|n| {
+                let key = char::from_digit(n as u32, 10).unwrap_or('?');
+                let label = if n == 1 {
+                    "1 agent".to_string()
+                } else {
+                    format!("{n} agents, one worktree each")
+                };
+                let d = StartDraft {
+                    count: n,
+                    ..draft.clone()
+                };
+                MenuItem::new(key, label, move |app: &mut App| app.start_agent_branch(d))
+            })
+            .collect();
+        self.modal = Some(Modal::menu("Start agent: how many", items));
+    }
+
+    /// Step 4: the branch (the suggestion can be edited).
+    fn start_agent_branch(&mut self, draft: StartDraft) {
+        let hint = if draft.count > 1 {
+            "a new branch; -1, -2… are added for each agent"
+        } else {
+            "a new branch for the agent"
+        };
+        let initial = draft.branch.clone();
+        self.modal = Some(Modal::input(
+            "Start agent: branch",
+            hint,
+            initial,
+            move |app: &mut App, branch: String| {
+                let branch = branch.trim().to_string();
+                if branch.is_empty() {
+                    app.toast_warn("Start agent needs a branch name");
+                    return;
+                }
+                app.start_agent_launcher(StartDraft { branch, ..draft });
+            },
+        ));
+    }
+
+    /// Step 5: where it runs. The one already used comes first.
+    fn start_agent_launcher(&mut self, draft: StartDraft) {
+        let mut launchers: Vec<Launcher> = TUI_LAUNCHERS
+            .into_iter()
+            .filter(|l| l.available())
+            .collect();
+        launchers.sort_by_key(|l| *l != draft.launcher);
+        let items = launchers
+            .into_iter()
+            .map(|l| {
+                let (key, label) = match l {
+                    Launcher::Herdr => (
+                        'h',
+                        "herdr: a new workspace per agent (herdr must be running)",
+                    ),
+                    Launcher::Tmux => ('t', "tmux: a new window, or a detached session"),
+                    _ => ('c', "custom command…"),
+                };
+                let d = StartDraft {
+                    launcher: l,
+                    ..draft.clone()
+                };
+                MenuItem::new(key, label, move |app: &mut App| {
+                    if l == Launcher::Custom {
+                        app.start_agent_custom(d)
+                    } else {
+                        app.start_agent_confirm(d)
+                    }
+                })
+            })
+            .collect();
+        self.modal = Some(Modal::menu("Start agent: run in", items));
+    }
+
+    fn start_agent_custom(&mut self, draft: StartDraft) {
+        let initial = draft.custom.clone();
+        self.modal = Some(Modal::input(
+            "Start agent: custom command",
+            "{path} {branch} {name} {command} are filled in",
+            initial,
+            move |app: &mut App, custom: String| {
+                if !custom.contains("{command}") {
+                    app.toast_warn("The custom command needs {command}");
+                    return;
+                }
+                app.start_agent_confirm(StartDraft { custom, ..draft });
+            },
+        ));
+    }
+
+    /// Step 6: what will happen, then Start.
+    fn start_agent_confirm(&mut self, draft: StartDraft) {
+        let plans = board_agent::plans(
+            &draft.main_workdir,
+            &draft.branch,
+            draft.count,
+            &draft.profile.command,
+        );
+        let mcp = board_agent::mcp_program();
+        let first = plans.first().cloned();
+        let command = first.as_ref().map(|p| {
+            let m = mcp
+                .as_ref()
+                .filter(|_| board_agent::agent_kind(&draft.profile.command).is_some())
+                .map(|f| board_agent::Mcp {
+                    fuji: f.clone(),
+                    config: board_agent::agents_dir(&self.repo.common_dir)
+                        .join(format!("{}.mcp.json", p.agent)),
+                });
+            board_agent::agent_command(
+                &draft.profile.command,
+                &draft.task,
+                &p.agent,
+                m.as_ref(),
+                ShellKind::native(),
+            )
+        });
+        let mut body = format!(
+            "{} × {} in {}, based on {}.\n",
+            draft.count,
+            draft.profile.name,
+            draft.launcher.label(),
+            self.board.base
+        );
+        for p in &plans {
+            body += &format!("\n{}  →  {}", p.branch, p.path.display());
+        }
+        if let Some(c) = &command {
+            body += &format!("\n\n$ {c}");
+        }
+        if board_agent::agent_kind(&draft.profile.command).is_some() {
+            body += "\n\nfuji's MCP server is connected, so the agent reports on the board.";
+        }
+        let req = board_agent::Request {
+            repo: self.repo.workdir.clone(),
+            task: draft.task.clone(),
+            profile: draft.profile.clone(),
+            branch: draft.branch.clone(),
+            base: self.board.base.clone(),
+            count: draft.count,
+            launcher: draft.launcher,
+            custom: draft.custom.clone(),
+            mcp,
+            shell: ShellKind::native(),
+            me: self.board.me.clone(),
+        };
+        let first_key = first.map(|p| p.branch);
+        self.modal = Some(Modal::confirm(
+            "Start agent",
+            body,
+            "Start",
+            move |app: &mut App| {
+                if let Some(path) = board_agent::config_path()
+                    && let Err(e) = board_agent::remember_launcher(&path, req.launcher, &req.custom)
+                {
+                    app.toast_warn(format!("Couldn't save the launcher choice: {e}"));
+                }
+                if let Some(k) = first_key {
+                    app.board.selected = Some(k);
+                }
+                let label = if req.count == 1 {
+                    "Start agent".to_string()
+                } else {
+                    format!("Start {} agents", req.count)
+                };
+                app.run(label, OpTag::Other, false, move |_ctx| {
+                    let started = board_agent::start(&req)?;
+                    start_message(&started)
+                        .map(OpOk::msg)
+                        .map_err(OpError::from)
+                })
+            },
+        ));
     }
 
     fn board_base_prompt(&mut self) {
@@ -1130,4 +1432,36 @@ pub fn cycle_line(b: &BoardState, width: usize) -> Line<'static> {
         Span::styled("░".repeat(bar_w - filled), theme::faint()),
         Span::styled(tail, theme::dim()),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn started(agent: &str, outcome: Result<&str, &str>) -> board_agent::Started {
+        board_agent::Started {
+            key: format!("agent/{agent}"),
+            path: PathBuf::from("/w"),
+            agent: agent.into(),
+            command: "claude".into(),
+            outcome: outcome.map(str::to_string).map_err(str::to_string),
+        }
+    }
+
+    #[test]
+    fn start_message_says_who_started_and_who_did_not() {
+        assert_eq!(
+            start_message(&[started("a", Ok("herdr pane p1"))]).unwrap(),
+            "Started a (herdr pane p1)"
+        );
+        assert_eq!(
+            start_message(&[started("a", Ok("tmux %1")), started("b", Err("no tmux"))]).unwrap(),
+            "Started a (tmux %1); couldn't start b: no tmux"
+        );
+        let err = start_message(&[started("b", Err("no tmux"))]).unwrap_err();
+        assert!(
+            err.contains("Created the worktrees") && err.contains("b: no tmux"),
+            "{err}"
+        );
+    }
 }

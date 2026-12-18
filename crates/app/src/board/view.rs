@@ -491,6 +491,19 @@ impl WorktreeBoard {
                         ),
                     )
                     .child(
+                        Button::new("bv-start-agent")
+                            .xsmall()
+                            .primary()
+                            .icon(IconName::Plus)
+                            .label("Start agent")
+                            .tooltip("New worktree + branch per agent, run it, connect MCP (N)")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.open_start_agent(window, cx)
+                                }),
+                            ),
+                    )
+                    .child(
                         Button::new("bv-save-view")
                             .xsmall()
                             .ghost()
@@ -723,7 +736,8 @@ impl WorktreeBoard {
                 "No worktrees besides this one",
                 Some(
                     "Each coding agent works in its own git worktree; they show up here. \
-                     Create one with `git worktree add ../name -b name`."
+                     Press N (Start agent) to give a task to one or more agents, or create a \
+                     worktree with `git worktree add ../name -b name`."
                         .into(),
                 ),
                 cx,
