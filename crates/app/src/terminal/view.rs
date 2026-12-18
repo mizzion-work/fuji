@@ -28,11 +28,12 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hsla, InputHandler,
-    InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement as _, Pixels, Point, Render,
-    ScrollEvent, ShapedLine, SharedString, StrikethroughStyle, Style, Styled as _, Task, TextAlign,
-    TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, outline, point, px, relative, size,
+    ExternalPaths, FocusHandle, Focusable, Font, FontStyle, FontWeight, GlobalElementId, Hsla,
+    InputHandler, InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement as _, Pixels, Point,
+    Render, ScrollEvent, ShapedLine, SharedString, StrikethroughStyle, Style, Styled as _, Task,
+    TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill, outline, point, px,
+    relative, size,
 };
 
 use super::agent_events::AgentSignal;
@@ -317,6 +318,18 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Files dropped from Finder or the desktop: their quoted paths are
+    /// pasted, as a normal terminal does, so an agent can attach an image.
+    fn on_file_drop(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        if paths.paths().is_empty() {
+            return;
+        }
+        window.focus(&self.focus_handle, cx);
+        self.acknowledge(cx);
+        let text = super::keys::dropped_paths_text(paths.paths(), cfg!(windows));
+        self.paste_text(&text, cx);
+    }
+
     /// Keys the terminal sends itself; printable text is left to the input
     /// handler (see `ime.rs` for the rule).
     fn on_key_down(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -532,6 +545,7 @@ impl Render for TerminalView {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_scroll(cx.listener(Self::on_scroll))
+            .on_drop(cx.listener(Self::on_file_drop))
             .child(TerminalElement { view: cx.entity() })
             .when_some(exit, |d, exit| {
                 let text = if exit.success() {

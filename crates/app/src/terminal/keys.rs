@@ -206,6 +206,48 @@ pub fn paste_bytes(text: &str, bracketed: bool) -> Vec<u8> {
     }
 }
 
+/// What a file drop types: each path quoted for the shell, separated and
+/// followed by a space (as Terminal.app, iTerm2 and Ghostty do), so an agent
+/// such as Claude Code sees a path it can attach.
+pub fn dropped_paths_text<P: AsRef<std::path::Path>>(paths: &[P], windows: bool) -> String {
+    let mut out = String::new();
+    for p in paths {
+        out.push_str(&quote_path(&p.as_ref().to_string_lossy(), windows));
+        out.push(' ');
+    }
+    out
+}
+
+/// One path quoted for the shell. Unix: backslash before every ASCII
+/// character the shell treats specially (non-ASCII letters such as Thai stay
+/// as they are); a path with control characters goes in single quotes, since
+/// a backslash before a newline would join lines. Windows: double quotes
+/// when the path holds a space or a character cmd/PowerShell treat specially.
+fn quote_path(path: &str, windows: bool) -> String {
+    if windows {
+        let plain = path
+            .chars()
+            .all(|c| !c.is_whitespace() && !"&()[]{}^=;!'+,`~$@#%".contains(c));
+        return if plain || path.is_empty() {
+            path.to_string()
+        } else {
+            format!("\"{path}\"")
+        };
+    }
+    if path.chars().any(char::is_control) {
+        return format!("'{}'", path.replace('\'', "'\\''"));
+    }
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        let safe = !c.is_ascii() || c.is_ascii_alphanumeric() || "_-./,:@+%=".contains(c);
+        if !safe {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -368,5 +410,22 @@ mod tests {
             paste_bytes("x\x1b[201~y", true),
             b"\x1b[200~xy\x1b[201~".to_vec()
         );
+    }
+
+    #[test]
+    fn dropped_paths_are_shell_quoted() {
+        let t = |p: &[&str]| dropped_paths_text(p, false);
+        assert_eq!(t(&["/tmp/shot.png"]), "/tmp/shot.png ");
+        assert_eq!(
+            t(&["/Users/mee/Desktop/Screen Shot (1).png"]),
+            "/Users/mee/Desktop/Screen\\ Shot\\ \\(1\\).png "
+        );
+        assert_eq!(t(&["/a/it's & $x"]), "/a/it\\'s\\ \\&\\ \\$x ");
+        assert_eq!(t(&["/รูป/ภาพ.png"]), "/รูป/ภาพ.png ");
+        assert_eq!(t(&["/a", "/b c"]), "/a /b\\ c ");
+        assert_eq!(t(&["/a\nb'c"]), "'/a\nb'\\''c' ");
+        let w = |p: &[&str]| dropped_paths_text(p, true);
+        assert_eq!(w(&["C:\\img.png"]), "C:\\img.png ");
+        assert_eq!(w(&["C:\\My Pics\\a.png"]), "\"C:\\My Pics\\a.png\" ");
     }
 }

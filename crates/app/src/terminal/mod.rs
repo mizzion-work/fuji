@@ -98,6 +98,13 @@ pub fn key_bindings() -> Vec<KeyBinding> {
             Some("RepoView"),
         ),
     ];
+    // Tab and Shift+Tab belong to the shell or agent (completion, Claude
+    // Code's mode switch), not to moving focus between panes.
+    bindings.extend(
+        ["tab", "shift-tab"]
+            .into_iter()
+            .map(|key| KeyBinding::new(key, gpui_kit::NoAction, Some("Terminal"))),
+    );
     if !mac {
         bindings.extend(
             SHELL_KEYS
@@ -244,4 +251,35 @@ pub fn repo_view_actions(el: Div, cx: &mut Context<RepoView>) -> Div {
         let panel = rv.terminal_panel().clone();
         panel.update(cx, |p, cx| p.toggle_agents(cx));
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{KeyBinding, KeyContext, Keymap, Keystroke, actions};
+
+    actions!(terminal_keys_test, [RootTab, RootTabPrev]);
+
+    /// gpui-kit's Root binds Tab/Shift+Tab to "focus the next control"; inside
+    /// a terminal they must reach the shell or agent instead.
+    #[test]
+    fn tab_and_shift_tab_are_not_taken_from_a_focused_terminal() {
+        let mut bindings = vec![
+            KeyBinding::new("tab", RootTab, Some("Root")),
+            KeyBinding::new("shift-tab", RootTabPrev, Some("Root")),
+        ];
+        bindings.extend(super::key_bindings());
+        let keymap = Keymap::new(bindings);
+        let stack = |names: &[&str]| -> Vec<KeyContext> {
+            names.iter().map(|n| KeyContext::parse(n).unwrap()).collect()
+        };
+        let in_terminal = stack(&["Root", "Workspace", "RepoView", "TerminalPanel", "Terminal"]);
+        let elsewhere = stack(&["Root", "Workspace", "RepoView"]);
+        for key in ["tab", "shift-tab"] {
+            let input = [Keystroke::parse(key).unwrap()];
+            let (taken, _) = keymap.bindings_for_input(&input, &in_terminal);
+            assert!(taken.is_empty(), "{key} is taken from the terminal");
+            let (taken, _) = keymap.bindings_for_input(&input, &elsewhere);
+            assert_eq!(taken.len(), 1, "{key} still moves focus outside the terminal");
+        }
+    }
 }
