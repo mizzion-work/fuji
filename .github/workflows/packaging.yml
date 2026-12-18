@@ -92,13 +92,35 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
           $unins = Join-Path $env:LOCALAPPDATA 'Programs\Fuji\unins000.exe'
           Start-Process $unins -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
+      # winget's default mode passes /SILENT (a progress window) instead of
+      # /VERYSILENT. Try that here too, so a hang in it shows up with the log.
+      - name: Installer with a progress window (/SILENT)
+        shell: pwsh
+        timeout-minutes: 4
+        continue-on-error: true
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'fuji-setup.exe'
+          $log = Join-Path $env:RUNNER_TEMP 'fuji-setup-silent.log'
+          $switches = '/SP- /SILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /TASKS="addtopath" /LOG="' + $log + '"'
+          $p = Start-Process $setup -ArgumentList $switches -PassThru
+          $done = $p.WaitForExit(120000)
+          Get-Content $log -ErrorAction SilentlyContinue | Select-Object -Last 25
+          if (-not $done) {
+            Get-Process | Where-Object { $_.ProcessName -like "*setup*" -or $_.ProcessName -like "*.tmp" -or $_.ProcessName -eq "fuji" } | Format-Table Id, ProcessName, MainWindowTitle
+            Get-Process | Where-Object { $_.ProcessName -like "*setup*" -or $_.ProcessName -like "*.tmp" } | Stop-Process -Force
+            throw "installer with /SILENT still running after 2 minutes"
+          }
+          $unins = Join-Path $env:LOCALAPPDATA 'Programs\Fuji\unins000.exe'
+          if (Test-Path $unins) { Start-Process $unins -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait }
       - name: Install from the manifest
         shell: pwsh
         timeout-minutes: 8
         run: |
           winget settings --enable LocalManifestFiles
           # git is already on the runner; the Git.Git dependency is checked by validate.
-          winget install --manifest packaging/winget --skip-dependencies `
+          # --silent is what scripted installs use (/VERYSILENT); the step above
+          # covers winget's default /SILENT.
+          winget install --manifest packaging/winget --skip-dependencies --silent `
             --accept-package-agreements --accept-source-agreements --disable-interactivity --verbose-logs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: winget and installer logs
@@ -107,6 +129,8 @@ jobs:
         run: |
           Get-ChildItem -Recurse "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir" -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime | Select-Object -Last 3 | ForEach-Object { "== $($_.FullName)"; Get-Content $_.FullName -Tail 80 }
+          Get-ChildItem "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir" -Filter 'WinGet-mizzion-work.Fuji*' -ErrorAction SilentlyContinue |
+            ForEach-Object { "== $($_.FullName)"; Get-Content $_.FullName -Tail 60 }
           Get-ChildItem $env:TEMP -Filter 'Setup Log*.txt' -ErrorAction SilentlyContinue | ForEach-Object { "== $($_.FullName)"; Get-Content $_.FullName -Tail 60 }
       - name: Check files and PATH
         shell: pwsh
