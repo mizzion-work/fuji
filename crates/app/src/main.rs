@@ -13,6 +13,7 @@
 
 mod a11y;
 mod actions;
+mod agent_chat;
 mod app_icon;
 mod askpass;
 mod background_fetch;

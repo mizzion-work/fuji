@@ -46,7 +46,7 @@ pub use profiles::{
     CursorStylePref, FONT_SIZES, SCROLLBACK_CHOICES, TerminalConfigStore, init_terminal_config,
     terminal_config, update_terminal_config,
 };
-pub use session::login_shell;
+pub use session::{login_shell, shell_argv};
 
 gpui_kit::actions!(
     terminal,
@@ -61,6 +61,7 @@ gpui_kit::actions!(
         PreviousTerminalTab,
         ShowAgents,
         ToggleAgentSplit,
+        ToggleAgentChat,
     ]
 );
 
@@ -95,6 +96,11 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(
             crate::ui::sk("secondary-shift-d"),
             ToggleAgentSplit,
+            Some("RepoView"),
+        ),
+        KeyBinding::new(
+            crate::ui::sk("secondary-shift-j"),
+            ToggleAgentChat,
             Some("RepoView"),
         ),
     ];
@@ -157,6 +163,11 @@ pub fn commands() -> Vec<CommandEntry> {
             category: "Terminal",
             name: "Toggle Terminal and Live Diff Split",
             action: || Box::new(ToggleAgentSplit),
+        },
+        CommandEntry {
+            category: "Terminal",
+            name: "Toggle Agent Chat and Live Diff",
+            action: || Box::new(ToggleAgentChat),
         },
     ]
 }
@@ -245,6 +256,9 @@ pub fn repo_view_actions(el: Div, cx: &mut Context<RepoView>) -> Div {
     .on_action(cx.listener(|rv, _: &ToggleAgentSplit, window, cx| {
         let on = !rv.agent_split();
         rv.set_agent_split(on, window, cx);
+    }))
+    .on_action(cx.listener(|rv, _: &ToggleAgentChat, window, cx| {
+        rv.toggle_agent_chat(window, cx);
     }))
     .on_action(cx.listener(|rv, _: &ShowAgents, _, cx| {
         rv.set_terminal_visible(true, cx);

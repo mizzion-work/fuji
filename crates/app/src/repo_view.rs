@@ -202,6 +202,10 @@ pub struct RepoView {
     /// active tab runs in, in place of the usual panes.
     agent_split: bool,
     live_diff: Entity<crate::live_diff::LiveDiffPane>,
+    /// The agent chat, shown in the split in place of the terminal when
+    /// `chat_shown`.
+    chat: Entity<crate::agent_chat::AgentChatPane>,
+    chat_shown: bool,
     /// The agent split's sizes.
     split_layout: Entity<ResizableState>,
     center: CenterMode,
@@ -322,12 +326,39 @@ impl RepoView {
         let board = cx.new(|cx| crate::board::WorktreeBoard::new(this.clone(), window, cx));
         let terminal = cx.new(|cx| TerminalPanel::new(this.clone(), window, cx));
         let live_diff = cx.new(|cx| crate::live_diff::LiveDiffPane::new(this.clone(), window, cx));
+        let workdir = repo.workdir.clone();
+        let chat =
+            cx.new(|cx| crate::agent_chat::AgentChatPane::new(this.clone(), workdir, window, cx));
         // The live diff follows the active terminal tab.
         cx.observe(&terminal, |this: &mut Self, _, cx| {
-            if this.agent_split {
+            if this.agent_split && !this.chat_shown {
                 this.update_live_target(cx);
             }
         })
+        .detach();
+        // ... or the chat's worktree.
+        cx.subscribe_in(
+            &chat,
+            window,
+            |this: &mut Self, _, ev: &crate::agent_chat::ChatEvent, window, cx| match ev {
+                crate::agent_chat::ChatEvent::Workdir => {
+                    if this.agent_split && this.chat_shown {
+                        this.update_live_target(cx);
+                    }
+                }
+                crate::agent_chat::ChatEvent::Reveal(path) => {
+                    let path = path.clone();
+                    this.live_diff.update(cx, |p, cx| p.reveal(path, cx));
+                }
+                crate::agent_chat::ChatEvent::ShowTerminal => {
+                    this.chat_shown = false;
+                    this.update_live_target(cx);
+                    let handle = this.terminal.read(cx).focus_target(cx);
+                    window.focus(&handle, cx);
+                    cx.notify();
+                }
+            },
+        )
         .detach();
 
         // File watching, debounced.
@@ -369,6 +400,8 @@ impl RepoView {
             detail_before_board: None,
             terminal,
             agent_split: false,
+            chat,
+            chat_shown: false,
             live_diff,
             split_layout: cx.new(|_| ResizableState::default()),
             center: CenterMode::Graph,
@@ -464,6 +497,7 @@ impl RepoView {
             return;
         }
         self.agent_split = on;
+        self.chat_shown = false;
         if on {
             self.drawer = None;
             self.update_live_target(cx);
@@ -497,22 +531,61 @@ impl RepoView {
         }
     }
 
-    /// Points the live diff at the worktree the active terminal tab runs
-    /// in (the repository's own when no tab is open).
-    fn update_live_target(&mut self, cx: &mut Context<Self>) {
+    /// Whether the split shows the agent chat (else the terminal).
+    pub fn agent_chat_shown(&self) -> bool {
+        self.agent_split && self.chat_shown
+    }
+
+    /// Shows the agent chat beside the live diff, or leaves the split when
+    /// the chat is already showing.
+    pub fn toggle_agent_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.agent_chat_shown() {
+            self.set_agent_split(false, window, cx);
+            return;
+        }
+        // A chat not started yet works where the terminal does.
+        let root = self.terminal_root(cx);
+        self.chat.update(cx, |c, cx| {
+            if c.is_idle() {
+                c.set_workdir(root, cx);
+            }
+        });
+        if !self.agent_split {
+            self.set_agent_split(true, window, cx);
+        }
+        self.chat_shown = true;
+        self.update_live_target(cx);
+        self.chat.update(cx, |c, cx| c.start_if_idle(cx));
+        let handle = self.chat.read(cx).input_focus(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// The worktree the active terminal tab runs in (the repository's own
+    /// when no tab is open).
+    fn terminal_root(&self, cx: &App) -> PathBuf {
         let cwd = self.terminal.read(cx).active_cwd(cx);
-        let worktrees = &self.model.worktrees;
-        let root = cwd
-            .as_deref()
+        cwd.as_deref()
             .and_then(|cwd| {
-                worktrees
+                self.model
+                    .worktrees
                     .iter()
                     .filter(|w| cwd.starts_with(&w.path))
                     .max_by_key(|w| w.path.components().count())
                     .map(|w| w.path.clone())
             })
-            .unwrap_or_else(|| self.model.repo.workdir.clone());
-        let label = crate::terminal::worktree_label(worktrees, &root);
+            .unwrap_or_else(|| self.model.repo.workdir.clone())
+    }
+
+    /// Points the live diff at the chat's worktree when the chat shows,
+    /// else at the one the active terminal tab runs in.
+    fn update_live_target(&mut self, cx: &mut Context<Self>) {
+        let root = if self.chat_shown {
+            self.chat.read(cx).workdir().clone()
+        } else {
+            self.terminal_root(cx)
+        };
+        let label = crate::terminal::worktree_label(&self.model.worktrees, &root);
         self.live_diff.update(cx, |p, cx| p.watch(root, label, cx));
     }
 
@@ -1372,11 +1445,15 @@ impl RepoView {
     fn focus_panes(&self, cx: &App) -> Vec<(Pane, FocusHandle, &'static str)> {
         let mut out = Vec::new();
         if self.agent_split {
-            out.push((
-                Pane::Terminal,
-                self.terminal.read(cx).focus_target(cx),
-                "Terminal",
-            ));
+            out.push(if self.chat_shown {
+                (Pane::Terminal, self.chat.focus_handle(cx), "Agent chat")
+            } else {
+                (
+                    Pane::Terminal,
+                    self.terminal.read(cx).focus_target(cx),
+                    "Terminal",
+                )
+            });
             out.push((Pane::Center, self.live_diff.focus_handle(cx), "Live diff"));
             return out;
         }
@@ -1450,7 +1527,11 @@ impl RepoView {
                             Pane::Terminal,
                             &self.pane_regions[Pane::Terminal as usize],
                             rings[Pane::Terminal as usize],
-                            self.terminal.clone(),
+                            if self.chat_shown {
+                                self.chat.clone().into_any_element()
+                            } else {
+                                self.terminal.clone().into_any_element()
+                            },
                         ),
                         cx,
                     )),

@@ -76,6 +76,11 @@ pub struct TerminalConfig {
     pub board_launcher: Option<git_core::board_agent::Launcher>,
     /// The command line for Start agent's custom launcher.
     pub custom_launcher: String,
+    /// Agents the chat pane can start: each command speaks the Agent
+    /// Client Protocol on stdio.
+    pub chat_agents: Vec<AgentProfile>,
+    /// The chat agent picked last (its name).
+    pub chat_agent: String,
 }
 
 impl Default for TerminalConfig {
@@ -93,6 +98,8 @@ impl Default for TerminalConfig {
             agent_hooks: true,
             board_launcher: None,
             custom_launcher: String::new(),
+            chat_agents: default_chat_agents(),
+            chat_agent: String::new(),
         }
     }
 }
@@ -103,6 +110,20 @@ pub fn default_profiles() -> Vec<AgentProfile> {
         AgentProfile::new("Claude Code", "claude"),
         AgentProfile::new("Codex", "codex"),
         AgentProfile::new("Shell", ""),
+    ]
+}
+
+/// Agents with an Agent Client Protocol mode, for the chat pane. Claude
+/// Code and Codex speak it through adapters fetched by `npx`; Gemini CLI
+/// has it built in.
+pub fn default_chat_agents() -> Vec<AgentProfile> {
+    vec![
+        AgentProfile::new(
+            "Claude Code",
+            "npx -y @agentclientprotocol/claude-agent-acp",
+        ),
+        AgentProfile::new("Codex", "npx -y @agentclientprotocol/codex-acp"),
+        AgentProfile::new("Gemini CLI", "gemini --acp"),
     ]
 }
 
@@ -123,10 +144,25 @@ impl TerminalConfig {
         if cfg.profiles.is_empty() {
             cfg.profiles = default_profiles();
         }
+        cfg.chat_agents
+            .retain(|p| !p.name.trim().is_empty() && p.command().is_some());
+        if cfg.chat_agents.is_empty() {
+            cfg.chat_agents = default_chat_agents();
+        }
         if cfg.scrollback == 0 {
             cfg.scrollback = TerminalConfig::default().scrollback;
         }
         cfg
+    }
+
+    /// The chat agent picked last, else the first one.
+    pub fn chat_agent(&self) -> AgentProfile {
+        self.chat_agents
+            .iter()
+            .find(|p| p.name == self.chat_agent)
+            .or(self.chat_agents.first())
+            .cloned()
+            .unwrap_or_else(|| default_chat_agents().remove(0))
     }
 
     /// Launch profiles other than the plain shell (the ones Settings edits).
@@ -269,6 +305,22 @@ mod tests {
         let cfg = TerminalConfig::load_from(&path);
         assert_eq!(cfg.profiles, default_profiles());
         assert!(!cfg.option_as_meta);
+        assert_eq!(cfg.chat_agents, default_chat_agents());
+    }
+
+    #[test]
+    fn chat_agents_fill_in_and_pick() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("terminal.json");
+        // An older file without chat agents, or one with only blanks.
+        std::fs::write(&path, r#"{"chat_agents": [{"name": "x", "command": " "}]}"#).unwrap();
+        let mut cfg = TerminalConfig::load_from(&path);
+        assert_eq!(cfg.chat_agents, default_chat_agents());
+        assert_eq!(cfg.chat_agent().name, "Claude Code");
+        cfg.chat_agent = "Gemini CLI".into();
+        assert_eq!(cfg.chat_agent().command(), Some("gemini --acp".into()));
+        cfg.chat_agent = "Gone".into();
+        assert_eq!(cfg.chat_agent().name, "Claude Code");
     }
 
     #[test]

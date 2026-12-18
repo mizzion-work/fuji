@@ -229,6 +229,12 @@ impl LiveDiffPane {
         cx.notify();
     }
 
+    /// Shows `path` (relative to the worktree), as a click in the list
+    /// does: the chat's links to the files an agent edited.
+    pub fn reveal(&mut self, path: String, cx: &mut Context<Self>) {
+        self.pick(path, cx);
+    }
+
     fn pick(&mut self, path: String, cx: &mut Context<Self>) {
         // Reading a file: stop jumping away from it.
         self.follow = false;

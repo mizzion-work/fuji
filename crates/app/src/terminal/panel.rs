@@ -25,7 +25,7 @@ use super::status::{TabStatus, ago};
 use super::view::{TerminalView, TerminalViewEvent, ViewOptions, wake_channel};
 use super::{
     ClearTerminal, CloseTerminalTab, NewAgent, NewTerminal, NextTerminalTab, PreviousTerminalTab,
-    ShowAgents, ToggleAgentSplit,
+    ShowAgents, ToggleAgentChat, ToggleAgentSplit,
 };
 use crate::actions::ToggleTerminal;
 use crate::icons::IconName;
@@ -780,6 +780,21 @@ impl Render for TerminalPanel {
                     )
                     .on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(ToggleAgentSplit), cx);
+                    }),
+            )
+            .child(
+                Button::new("terminal-chat")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::MessageSquare))
+                    .label("Chat")
+                    .tooltip_with_action(
+                        "Chat with an agent beside a live diff of its worktree",
+                        &ToggleAgentChat,
+                        Some("RepoView"),
+                    )
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(ToggleAgentChat), cx);
                     }),
             )
             .child(
