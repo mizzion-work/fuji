@@ -1,0 +1,3 @@
+# apt (https://gitfuji.dev/apt): the index lives in /apt, the .deb files stay in
+# GitHub Releases. Packages entries point at /apt/pool/v<version>/<file>.
+/apt/pool/:tag/:file  https://github.com/mizzion-work/fuji/releases/download/:tag/:file  302

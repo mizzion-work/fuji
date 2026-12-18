@@ -1,0 +1,126 @@
+# Publishes the apt repository at https://gitfuji.dev/apt for a stable release:
+# builds the signed index with tools/apt-repo.sh, commits it to site/public/apt
+# (Cloudflare Pages deploys it), waits for it to go live and installs Fuji from
+# it on Ubuntu and Debian. Runs after each stable release (release.yml) and by
+# hand from the Actions tab (latest release unless a version is given).
+name: apt repository
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish, like 1.2.0 (default: the latest release)"
+        required: false
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+    secrets:
+      APT_SIGNING_KEY:
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apt-repo
+  cancel-in-progress: false
+
+env:
+  REPO_URL: https://gitfuji.dev/apt
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Version and key
+        id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_VERSION: ${{ inputs.version }}
+          HAS_KEY: ${{ secrets.APT_SIGNING_KEY != '' }}
+        run: |
+          version=${INPUT_VERSION#v}
+          if [ -z "$version" ]; then
+            version=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+            version=${version#v}
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [ "$HAS_KEY" != true ]; then
+            echo "::warning::APT_SIGNING_KEY isn't set, so the apt repo wasn't updated for $version. See packaging/README.md."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download the .deb files
+        if: steps.v.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: gh release download "v$VERSION" -R "$GITHUB_REPOSITORY" -p "Fuji-$VERSION-linux-*.deb" -D debs
+
+      - name: Build, sign and commit the index
+        if: steps.v.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          sh tools/apt-repo.sh "$VERSION" debs
+          git add site/public/apt
+          if git diff --cached --quiet -- site/public/apt/dists/stable/main site/public/apt/fuji.gpg; then
+            echo "the apt repo already carries $VERSION"
+            git reset -q
+            git checkout -- site/public/apt
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "apt: publish Fuji $VERSION"
+          # Other pushes may land on main meanwhile: rebase and try again.
+          for attempt in 1 2 3 4 5; do
+            if git pull --rebase origin main && git push origin HEAD:main; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "couldn't push the apt commit to main" >&2
+          exit 1
+
+      - name: Wait for the site to serve it
+        if: steps.v.outputs.skip != 'true'
+        timeout-minutes: 15
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          until curl -fsS "$REPO_URL/dists/stable/Release" | grep -qx "Version: $VERSION"; do
+            echo "waiting for $REPO_URL to carry $VERSION"
+            sleep 20
+          done
+          curl -fsSIL "$REPO_URL/pool/v$VERSION/Fuji-$VERSION-linux-x86_64.deb" | grep -iE '^(HTTP|location)'
+
+      - name: Install from it on Ubuntu 24.04, Ubuntu 22.04 and Debian 12
+        if: steps.v.outputs.skip != 'true'
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          for image in ubuntu:24.04 ubuntu:22.04 debian:12; do
+            echo "::group::$image"
+            docker run --rm -e REPO_URL -e VERSION "$image" sh -euc '
+              apt-get update -qq
+              apt-get install -y -qq ca-certificates curl >/dev/null
+              curl -fsSL "$REPO_URL/fuji.gpg" -o /usr/share/keyrings/fuji.gpg
+              echo "deb [arch=amd64 signed-by=/usr/share/keyrings/fuji.gpg] $REPO_URL stable main" > /etc/apt/sources.list.d/fuji.list
+              apt-get update -qq
+              DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends fuji >/dev/null
+              dpkg-query -W -f "\${Version}\n" fuji | grep -qx "$VERSION"
+              test -x /usr/bin/fuji
+              ls -l /usr/bin/yama /usr/bin/fuji-tui 2>/dev/null || true
+              echo "installed fuji $VERSION"
+            '
+            echo "::endgroup::"
+          done

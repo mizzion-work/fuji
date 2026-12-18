@@ -292,3 +292,15 @@ jobs:
           done
           echo "couldn't push the packaging commit to main" >&2
           exit 1
+
+  # The apt repository at gitfuji.dev/apt (skipped with a warning until the
+  # APT_SIGNING_KEY secret is set; see packaging/README.md).
+  apt:
+    needs: [version, publish]
+    if: ${{ !contains(needs.version.outputs.version, '-') }}
+    permissions:
+      contents: write
+    uses: ./.github/workflows/apt-repo.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+    secrets: inherit

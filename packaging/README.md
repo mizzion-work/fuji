@@ -5,6 +5,7 @@
 | Homebrew (macOS) | [`Casks/fuji.rb`](../Casks/fuji.rb) | This repo is its own tap: `brew tap mizzion-work/fuji https://github.com/mizzion-work/fuji` then `brew install --cask mizzion-work/fuji/fuji` (Homebrew 6 only loads a third-party cask once it is trusted, and the full name trusts just this cask) |
 | winget (Windows) | [`winget/`](winget) | Has to be merged into [microsoft/winget-pkgs](https://github.com/microsoft/winget-pkgs) |
 | AUR (Arch Linux) | [`aur/fuji-bin/`](aur/fuji-bin) | Has to be pushed to the AUR by an AUR account |
+| apt (Debian, Ubuntu) | [`tools/apt-repo.sh`](../tools/apt-repo.sh) | Our own repository at `https://gitfuji.dev/apt`, published by the release workflow once `APT_SIGNING_KEY` is set |
 
 On every stable release the `packaging` job in `.github/workflows/release.yml` runs `tools/update-packaging.sh`, which
 points all three at the new version and checksums (and adds `yama`, fuji-tui's new name, the first time) and commits that to main. The Homebrew tap is then up to date by
@@ -50,6 +51,37 @@ cd aur-fuji-bin && git add PKGBUILD .SRCINFO && git commit -m "Update to <versio
 
 Repeat the copy, commit and push for every release. `.SRCINFO` must match the PKGBUILD (`makepkg --printsrcinfo`); the
 Packaging workflow checks that.
+
+## apt
+
+`https://gitfuji.dev/apt` is an apt repository of our own. Cloudflare Pages serves the signed index from
+`site/public/apt`; the `.deb` files stay in GitHub Releases, and `site/public/_redirects` sends apt's
+`/apt/pool/v<version>/<file>` requests there. On each stable release the `apt` job in `release.yml` runs
+`.github/workflows/apt-repo.yml`, which builds and signs the index with `tools/apt-repo.sh`, commits it, waits for the
+site to serve it and installs Fuji from it on Ubuntu 24.04, Ubuntu 22.04 and Debian 12. Run **apt repository** from the
+Actions tab to publish the latest release by hand. The **Packaging** workflow tests the script with a throwaway key.
+
+Users add it once:
+
+```sh
+curl -fsSL https://gitfuji.dev/apt/fuji.gpg | sudo tee /usr/share/keyrings/fuji.gpg >/dev/null
+echo "deb [arch=amd64 signed-by=/usr/share/keyrings/fuji.gpg] https://gitfuji.dev/apt stable main" | sudo tee /etc/apt/sources.list.d/fuji.list
+sudo apt update && sudo apt install fuji
+```
+
+### The signing key
+
+The index is signed with a GPG key whose private half is the `APT_SIGNING_KEY` secret. Until that secret exists the
+workflow skips with a warning. To make one (macOS: `brew install gnupg` first):
+
+```sh
+gpg --batch --passphrase '' --quick-gen-key "Fuji apt repository" ed25519 sign never
+gpg --armor --export-secret-keys "Fuji apt repository" | gh secret set APT_SIGNING_KEY -R mizzion-work/fuji
+gh workflow run apt-repo.yml -R mizzion-work/fuji
+```
+
+Keep a backup of the key (`gpg --armor --export-secret-keys "Fuji apt repository" > fuji-apt-key.asc`, somewhere
+safe). With a new key every user has to fetch `fuji.gpg` again before `apt update` works.
 
 ## Flathub
 
