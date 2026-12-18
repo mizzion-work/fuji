@@ -705,8 +705,9 @@ impl SettingsView {
             ),
             row(
                 "Panes",
-                "Attached: panes touch, with a line between them. Islands: each \
-                 pane is a rounded card with a small gap around it.",
+                "Attached: panes touch, with a line between them. Islands: the \
+                 toolbar and each pane are rounded cards with a small gap \
+                 around them.",
                 panes,
                 cx,
             ),

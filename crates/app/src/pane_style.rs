@@ -61,6 +61,34 @@ pub fn pane(content: impl IntoElement, cx: &App) -> AnyElement {
     island(content, cx).into_any_element()
 }
 
+/// The toolbar row: in Attached the chrome strip with a hairline under it;
+/// in Islands a rounded card of its own, a gap from the window edges, whose
+/// space below meets the panes' frame so the gap matches the one between
+/// panes. The card's inner padding gives back the gap and the border, so the
+/// buttons have the same room in both styles (and the toolbar compacts at
+/// the same widths).
+pub fn toolbar(row: Div, cx: &App) -> Div {
+    if islands(cx) {
+        div()
+            .flex_none()
+            .w_full()
+            .bg(canvas(cx))
+            .pt(GAP)
+            .px(GAP)
+            .child(
+                row.px(crate::theme::PAD_X - GAP - px(1.))
+                    .rounded(RADIUS)
+                    .border_1()
+                    .border_color(crate::theme::hairline(cx))
+                    .bg(cx.theme().background),
+            )
+    } else {
+        row.bg(canvas(cx))
+            .border_b_1()
+            .border_color(crate::theme::hairline(cx))
+    }
+}
+
 /// [`pane`]'s card, whatever the preference (the settings preview).
 pub fn island(content: impl IntoElement, cx: &App) -> Div {
     div().size_full().p(GAP / 2.).child(card(content, cx))

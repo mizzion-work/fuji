@@ -659,15 +659,12 @@ pub fn render(
     let measured = Rc::new(RefCell::new(0.0_f32));
     let weak = cx.entity().downgrade();
     let fit_cell = view.toolbar_fit.clone();
-    h_flex()
+    let row = h_flex()
         .h(TOOLBAR_H)
         .flex_none()
         .w_full()
         .px(theme::PAD_X)
         .items_center()
-        .bg(theme::surface_chrome(cx))
-        .border_b_1()
-        .border_color(theme::hairline(cx))
         .on_children_prepainted({
             let measured = measured.clone();
             move |bounds, _, cx| {
@@ -750,7 +747,8 @@ pub fn render(
                 .items_center()
                 .overflow_hidden()
                 .child(right),
-        )
+        );
+    crate::pane_style::toolbar(row, cx)
 }
 
 #[cfg(test)]
