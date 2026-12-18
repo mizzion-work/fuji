@@ -70,6 +70,28 @@ jobs:
         run: |
           winget --version
           winget validate --manifest packaging/winget
+      # The same installer and switches winget uses, run directly with a log,
+      # so a hang or failure in the installer itself shows up here.
+      - name: Installer runs silently
+        shell: pwsh
+        timeout-minutes: 6
+        run: |
+          $m = Get-Content packaging/winget/mizzion-work.Fuji.installer.yaml -Raw
+          $url = [regex]::Match($m, 'InstallerUrl: (\S+)').Groups[1].Value
+          $setup = Join-Path $env:RUNNER_TEMP 'fuji-setup.exe'
+          $log = Join-Path $env:RUNNER_TEMP 'fuji-setup.log'
+          Invoke-WebRequest $url -OutFile $setup
+          $switches = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /TASKS="addtopath" /LOG="' + $log + '"'
+          $p = Start-Process $setup -ArgumentList $switches -PassThru
+          if (-not $p.WaitForExit(240000)) {
+            Get-Content $log -ErrorAction SilentlyContinue
+            Get-Process | Where-Object { $_.Path -like "*Fuji*" -or $_.ProcessName -like "*setup*" -or $_.ProcessName -like "*.tmp" } | Format-Table Id, ProcessName, Path
+            throw "installer still running after 4 minutes"
+          }
+          Get-Content $log
+          if ($p.ExitCode -ne 0) { throw "installer exit code $($p.ExitCode)" }
+          $unins = Join-Path $env:LOCALAPPDATA 'Programs\Fuji\unins000.exe'
+          Start-Process $unins -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
       - name: Install from the manifest
         shell: pwsh
         timeout-minutes: 8
