@@ -115,6 +115,11 @@ jobs:
       - name: Install from the manifest
         shell: pwsh
         timeout-minutes: 8
+        env:
+          # winget marks the download as from the internet, and the unsigned
+          # setup.exe then waits on Windows' "Open File - Security Warning",
+          # which nobody can answer here. This skips that check for the runner.
+          SEE_MASK_NOZONECHECKS: '1'
         run: |
           winget settings --enable LocalManifestFiles
           # git is already on the runner; the Git.Git dependency is checked by validate.
@@ -131,6 +136,7 @@ jobs:
             Sort-Object LastWriteTime | Select-Object -Last 3 | ForEach-Object { "== $($_.FullName)"; Get-Content $_.FullName -Tail 80 }
           Get-ChildItem "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir" -Filter 'WinGet-mizzion-work.Fuji*' -ErrorAction SilentlyContinue |
             ForEach-Object { "== $($_.FullName)"; Get-Content $_.FullName -Tail 60 }
+          Get-Process | Where-Object { $_.ProcessName -like "*setup*" -or $_.ProcessName -like "*.tmp" -or $_.ProcessName -like "*winget*" } | Format-Table Id, ProcessName, MainWindowTitle
           Get-ChildItem $env:TEMP -Filter 'Setup Log*.txt' -ErrorAction SilentlyContinue | ForEach-Object { "== $($_.FullName)"; Get-Content $_.FullName -Tail 60 }
       - name: Check files and PATH
         shell: pwsh
