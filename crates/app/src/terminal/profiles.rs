@@ -81,6 +81,11 @@ pub struct TerminalConfig {
     pub chat_agents: Vec<AgentProfile>,
     /// The chat agent picked last (its name).
     pub chat_agent: String,
+    /// Chat presets already offered: a preset missing here is added to
+    /// `chat_agents` on load, so new presets reach older files while a
+    /// preset you deleted stays deleted.
+    #[serde(default = "legacy_chat_presets")]
+    pub chat_presets: Vec<String>,
     /// Agents the commit box's Generate button can ask for a commit
     /// message: each command reads the prompt on stdin and prints the
     /// answer on stdout.
@@ -107,6 +112,7 @@ impl Default for TerminalConfig {
             custom_launcher: String::new(),
             chat_agents: default_chat_agents(),
             chat_agent: String::new(),
+            chat_presets: chat_preset_names(),
             commit_agents: default_commit_agents(),
             commit_agent: String::new(),
         }
@@ -122,18 +128,78 @@ pub fn default_profiles() -> Vec<AgentProfile> {
     ]
 }
 
-/// Agents with an Agent Client Protocol mode, for the chat pane. Claude
-/// Code and Codex speak it through adapters fetched by `npx`; Gemini CLI
-/// has it built in.
+/// Agents with an Agent Client Protocol mode, for the chat pane: the
+/// agents in the ACP registry (<https://agentclientprotocol.com/registry>),
+/// each with the launch command the registry gives. Packages on npm or
+/// PyPI start through `npx` or `uvx`; the rest need their CLI on PATH.
+/// Claude Code, Codex and Gemini CLI come first, the rest by name.
+pub const CHAT_PRESETS: &[(&str, &str)] = &[
+    (
+        "Claude Code",
+        "npx -y @agentclientprotocol/claude-agent-acp",
+    ),
+    ("Codex", "npx -y @agentclientprotocol/codex-acp"),
+    ("Gemini CLI", "gemini --acp"),
+    ("Amp", "amp-acp"),
+    ("Auggie CLI", "npx -y @augmentcode/auggie --acp"),
+    ("Autohand Code", "autohand --acp"),
+    ("Bob", "npx -y @ibm/bob acp"),
+    ("Cline", "npx -y cline --acp"),
+    ("Codebuddy Code", "npx -y @tencent-ai/codebuddy-code --acp"),
+    ("Corust Agent", "corust-agent-acp"),
+    ("crow-cli", "crow-cli acp"),
+    ("Cursor", "cursor-agent acp"),
+    ("DeepAgents", "npx -y deepagents-acp"),
+    ("Devin", "devin acp"),
+    ("DimCode", "npx -y dimcode acp"),
+    ("Dirac", "npx -y dirac-cli --acp"),
+    (
+        "Factory Droid",
+        "npx -y droid exec --output-format acp-daemon",
+    ),
+    ("GitHub Copilot", "npx -y @github/copilot --acp"),
+    ("GLM Agent", "npx -y glm-acp-agent"),
+    ("goose", "goose acp"),
+    ("Grok Build", "npx -y @xai-official/grok agent stdio"),
+    ("Harn", "harn serve acp"),
+    ("Kilo", "npx -y @kilocode/cli acp"),
+    ("Kimchi", "kimchi --mode acp"),
+    ("Kimi Code", "npx -y @moonshot-ai/kimi-code acp"),
+    ("Kiro CLI", "kiro-cli acp"),
+    ("MiniMax Code", "npx -y @minimax-ai/code-acp acp"),
+    ("Minion Code", "uvx minion-code acp"),
+    ("Mistral Vibe", "vibe-acp"),
+    ("Nova", "npx -y @compass-ai/nova acp"),
+    ("OpenCode", "opencode acp"),
+    ("pi", "npx -y pi-acp"),
+    ("Qoder CLI", "npx -y @qoder-ai/qodercli --acp"),
+    (
+        "Qwen Code",
+        "npx -y @qwen-code/qwen-code --acp --experimental-skills",
+    ),
+    ("siGit Code", "npx -y @smbcloud/sigit"),
+    ("Stakpak", "stakpak acp"),
+];
+
+/// Every chat preset, in [`CHAT_PRESETS`] order.
 pub fn default_chat_agents() -> Vec<AgentProfile> {
-    vec![
-        AgentProfile::new(
-            "Claude Code",
-            "npx -y @agentclientprotocol/claude-agent-acp",
-        ),
-        AgentProfile::new("Codex", "npx -y @agentclientprotocol/codex-acp"),
-        AgentProfile::new("Gemini CLI", "gemini --acp"),
-    ]
+    CHAT_PRESETS
+        .iter()
+        .map(|(name, command)| AgentProfile::new(name, command))
+        .collect()
+}
+
+/// The names of every chat preset.
+fn chat_preset_names() -> Vec<String> {
+    CHAT_PRESETS.iter().map(|(n, _)| n.to_string()).collect()
+}
+
+/// The presets a `terminal.json` from before `chat_presets` existed was
+/// offered.
+fn legacy_chat_presets() -> Vec<String> {
+    ["Claude Code", "Codex", "Gemini CLI"]
+        .map(String::from)
+        .to_vec()
 }
 
 /// Agent CLIs in their one-shot (headless) mode, for generating commit
@@ -155,6 +221,11 @@ impl TerminalConfig {
     /// Reads `path`; a missing or unreadable file gives the defaults, and an
     /// empty profile list gets the default profiles back.
     pub fn load_from(path: &Path) -> Self {
+        Self::read(path).0
+    }
+
+    /// [`Self::load_from`], and whether new chat presets were added.
+    fn read(path: &Path) -> (Self, bool) {
         let mut cfg = std::fs::read_to_string(path)
             .ok()
             .and_then(|s| serde_json::from_str::<TerminalConfig>(&s).ok())
@@ -168,6 +239,7 @@ impl TerminalConfig {
         if cfg.chat_agents.is_empty() {
             cfg.chat_agents = default_chat_agents();
         }
+        let added = cfg.add_new_chat_presets();
         cfg.commit_agents
             .retain(|p| !p.name.trim().is_empty() && p.command().is_some());
         if cfg.commit_agents.is_empty() {
@@ -176,7 +248,23 @@ impl TerminalConfig {
         if cfg.scrollback == 0 {
             cfg.scrollback = TerminalConfig::default().scrollback;
         }
-        cfg
+        (cfg, added)
+    }
+
+    /// Appends the presets this file hasn't been offered yet (unless an
+    /// agent by that name is already listed); true when any was added.
+    fn add_new_chat_presets(&mut self) -> bool {
+        let mut added = false;
+        for (name, command) in CHAT_PRESETS {
+            if !self.chat_presets.iter().any(|n| n == name)
+                && !self.chat_agents.iter().any(|a| a.name == *name)
+            {
+                self.chat_agents.push(AgentProfile::new(name, command));
+                added = true;
+            }
+        }
+        self.chat_presets = chat_preset_names();
+        added
     }
 
     /// The chat agent picked last, else the first one.
@@ -243,13 +331,14 @@ impl TerminalConfig {
         std::fs::write(path, json)
     }
 
-    /// The user's settings; writes the defaults once so they can be edited.
+    /// The user's settings; writes the defaults once, and new chat presets
+    /// when they arrive, so they can be edited.
     pub fn load() -> Self {
         let Some(path) = config_path() else {
             return Self::default();
         };
-        let cfg = Self::load_from(&path);
-        if !path.exists() {
+        let (cfg, added) = Self::read(&path);
+        if added || !path.exists() {
             let _ = cfg.save_to(&path);
         }
         cfg
@@ -353,6 +442,63 @@ mod tests {
         assert_eq!(cfg.chat_agent().command(), Some("gemini --acp".into()));
         cfg.chat_agent = "Gone".into();
         assert_eq!(cfg.chat_agent().name, "Claude Code");
+    }
+
+    #[test]
+    fn new_chat_presets_reach_older_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("terminal.json");
+        // A file written before chat_presets: the first three presets and
+        // one of the user's own.
+        std::fs::write(
+            &path,
+            r#"{"chat_agents": [
+                {"name": "Codex", "command": "npx -y @agentclientprotocol/codex-acp"},
+                {"name": "Mine", "command": "my-agent --acp"},
+                {"name": "Claude Code", "command": "npx -y @agentclientprotocol/claude-agent-acp"}
+            ]}"#,
+        )
+        .unwrap();
+        let (cfg, added) = TerminalConfig::read(&path);
+        assert!(added);
+        let names: Vec<_> = cfg.chat_agents.iter().map(|a| a.name.as_str()).collect();
+        // Their order and their own agent stay; Gemini CLI, deleted before,
+        // stays deleted; the new presets follow.
+        assert_eq!(&names[..3], ["Codex", "Mine", "Claude Code"]);
+        assert!(!names.contains(&"Gemini CLI"));
+        assert_eq!(names.len(), 3 + CHAT_PRESETS.len() - 3);
+        assert_eq!(names[3], "Amp");
+        assert!(names.contains(&"OpenCode") && names.contains(&"goose"));
+        assert_eq!(cfg.chat_presets, chat_preset_names());
+
+        // Once offered, a preset the user deletes isn't added again.
+        let mut cfg = cfg;
+        cfg.chat_agents.retain(|a| a.name != "OpenCode");
+        cfg.save_to(&path).unwrap();
+        let (again, added) = TerminalConfig::read(&path);
+        assert!(!added);
+        assert_eq!(again, cfg);
+    }
+
+    #[test]
+    fn chat_presets_are_unique_and_runnable() {
+        let names = chat_preset_names();
+        let mut sorted = names.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), names.len());
+        // Past the first three, presets stay in name order.
+        let rest: Vec<String> = names[3..].iter().map(|n| n.to_lowercase()).collect();
+        let mut ordered = rest.clone();
+        ordered.sort();
+        assert_eq!(rest, ordered);
+        for agent in default_chat_agents() {
+            assert!(agent.command().is_some(), "{} has no command", agent.name);
+        }
+        assert_eq!(
+            TerminalConfig::default().chat_agents.len(),
+            CHAT_PRESETS.len()
+        );
     }
 
     #[test]

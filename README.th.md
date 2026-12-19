@@ -62,7 +62,7 @@
 | **Worktree board** | ทุก worktree พร้อมสถานะ, diff เทียบ main, CI และ activity ล่าสุด comment รายบรรทัด approve หรือขอให้แก้ แล้ว land ด้วย rebase, merge หรือ squash มี assignee, estimate และ cycle สำหรับ agent และคนหลายคนพร้อมกัน |
 | **Start agent** | พิมพ์ task เลือก agent และจำนวน fuji สร้าง branch กับ worktree ให้ตัวละชุด แล้วรันใน terminal ของมันเอง, herdr, tmux หรือคำสั่งของคุณ |
 | **Live diff** | terminal ของ agent อยู่ด้านหนึ่ง สิ่งที่มันแก้เทียบกับ HEAD อยู่อีกด้าน อัปเดตทุกครั้งที่ save และมี **Follow** ตามไปที่จุดที่แก้ล่าสุด |
-| **Agent chat** | คุยกับ Claude Code, Codex หรือ Gemini CLI ผ่าน [Agent Client Protocol](https://agentclientprotocol.com): ขอ permission, แสดง plan และ tool call ของ agent และกดไฟล์ที่มันแก้เพื่อเปิดใน diff |
+| **Agent chat** | คุยกับ Claude Code, Codex, Gemini CLI, OpenCode, goose, Cursor, GitHub Copilot และ agent อื่นอีก 29 ตัวผ่าน [Agent Client Protocol](https://agentclientprotocol.com): ขอ permission, แสดง plan และ tool call ของ agent และกดไฟล์ที่มันแก้เพื่อเปิดใน diff |
 | **MCP server** | `fuji mcp` ให้ agent รายงานสถานะ ถามคำถาม และอ่าน review comment ของคุณ รันผ่าน stdio ไม่เปิด port และ merge, rebase หรือลบอะไรไม่ได้ |
 | **ปิดแล้วกลับมาทำต่อ** | fuji เตือนก่อนปิด tab, หน้าต่าง หรือแอป ขณะที่ agent ยังรันอยู่ และเสนอให้ resume session เหล่านั้นตอนเปิดครั้งถัดไป |
 | **แอปคู่หูบนมือถือ** | pair มือถือด้วย QR code เพื่อรับแจ้งเตือนเมื่อ agent ติดคำถามหรือพร้อมให้ review ตอบคำถามของมัน และ review diff ตอนไม่อยู่หน้าเครื่อง |
@@ -335,9 +335,11 @@ claude mcp add fuji -- fuji mcp
 `⌘⇧D` (Ctrl+Shift+D) แบ่งหน้าต่างเป็น terminal กับ live diff ของ worktree นั้นเทียบกับ HEAD รวมไฟล์ใหม่ด้วย
 ไฟล์ที่เพิ่งเปลี่ยนในไม่กี่วินาทีจะมีเครื่องหมาย และ **Follow** จะเลื่อนไปที่จุดที่เปลี่ยนล่าสุดจนกว่าคุณจะเลือกไฟล์เอง
 
-`⌘⇧J` (Ctrl+Shift+J) เปลี่ยน terminal เป็นช่อง chat กับ agent Claude Code และ Codex รันผ่าน ACP adapter (ต้องมี
-Node.js สำหรับ `npx`) ส่วน Gemini CLI รองรับในตัว เพิ่มตัวอื่นได้ใน `chat_agents` ของ `terminal.json` ต้อง sign in
-ใน CLI ของ agent แต่ละตัวก่อน
+`⌘⇧J` (Ctrl+Shift+J) เปลี่ยน terminal เป็นช่อง chat กับ agent เลือก agent จากเมนู ▾ ได้เลย มีทุกตัวใน
+[ACP registry](https://agentclientprotocol.com/registry) ที่ Fuji เปิดได้ด้วยคำสั่งเดียว ตัวที่อยู่บน npm หรือ PyPI
+รันผ่าน `npx` (ต้องมี Node.js) หรือ `uvx` (ต้องมี uv) ส่วน OpenCode, goose, Cursor, Kiro CLI, Devin, Amp และตัวอื่น ๆ
+ต้องติดตั้ง CLI ของมันไว้ใน PATH เพิ่มตัวอื่นได้ใน `chat_agents` ของ `terminal.json` ต้อง sign in ใน CLI ของ agent
+แต่ละตัวก่อน
 
 ### AI commit message
 

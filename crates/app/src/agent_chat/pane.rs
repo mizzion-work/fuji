@@ -618,7 +618,9 @@ impl AgentChatPane {
                 .label(current.clone())
                 .tooltip("Which agent to chat with")
                 .dropdown_caret(true)
-                .dropdown_menu(move |mut menu, _, _| {
+                .dropdown_menu(move |menu, _, _| {
+                    // Dozens of agents: the menu scrolls.
+                    let mut menu = menu.scrollable(true).max_h(px(420.));
                     for agent in &agents {
                         let t = this.clone();
                         let name = agent.name.clone();
@@ -876,9 +878,9 @@ fn exit_note(agent: &str, code: Option<i32>, stderr: &str) -> String {
         || lower.contains("not recognized as")
     {
         format!(
-            "Couldn't run {agent}: its command wasn't found. Claude Code and Codex start \
-             through npx (Node.js); Gemini CLI needs `gemini` installed. Commands are under \
-             chat_agents in terminal.json."
+            "Couldn't run {agent}: its command wasn't found. Agents that start through npx \
+             need Node.js and through uvx need uv; the others need their own CLI installed \
+             and on PATH. Commands are under chat_agents in terminal.json."
         )
     } else {
         match code {

@@ -11,8 +11,9 @@
 //!   worktree.
 //! * [`pane`]: the chat view: rows, plan, permissions, the message box.
 //!
-//! Agents come from `chat_agents` in `terminal.json` (Claude Code and Codex
-//! through their ACP adapters on npx, Gemini CLI's `--acp`). Fuji offers
+//! Agents come from `chat_agents` in `terminal.json`, seeded with the ACP
+//! registry's agents (`terminal::CHAT_PRESETS`: Claude Code and Codex
+//! through their adapters on npx, Gemini CLI's `--acp`, and the rest). Fuji offers
 //! the agent no file system or terminal of its own: the agent edits the
 //! worktree directly and the live diff beside the chat shows the edits.
 
