@@ -40,6 +40,7 @@ function Hero() {
           options={{ peak: 0.64, sky: 0.55, fadeEdges: false, treesLeft: 0, treesRight: 0.5 }}
           position="64% 100%"
           className="hero-scene"
+          fit
         />
         <div className="hero-wash pointer-events-none absolute inset-0" />
         <div className="relative mx-auto max-w-6xl px-5 hero-content pb-44 pt-28 sm:px-6 sm:pb-52 sm:pt-40">
