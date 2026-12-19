@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.10.0.schema.json
 PackageIdentifier: mizzion-work.Fuji
-PackageVersion: 2.0.0
+PackageVersion: 2.1.0
 PackageLocale: en-US
 Publisher: mizzion-work
 PublisherUrl: https://github.com/mizzion-work
@@ -21,6 +21,6 @@ Tags:
   - diff
   - gpui
   - rust
-ReleaseNotesUrl: https://github.com/mizzion-work/fuji/releases/tag/v2.0.0
+ReleaseNotesUrl: https://github.com/mizzion-work/fuji/releases/tag/v2.1.0
 ManifestType: defaultLocale
 ManifestVersion: 1.10.0
