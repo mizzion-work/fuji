@@ -97,6 +97,13 @@ gpui_kit::assets::icon_assets!(
         Maximize2,
         Minimize2,
         PictureInPicture2,
+        // Containers
+        Container,
+        Play,
+        Square,
+        RotateCw,
+        Link,
+        Unlink,
     ]
 );
 

@@ -46,6 +46,7 @@ gpui_kit::actions!(
         ShowFiles,
         ShowPullRequests,
         ShowWorktrees,
+        ShowContainers,
         ToggleTerminal,
         FocusNextPane,
         FocusPreviousPane,
@@ -162,6 +163,11 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(
             crate::ui::sk("secondary-alt-4"),
             ShowWorktrees,
+            Some("RepoView"),
+        ),
+        KeyBinding::new(
+            crate::ui::sk("secondary-alt-5"),
+            ShowContainers,
             Some("RepoView"),
         ),
         KeyBinding::new("ctrl-`", ToggleTerminal, Some("RepoView")),
@@ -349,6 +355,7 @@ fn shared_menus() -> Vec<Menu> {
             MenuItem::action("Files", ShowFiles),
             MenuItem::action("Pull Requests", ShowPullRequests),
             MenuItem::action("Worktrees", ShowWorktrees),
+            MenuItem::action("Containers", ShowContainers),
             MenuItem::action("Toggle Terminal", ToggleTerminal),
             MenuItem::separator(),
             MenuItem::action("Focus Next Pane", FocusNextPane),
@@ -457,6 +464,7 @@ pub fn all_commands() -> Vec<CommandEntry> {
         e("View", "Show Files", || Box::new(ShowFiles)),
         e("View", "Show Pull Requests", || Box::new(ShowPullRequests)),
         e("View", "Show Worktrees", || Box::new(ShowWorktrees)),
+        e("View", "Show Containers", || Box::new(ShowContainers)),
         e("View", "Toggle Terminal", || Box::new(ToggleTerminal)),
         e("View", "Expand Diff", || Box::new(ExpandDiff)),
         e("View", "Open Diff in New Window", || Box::new(PopOutDiff)),
@@ -466,6 +474,7 @@ pub fn all_commands() -> Vec<CommandEntry> {
     list.extend(crate::pr::commands());
     list.extend(crate::board::commands());
     list.extend(crate::lfs::commands());
+    list.extend(crate::containers::commands());
     list
 }
 

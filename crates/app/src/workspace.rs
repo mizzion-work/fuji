@@ -1401,7 +1401,24 @@ impl Workspace {
         s
     }
 
+    /// Tells the Containers panes which tabs are open and how they're grouped.
+    fn publish_tabs(&self, cx: &mut Context<Self>) {
+        let tabs = self
+            .tabs
+            .iter()
+            .map(|t| {
+                let group = t
+                    .group
+                    .and_then(|g| self.groups.get(g))
+                    .map(|g| g.name.clone());
+                (t.path.clone(), group)
+            })
+            .collect();
+        crate::containers::publish_tabs(cx.entity_id(), tabs, cx);
+    }
+
     fn schedule_save(&mut self, cx: &mut Context<Self>) {
+        self.publish_tabs(cx);
         if self.state_path.is_none() {
             return;
         }

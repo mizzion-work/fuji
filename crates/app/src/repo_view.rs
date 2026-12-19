@@ -73,14 +73,17 @@ pub enum CenterMode {
     PullRequests,
     /// The agent worktree board (`crate::board`).
     Worktrees,
+    /// Containers, images and volumes of the repository (`crate::containers`).
+    Containers,
 }
 
 impl CenterMode {
-    pub const ALL: [CenterMode; 4] = [
+    pub const ALL: [CenterMode; 5] = [
         CenterMode::Graph,
         CenterMode::Files,
         CenterMode::PullRequests,
         CenterMode::Worktrees,
+        CenterMode::Containers,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -88,7 +91,13 @@ impl CenterMode {
             CenterMode::Files => "Files",
             CenterMode::PullRequests => "Pull Requests",
             CenterMode::Worktrees => "Worktrees",
+            CenterMode::Containers => "Containers",
         }
+    }
+
+    /// Full-width modes hide the commit details panel while shown.
+    pub fn hides_details(self) -> bool {
+        matches!(self, CenterMode::Worktrees | CenterMode::Containers)
     }
 }
 
@@ -194,6 +203,7 @@ pub struct RepoView {
     files: Entity<FilesPane>,
     prs: Entity<PullRequestsPane>,
     board: Entity<crate::board::WorktreeBoard>,
+    containers: Entity<crate::containers::ContainersPane>,
     /// Whether the details panel was shown before the Worktrees mode hid
     /// it (the board has its own side panel); restored on leaving.
     detail_before_board: Option<bool>,
@@ -327,6 +337,9 @@ impl RepoView {
         let files = cx.new(|cx| FilesPane::new(this.clone(), window, cx));
         let prs = cx.new(|cx| PullRequestsPane::new(this.clone(), window, cx));
         let board = cx.new(|cx| crate::board::WorktreeBoard::new(this.clone(), window, cx));
+        let containers = cx.new(|cx| {
+            crate::containers::ContainersPane::new(this.clone(), repo.workdir.clone(), window, cx)
+        });
         let terminal = cx.new(|cx| TerminalPanel::new(this.clone(), window, cx));
         let live_diff = cx.new(|cx| crate::live_diff::LiveDiffPane::new(this.clone(), window, cx));
         let workdir = repo.workdir.clone();
@@ -400,6 +413,7 @@ impl RepoView {
             files,
             prs,
             board,
+            containers,
             detail_before_board: None,
             terminal,
             agent_split: false,
@@ -453,12 +467,14 @@ impl RepoView {
             cx.notify();
         }
         if self.center != mode {
-            if mode == CenterMode::Worktrees {
-                self.detail_before_board = Some(self.detail_visible);
+            if mode.hides_details() {
+                if !self.center.hides_details() {
+                    self.detail_before_board = Some(self.detail_visible);
+                }
                 if self.detail_visible {
                     self.set_detail_visible(false, cx);
                 }
-            } else if self.center == CenterMode::Worktrees
+            } else if self.center.hides_details()
                 && self.detail_before_board.take() == Some(true)
                 && !self.detail_visible
             {
@@ -1507,6 +1523,7 @@ impl RepoView {
             CenterMode::Files => self.files.clone().into_any_element(),
             CenterMode::PullRequests => self.prs.clone().into_any_element(),
             CenterMode::Worktrees => self.board.clone().into_any_element(),
+            CenterMode::Containers => self.containers.clone().into_any_element(),
         };
         // Switching Graph / Files / Pull requests (or closing an expanded
         // diff) fades the view in and lifts it a few pixels into place.
@@ -1629,6 +1646,7 @@ impl RepoView {
                 CenterMode::Files => (self.files.focus_handle(cx), "Files"),
                 CenterMode::PullRequests => (self.prs.focus_handle(cx), "Pull requests"),
                 CenterMode::Worktrees => (self.board.focus_handle(cx), "Worktrees"),
+                CenterMode::Containers => (self.containers.focus_handle(cx), "Containers"),
             }
         };
         out.push((Pane::Center, center.0, center.1));
@@ -2027,6 +2045,9 @@ impl Render for RepoView {
             .on_action(cx.listener(|this, _: &ShowWorktrees, _, cx| {
                 this.set_center_mode(CenterMode::Worktrees, cx)
             }))
+            .on_action(cx.listener(|this, _: &ShowContainers, _, cx| {
+                this.set_center_mode(CenterMode::Containers, cx)
+            }))
             .on_action(cx.listener(|this, _: &ExpandDiff, w, cx| this.toggle_diff_expanded(w, cx)))
             .on_action(cx.listener(|this, _: &PopOutDiff, _, cx| this.pop_out_diff(cx)))
             .on_action(cx.listener(|this, _: &ToggleTerminal, w, cx| {
@@ -2054,6 +2075,7 @@ impl Render for RepoView {
             }))
             .map(|el| crate::pr::bind_actions(el, &self.prs))
             .map(|el| crate::board::bind_actions(el, &self.board))
+            .map(|el| crate::containers::bind_actions(el, &self.containers))
             .map(|d| crate::terminal::repo_view_actions(d, cx))
             .map(|el| crate::editor::register_repo_actions(el, cx))
             .map(|el| crate::lfs::bind_actions(el, cx))
