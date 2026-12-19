@@ -1,5 +1,5 @@
 Package: fuji
-Version: 2.1.0
+Version: 2.1.1
 Section: devel
 Priority: optional
 Architecture: amd64
@@ -11,9 +11,9 @@ Homepage: https://github.com/mizzion-work/fuji
 Description: Git client for worktrees, diffs and agents
  Fuji shows branches, worktrees and diffs side by side, with a built-in
  terminal for running coding agents.
-Filename: pool/v2.1.0/Fuji-2.1.0-linux-x86_64.deb
-Size: 24800248
-MD5sum: a8ab343eeb72d2a970c3373ec6f3a49a
-SHA1: 19523ff900eeb2f6aec5e37db2d79b9d72b2bea2
-SHA256: 164d4e482f916a10ead596646062bfee1b9a97719b011742c617016edf7a9a61
+Filename: pool/v2.1.1/Fuji-2.1.1-linux-x86_64.deb
+Size: 24794252
+MD5sum: 49f2b8d5f8f596a023e527e81cc9f534
+SHA1: eda5031914f0489ff66f96a0c60f4900739d3e51
+SHA256: a1212453e0ba8606486eff204c517ac7a6d5d35d3f97bbf9e75a662203b0dfb5
 
