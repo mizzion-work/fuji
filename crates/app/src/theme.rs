@@ -103,7 +103,7 @@ pub const SUN_GLOW_H: Pixels = px(440.);
 /// Peak opacity of the glow at the corner. Dark needs more to show on navy;
 /// both stay low so text under the corner keeps its contrast.
 pub fn sun_glow_opacity(dark: bool) -> f32 {
-    if dark { 0.20 } else { 0.13 }
+    if dark { 0.25 } else { 0.20 }
 }
 
 /// Whether the active theme is one of Fuji's own (the glow is part of their
