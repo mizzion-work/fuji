@@ -1,0 +1,22 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Origin: Fuji
+Label: Fuji
+Suite: stable
+Codename: stable
+Version: 2.0.0
+Date: Sat, 19 Dec 2026 07:18:59 UTC
+Architectures: amd64
+Components: main
+Description: Fuji, a Git client (https://gitfuji.dev)
+SHA256:
+ 3ea9151e230a1b19f63de613080a09aa3c3767a3177a88f361d79875e61647ff 780 main/binary-amd64/Packages
+ f3880bd6469a8b626caa312b215f098279015ea475974570c0309508a46efebd 529 main/binary-amd64/Packages.gz
+-----BEGIN PGP SIGNATURE-----
+
+iHUEARYKAB0WIQRcCgFD3EtsxYQPbTuKvG0A+ROrAQUCayYv4wAKCRCKvG0A+ROr
+AYwkAP0fpZAFIMUGQHdYXoRaf5pi+GtfaRVYYvqW975WcwbSMAEA2Pr8GBsdzSrk
+/HS2NPmCte4X0sQbNPefd0GWqzG+AAs=
+=VRcs
+-----END PGP SIGNATURE-----
