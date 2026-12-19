@@ -140,6 +140,22 @@ body {
     border-color 520ms ease;
 }
 
+/* Theme switch (components/themeSwitch.ts): the old page stays put and the
+   new one shows through a growing mountain-and-sun mask. */
+html.theme-switching::view-transition-old(root),
+html.theme-switching::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+html.theme-switching::view-transition-new(root) {
+  -webkit-mask-image: var(--theme-mask);
+  mask-image: var(--theme-mask);
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-size: 0 0;
+  mask-size: 0 0;
+}
+
 .window-shadow {
   box-shadow:
     0 0 0 1px rgb(23 40 59 / 0.08),

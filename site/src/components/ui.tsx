@@ -1,16 +1,14 @@
 import { useEffect, useId, useState, type ReactNode } from "react";
+import { switchTheme } from "./themeSwitch";
 import { downloadHref, hasDownload, platformOrder, site, type PlatformId } from "../site.config";
 
 /* ── Theme ─────────────────────────────────────────────────────────────── */
 
 function setTheme(dark: boolean) {
-  const root = document.documentElement;
-  root.classList.add("theme-fade");
-  root.classList.toggle("dark", dark);
+  switchTheme(() => document.documentElement.classList.toggle("dark", dark));
   try {
     localStorage.setItem("fuji-theme", dark ? "dark" : "light");
   } catch {}
-  window.setTimeout(() => root.classList.remove("theme-fade"), 600);
 }
 
 /** A tiny Fuji: the sun sets behind the cone and a moon rises in its place. */
