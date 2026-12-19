@@ -78,7 +78,8 @@ export function Logo({ className = "size-8" }: { className?: string }) {
 const links = [
   { href: "/#graph", label: "Features" },
   { href: "/#agents", label: "Agents" },
-  { href: "/#roots", label: "Under the hood" },
+  { href: "/#phone", label: "Phone" },
+  { href: "/#stack", label: "Tech stack" },
   { href: "/download", label: "Download" },
 ];
 
@@ -287,7 +288,9 @@ export function Footer() {
           items={[
             ["Features", "/#graph"],
             ["Agents & worktrees", "/#agents"],
+            ["Phone companion", "/#phone"],
             ["Under the hood", "/#roots"],
+            ["Tech stack", "/#stack"],
             ["Download", "/download"],
           ]}
         />

@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { PixelScene } from "../components/PixelScene";
+import { Architecture } from "../components/Architecture";
 import { AgentTrails, MiniDiff, MiniPRs, Summit } from "../components/Scenes";
 import { Code, DownloadButton, Footer, Kbd, Nav, PlatformList, Reveal, Shot, Station, useMod, useReveal } from "../components/ui";
 import { site } from "../site.config";
@@ -14,10 +15,12 @@ export function Home() {
         <Graph />
         <Changes />
         <Agents />
+        <Phone />
         <HardParts />
         <PullRequests />
         <Everything />
         <Roots />
+        <Stack />
         <Summit />
       </main>
       <Footer />
@@ -52,8 +55,8 @@ function Hero() {
               <span className="text-navy dark:text-[#9dbde0]">from the summit.</span>
             </h1>
             <p className="mt-6 max-w-lg text-lg leading-relaxed text-muted">
-              fuji is a native Git client for macOS, Linux and Windows. Give each coding agent its own worktree, then
-              review, stage and merge what they built, in one calm window.
+              fuji is a native Git client for macOS, Linux and Windows. Give each coding agent its own worktree, chat
+              with it and watch its diff as it works, then review, stage and land what it built, in one calm window.
             </p>
             <div className="mt-8 flex flex-col items-start gap-4">
               <DownloadButton />
@@ -69,7 +72,7 @@ function Hero() {
       </div>
       <div className="relative z-10 mx-auto -mt-24 max-w-6xl px-4 sm:-mt-32 sm:px-6">
         <div className="rise" style={{ animationDelay: "250ms" }}>
-          <Shot name="graph" alt="fuji showing a repository's commit graph, branches sidebar and working copy" h={975} eager />
+          <Shot name="graph" alt="fuji showing a repository's commit graph, branches sidebar and commit details" h={975} eager />
         </div>
         <ul className="mt-8 flex flex-wrap justify-center gap-x-8 gap-y-2 font-mono text-xs text-muted">
           <li>◆ Native, drawn on the GPU</li>
@@ -159,7 +162,7 @@ function Changes() {
                 ["Unified or split", "Side by side when there is room, unified when the window is narrow."],
                 ["Syntax-aware diffs", "Switch to Syntax mode to diff by structure with difftastic, not by line."],
                 ["Blame and file history", "Follow a file back through time, line by line."],
-                ["A careful commit box", "Amend, sign-off and skip hooks are right there, with a length hint on the summary."],
+                ["Let an agent write the message", "Generate drafts the summary and description with the agent CLI you already use, beside Amend, sign-off and skip hooks. It never commits for you."],
               ]}
             />
           </Reveal>
@@ -175,6 +178,7 @@ function Changes() {
 function Agents() {
   const mod = useMod();
   const split = mod === "⌘" ? "⌘⇧D" : "Ctrl+Shift+D";
+  const chat = mod === "⌘" ? "⌘⇧J" : "Ctrl+Shift+J";
   return (
     <Section id="agents">
       <div className="grid items-center gap-14 lg:grid-cols-[1.1fr_1fr]">
@@ -193,15 +197,81 @@ function Agents() {
               ["Start agents from the board", "Type a task, pick the agent and how many. fuji makes a branch and worktree for each and runs it in its terminal, herdr, tmux or a command of yours."],
               ["The worktree board", "Every worktree with its state, diff against main, CI and last activity. Comment on lines, approve or ask for changes, then land it."],
               ["Live diff beside the terminal", `${split} splits the window: the agent's terminal on one side, its changes against HEAD on the other, updating as it saves.`],
-              ["Agents report back", "Agents post their status and read your comments through fuji's MCP server. It runs over stdio and can't merge, rebase or delete."],
-              ["Know when they finish", "A notification when an agent is done, so you can stop watching."],
-              ["From the menu bar", "On a Mac, a small popover lists your worktrees without opening the main window."],
+              ["Chat with the agent", `${chat} talks to Claude Code, Codex or Gemini CLI over the Agent Client Protocol. It asks before it edits or runs anything.`],
+              ["Agents report back", "Agents post their status, ask questions and read your comments through fuji's MCP server. It runs over stdio and can't merge, rebase or delete."],
+              ["Close without losing them", "fuji warns before you close a tab, window or the app while agents still run, and offers to resume them next time."],
             ]}
           />
-          <p className="mt-6 text-sm text-muted">Input methods work in the built-in terminal, Thai included.</p>
+          <p className="mt-6 text-sm text-muted">Input methods work in the built-in terminal, Thai included. On a Mac, a menu bar popover lists your worktrees.</p>
+        </Reveal>
+      </div>
+      <div className="mt-16 grid gap-8 lg:grid-cols-2">
+        <Reveal>
+          <Shot name="board" alt="The worktree board: agents' worktrees grouped by Needs input, In review and In progress" h={975} />
+          <h3 className="mt-5 text-lg font-medium">The board</h3>
+          <p className="mt-1 text-muted">What needs you comes first: blocked questions, then work waiting for review.</p>
+        </Reveal>
+        <Reveal>
+          <Shot name="agent" alt="An agent chat beside the live diff of its worktree" h={975} />
+          <h3 className="mt-5 text-lg font-medium">Chat and live diff</h3>
+          <p className="mt-1 text-muted">Approve each edit in the chat and watch it land in the diff a moment later.</p>
         </Reveal>
       </div>
     </Section>
+  );
+}
+
+function Phone() {
+  const items: [string, string, string][] = [
+    ["?", "Know when you're needed", "A notification when an agent is blocked on a question or ready for review."],
+    ["≡", "One inbox for every agent", "Every agent's worktree across your open repositories, what needs you first."],
+    ["↩", "Answer from anywhere", "Reply to a blocked agent. It reads your answer with the MCP tool get_answers and carries on."],
+    ["◎", "Review on the go", "Files and hunks, line comments, Approve or Request changes. Landing stays on the computer."],
+  ];
+  return (
+    <div className="relative">
+      <Section id="phone" className="relative">
+        <div className="grid items-center gap-14 lg:grid-cols-[1fr_1.15fr]">
+          <Reveal>
+            <Station n="6" alt="2,390 m">
+              In your pocket
+            </Station>
+            <Heading sub="A companion app keeps you in touch with your agents while you're away from the desk. Pair it once with a QR code, no account needed.">
+              Step away. Your agents can still reach you.
+            </Heading>
+            <ul className="mt-8 grid gap-5 sm:grid-cols-2">
+              {items.map(([g, t, d]) => (
+                <li key={t} className="flex gap-3">
+                  <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-line bg-card font-mono text-sm text-accent" aria-hidden="true">
+                    {g}
+                  </span>
+                  <div>
+                    <h3 className="font-medium">{t}</h3>
+                    <p className="mt-1 text-sm leading-relaxed text-muted">{d}</p>
+                  </div>
+                </li>
+              ))}
+            </ul>
+            <div className="mt-8 rounded-2xl border border-line bg-card px-5 py-4 text-sm leading-relaxed text-muted">
+              <span className="font-medium text-ink">Private by design.</span> fuji and your phone connect directly over{" "}
+              <a href="https://iroh.computer" className="underline decoration-line underline-offset-4 hover:text-ink">
+                iroh
+              </a>
+              , end-to-end encrypted. Push notifications carry no code, repository names or questions.
+            </div>
+            <p className="mt-4 font-mono text-xs text-muted">
+              Preview · Android builds from source in <span className="text-ink">mobile/</span> · not in the app stores yet · iOS not built yet
+            </p>
+          </Reveal>
+          <Reveal>
+            <Shot name="pair" alt="Settings ▸ Mobile in fuji, showing the QR code a phone scans to pair" w={858} h={649} />
+            <p className="mt-4 text-center text-sm text-muted">
+              Settings ▸ Mobile ▸ <span className="text-ink">Pair a Phone</span>: scan the code, or paste it.
+            </p>
+          </Reveal>
+        </div>
+      </Section>
+    </div>
   );
 }
 
@@ -282,8 +352,10 @@ function Everything() {
     ["Files and editor", "Browse the tree, edit with highlighting, preview Markdown."],
     ["Git LFS", "See pointers and downloads, fetch, pull, lock and track."],
     ["Signed commits", "GPG, SSH and X.509 signatures shown as clear badges."],
-    ["12 themes built in", "Catppuccin, Dracula, Gruvbox, Nord, Solarized, Tokyo Night and more, or drop in a JSON theme of your own."],
+    ["14 themes built in", "Catppuccin, Dracula, Gruvbox, Nord, One Dark, Solarized, Tokyo Night and more, or drop in a JSON theme of your own."],
     ["Your fonts and panes", "Pick your interface and code fonts, and let panes touch (Attached) or float as rounded cards (Islands)."],
+    ["Pixel style", "Turn on dithered Mt Fuji art for the welcome screen and empty panes, or go fully square."],
+    ["A guided tour", "Sixteen stops through the window, on a sample repository, whenever you want it."],
     ["difftool and mergetool", "Run fuji setup once, then git difftool opens in fuji."],
     ["Small windows", "Panels fold into drawers when you make the window narrow."],
     ["Updates", "Checked updates on a Stable or Beta channel, on every platform."],
@@ -291,6 +363,7 @@ function Everything() {
     ["A bigger diff", "Expand a diff into the middle of the window, or pop it out into its own."],
     ["Keyboard and screen readers", "F6 moves between panes, controls are labelled, git results are announced."],
     ["Calm motion", "Animations follow your system's Reduce Motion setting."],
+    ["Keep running", "Closing the window hides fuji instead of quitting, so agents keep working. Switch it off in Settings."],
   ];
   return (
     <div className="border-y border-line bg-paper">
@@ -312,13 +385,25 @@ function Everything() {
             </div>
           ))}
         </div>
-        <Reveal className="mt-12 grid items-center gap-6 rounded-2xl border border-line bg-card p-6 lg:grid-cols-[1fr_1.1fr]">
+        <Reveal className="mt-12 grid items-center gap-8 rounded-2xl border border-line bg-card p-6 lg:grid-cols-[1fr_1.4fr]">
+          <div>
+            <h3 className="text-lg font-medium">Containers, next to the code</h3>
+            <p className="mt-2 text-sm leading-relaxed text-muted">
+              The Docker or Podman containers, images and volumes of this worktree, this repository, a tab group or
+              everything. Start, stop, read logs and open a shell in fuji's terminal. Works with Docker Desktop,
+              OrbStack, Colima and Rancher Desktop through the <code className="font-mono">docker</code> CLI, and
+              remembers which container belongs to which worktree. Removing always asks first.
+            </p>
+          </div>
+          <Shot name="containers" alt="The Containers view listing a repository's containers with their ports and state" w={1339} h={697} />
+        </Reveal>
+        <Reveal className="mt-6 grid items-center gap-6 rounded-2xl border border-line bg-card p-6 lg:grid-cols-[1fr_1.1fr]">
           <div>
             <h3 className="text-lg font-medium">yama, for the terminal</h3>
             <p className="mt-2 text-sm leading-relaxed text-muted">
               The same git engine in a terminal app, for SSH sessions and quick checks. Log, Status with hunk and line
-              staging, Branches, Stash, Worktrees and the worktree board, plus fetch, pull, push and undo. State shows as letters and symbols,
-              not colour alone, and <code className="font-mono">NO_COLOR=1</code> turns colour off.
+              staging, Branches, Stash, Worktrees and the worktree board, plus fetch, pull, push and undo. It follows fuji's theme,
+              shows state as letters and symbols, not colour alone, and <code className="font-mono">NO_COLOR=1</code> turns colour off.
             </p>
           </div>
           <Code>{`$ yama ~/code/my-project
@@ -385,5 +470,91 @@ $ fuji ~/code/my-project`}</Code>
         </Reveal>
       </div>
     </Section>
+  );
+}
+
+function Stack() {
+  const groups: { title: string; items: [string, string][] }[] = [
+    {
+      title: "Desktop app",
+      items: [
+        ["Rust", "2024 edition, latest stable"],
+        ["GPUI 0.3", "GPU UI: Metal, Vulkan, DirectX"],
+        ["gpui-component 1.0", "Controls, dialogs, themes"],
+        ["alacritty_terminal", "The built-in terminal"],
+        ["syntect", "Syntax highlighting"],
+      ],
+    },
+    {
+      title: "Git and agents",
+      items: [
+        ["git CLI", "Every operation, no libgit2"],
+        ["difftastic", "Syntax-aware diffs"],
+        ["MCP over stdio", "fuji mcp and yama mcp"],
+        ["Agent Client Protocol", "Chat with coding agents"],
+        ["ratatui", "yama, the terminal app"],
+      ],
+    },
+    {
+      title: "Phone and network",
+      items: [
+        ["iroh", "QUIC, peer to peer, end-to-end"],
+        ["Native Shell", "TSX screens on native views"],
+        ["Cloudflare Workers", "Content-free push relay"],
+        ["ureq", "Forge APIs and updates"],
+        ["OS keychain", "Tokens via keyring"],
+      ],
+    },
+    {
+      title: "Site and releases",
+      items: [
+        ["Vite + React 19", "Prerendered static HTML"],
+        ["Tailwind CSS v4", "This page's styles"],
+        ["Cloudflare Pages", "Where gitfuji.dev lives"],
+        ["GitHub Actions", "Builds for all three platforms"],
+        ["Homebrew, winget, AUR", "Packages beside the downloads"],
+      ],
+    },
+  ];
+  return (
+    <div className="border-t border-line bg-paper">
+      <Section id="stack">
+        <Reveal>
+          <Station n="◆" alt="3,700 m">
+            The stack
+          </Station>
+          <Heading sub="A small Cargo workspace: the desktop app, the terminal app and the phone share one Git engine, and agents reach the same board through MCP.">
+            What fuji is made of.
+          </Heading>
+        </Reveal>
+        <Reveal className="mt-12">
+          <Architecture />
+        </Reveal>
+        <div className="mt-10 grid gap-px overflow-hidden rounded-2xl border border-line bg-line sm:grid-cols-2 lg:grid-cols-4">
+          {groups.map((g) => (
+            <div key={g.title} className="bg-card p-5 sm:p-6">
+              <h3 className="font-mono text-xs uppercase tracking-widest text-muted">{g.title}</h3>
+              <ul className="mt-4 space-y-3">
+                {g.items.map(([t, d]) => (
+                  <li key={t}>
+                    <div className="font-medium">{t}</div>
+                    <div className="text-sm text-muted">{d}</div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+        {site.repoUrl && (
+          <p className="mt-8 text-sm text-muted">
+            Everything is open source under the Apache License 2.0.{" "}
+            <a href={site.repoUrl} className="text-ink underline decoration-line underline-offset-4 transition hover:text-sun">
+              Read the code on GitHub
+            </a>
+            .
+          </p>
+        )}
+      </Section>
+    </div>
   );
 }

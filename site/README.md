@@ -42,4 +42,8 @@ The download links use the version from `Cargo.toml`, so after a version bump th
 
 `public/shots/*-light.webp` / `*-dark.webp` switch with the site theme; taken from a Linux build with `tools/shot.sh`
 
+`graph`, `board` and `agent` are cropped below the menu bar (1600×975). `agent` uses a stand-in ACP agent from
+`chat_agents` in `terminal.json` (FUJI_TERMINAL_JSON), `board` a demo repo whose worktrees reported through `fuji mcp`,
+`containers` a Compose stack, cropped to the view (1339×697), and `pair` the Settings ▸ Mobile dialog (858×649).
+
 The shots use Inter for the interface and Cascadia Mono for code (`tools/shot.sh` sets them; install `fonts-inter fonts-cascadia-code` first), because Linux's default DejaVu looks rough. `graph` is cropped below the Linux in-window menu bar (1600×975); `conflict` is cropped to the ours and result columns (822×484) and `rebase` to the commit list (640×376). Save with `cwebp -q 90`.

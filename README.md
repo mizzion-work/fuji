@@ -1,197 +1,431 @@
-**English** | [ไทย](README.th.md)
+<p align="center">
+  <img src="crates/app/assets/icon/fuji.svg" width="104" height="104" alt="fuji">
+</p>
 
-# fuji
+<h1 align="center">fuji</h1>
 
-A Git client for macOS, Linux and Windows, written in Rust + [GPUI](https://github.com/zed-industries/gpui), focused on reviewing and merging worktrees that agents have worked on.
+<p align="center">
+  <b>A native Git client for working alongside coding agents.</b><br>
+  Give every agent its own worktree, watch it work, then review, stage and land what it built, in one calm window.
+</p>
 
-See scope and architecture in [docs/v0-scope.md](docs/v0-scope.md)
+<p align="center">
+  <a href="https://github.com/mizzion-work/fuji/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/mizzion-work/fuji?label=release&color=1f3a5f"></a>
+  <a href="https://github.com/mizzion-work/fuji/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/mizzion-work/fuji/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="macOS, Windows and Linux" src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-native-1f3a5f">
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-1f3a5f"></a>
+</p>
 
-Website: [gitfuji.dev](https://gitfuji.dev)
+<p align="center">
+  <a href="https://gitfuji.dev">Website</a> ·
+  <a href="https://gitfuji.dev/download">Download</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#documentation">Docs</a> ·
+  <a href="README.th.md">ภาษาไทย</a>
+</p>
 
-## Download
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/public/shots/graph-dark.webp">
+  <img src="site/public/shots/graph-light.webp" alt="fuji showing a repository's commit graph, branches sidebar and commit details">
+</picture>
 
-Get the latest build from [Releases](https://github.com/mizzion-work/fuji/releases/latest):
+## Contents
 
-| Platform | File | Needs |
+- [Why fuji](#why-fuji)
+- [Features](#features)
+- [Install](#install)
+- [Architecture](#architecture)
+- [Tech stack](#tech-stack)
+- [Build from source](#build-from-source)
+- [Guides](#guides)
+- [yama, fuji in the terminal](#yama-fuji-in-the-terminal)
+- [Documentation](#documentation)
+- [License](#license)
+
+## Why fuji
+
+Running several coding agents at once leaves you with a pile of branches, worktrees and terminals. fuji puts them on
+one board: start an agent in its own worktree, see what it changes while it works, answer it when it is stuck, then
+review the diff line by line and land it, from the desktop, the terminal or your phone.
+
+- **Native and fast.** Written in Rust and drawn on the GPU with [GPUI](https://github.com/zed-industries/gpui). No web view, no Electron.
+- **Your git, untouched.** Every operation runs the `git` you already have, so SSH keys, credential helpers, hooks and config keep working.
+- **No account.** Open a repository and start. Sign in to a forge only if you want pull requests.
+- **Colour-blind safe.** Added and removed lines are blue and orange with `+` and `−` marks, never red against green, and no theme can change that.
+
+## Features
+
+### Agents and worktrees
+
+| | |
+|---|---|
+| **Worktree board** | Every worktree with its state, diff against main, CI and last activity. Comment on lines, approve or request changes, then land it with rebase, merge or squash. Assignees, estimates and cycles for many agents and people at once. |
+| **Start agent** | Type a task, pick the agent and how many. fuji makes a branch and worktree for each and runs it in its own terminal, herdr, tmux or a command of yours. |
+| **Live diff** | The agent's terminal on one side and its changes against HEAD on the other, updating as it saves, with **Follow** to track the latest edit. |
+| **Agent chat** | Talk to Claude Code, Codex or Gemini CLI over the [Agent Client Protocol](https://agentclientprotocol.com): permission prompts, the agent's plan and tool calls, and edited files that open in the diff. |
+| **MCP server** | `fuji mcp` lets agents report their status, ask questions and read your review comments. It runs over stdio, opens no port, and can't merge, rebase or delete. |
+| **Close and resume** | fuji warns before you close a tab, a window or the app while agents still run, and offers to resume those sessions the next time you open it. |
+| **Phone companion** | Pair a phone by QR code to get notified when an agent is blocked or ready, answer its questions, and review diffs while you're away. |
+
+### Everyday Git
+
+| | |
+|---|---|
+| **Commit graph** | Lanes, ref chips, avatars and a glowing HEAD. Search by `author:`, `sha:`, `msg:`, `path:` or `content:`. Drag a branch onto another to merge or rebase. |
+| **Precise staging** | Stage a file, a hunk or a single line. Unified or split diffs, and a **Syntax** mode powered by [difftastic](https://difftastic.wilfred.me.uk). |
+| **AI commit messages** | **Generate** writes the summary and description with the agent CLI you already use (no API key). It never commits for you. |
+| **Conflicts and rebase** | Take ours, theirs or both per conflict and see the result before you mark it resolved. Reorder, squash, fixup and reword commits by dragging. |
+| **Undo and redo** | Commit, checkout, merge or delete by mistake? `⌘Z` puts it back. |
+| **Pull requests** | List, review, comment, merge and check out pull requests on GitHub, GitLab, Bitbucket Cloud and Azure DevOps. |
+| **Containers** | Docker or Podman containers, images and volumes per worktree, repository or group, with logs and a shell in fuji's terminal. |
+| **More** | Blame and file history, file browser and editor, built-in terminal, Git LFS, signed-commit badges (GPG, SSH, X.509), tab groups, background fetch, command palette, `git difftool` and `git mergetool`. |
+
+### Make it yours
+
+- **14 themes** (Fuji Light and Dark, Catppuccin, Dracula, Gruvbox, Nord, One Dark, Rosé Pine Dawn, Solarized, Tokyo Night, GitHub Light) plus your own JSON themes, reloaded on save.
+- **Attached or Islands** panes, your own interface and code fonts, and an optional **Pixel style** with dithered Mt Fuji art.
+- **In-app tour** of every part of the window, on a sample repository.
+- **Accessible**: keyboard navigation between panes, labelled controls, screen-reader announcements, IME input (Thai included) and Reduce Motion.
+- **Auto-update** on a Stable or Beta channel, checked against each release's SHA-256.
+- **Private by default**: crash reports and logs stay on your computer.
+
+<table>
+  <tr>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="site/public/shots/board-dark.webp">
+        <img src="site/public/shots/board-light.webp" alt="The worktree board">
+      </picture>
+      <p align="center"><sub>Worktree board</sub></p>
+    </td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="site/public/shots/agent-dark.webp">
+        <img src="site/public/shots/agent-light.webp" alt="An agent chat beside the live diff">
+      </picture>
+      <p align="center"><sub>Agent chat beside the live diff</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="site/public/shots/containers-dark.webp">
+        <img src="site/public/shots/containers-light.webp" alt="The Containers view">
+      </picture>
+      <p align="center"><sub>Containers</sub></p>
+    </td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="site/public/shots/pair-dark.webp">
+        <img src="site/public/shots/pair-light.webp" alt="Pairing a phone in Settings ▸ Mobile">
+      </picture>
+      <p align="center"><sub>Pairing a phone</sub></p>
+    </td>
+  </tr>
+</table>
+
+## Install
+
+Download the latest build from [Releases](https://github.com/mizzion-work/fuji/releases/latest) or [gitfuji.dev/download](https://gitfuji.dev/download).
+
+| Platform | File | Requirements |
 |---|---|---|
-| macOS | `Fuji-<version>.dmg` (signed and notarized) or `-macos-arm64.zip` | Apple Silicon, macOS 12+ |
+| macOS | `Fuji-<version>.dmg` (signed and notarized) or `-macos-arm64.zip` | Apple Silicon, macOS 12 Monterey or later |
 | Windows | `Fuji-<version>-windows-x86_64-setup.exe` or `.zip` | x64, Windows 10 or 11 |
 | Linux | `Fuji-<version>-linux-x86_64.AppImage`, `.deb` or `.tar.gz` | x86_64, glibc 2.35+ (Ubuntu 22.04 or newer) |
 
-Every file except the `.dmg` has a `.sha256` next to it. Windows builds aren't code-signed yet, so SmartScreen may
-warn the first time: choose More info ▸ Run anyway. fuji needs `git` on your PATH. Install notes for each platform
-are on the website's download page (`site/`).
+fuji needs `git` on your `PATH`. Every file except the `.dmg` has a `.sha256` next to it. Windows builds aren't
+code-signed yet, so SmartScreen may warn the first time: choose **More info ▸ Run anyway**.
 
-### Homebrew (macOS)
+**Homebrew (macOS)**
 
 ```sh
 brew tap mizzion-work/fuji https://github.com/mizzion-work/fuji
 brew install --cask mizzion-work/fuji/fuji
 ```
 
-This installs `Fuji.app` and puts the `fuji` and `yama` commands on your PATH (`fuji-tui` in place of `yama` up to 1.2). Fuji updates itself, so
-`brew upgrade` skips it unless you add `--greedy`. Package files for other package managers are in
-[packaging/](packaging/README.md).
+This installs `Fuji.app` and puts the `fuji` and `yama` commands on your `PATH`. fuji updates itself, so `brew upgrade`
+skips it unless you add `--greedy`. Manifests for winget and the AUR are in [packaging/](packaging/README.md).
 
-To build it yourself, clone the repo first:
+**apt (Debian, Ubuntu)**
+
+```sh
+curl -fsSL https://gitfuji.dev/apt/fuji.gpg | sudo tee /usr/share/keyrings/fuji.gpg >/dev/null
+echo "deb [arch=amd64 signed-by=/usr/share/keyrings/fuji.gpg] https://gitfuji.dev/apt stable main" | sudo tee /etc/apt/sources.list.d/fuji.list
+sudo apt update && sudo apt install fuji
+```
+
+This adds fuji's signed apt repository, so `apt upgrade` keeps fuji current.
+
+Every download includes `yama`. **Settings ▸ General ▸ Install Command Line Tools** puts `fuji` and `yama` launchers in
+`/usr/local/bin` (macOS) or `~/.local/bin` (Linux); on Windows, the installer's **Add fuji to PATH** option covers both.
+
+## Architecture
+
+fuji is a Cargo workspace of small crates. The desktop app and the terminal app share one Git engine that drives the
+`git` CLI, so both see exactly what `git` sees. Agents reach the same worktree board through an MCP server, and the
+phone app connects peer to peer over iroh.
+
+```mermaid
+flowchart LR
+  subgraph fronts["Front ends"]
+    app["<b>fuji</b><br/>desktop app<br/>GPUI · gpui-component"]
+    yama["<b>yama</b><br/>terminal app<br/>ratatui"]
+    phone["<b>Fuji for phones</b><br/>Native Shell · TSX + Rust"]
+  end
+
+  subgraph crates["Shared Rust crates"]
+    core["<b>git-core</b><br/>graph · diff · staging<br/>rebase · undo · board"]
+    forge["<b>forge</b><br/>GitHub · GitLab<br/>Bitbucket · Azure DevOps"]
+    remote["<b>remote</b><br/>pairing · protocol<br/>iroh host / client"]
+    updater["<b>updater</b><br/>GitHub Releases<br/>SHA-256 checked"]
+  end
+
+  subgraph local["On your computer"]
+    git[("git CLI")]
+    board[(".git/fuji/board.json")]
+    agents["Agent CLIs<br/>Claude Code · Codex · Gemini"]
+    docker["docker / podman"]
+  end
+
+  app --> core & forge & remote & updater
+  yama --> core
+  core --> git
+  core --> board
+  agents -->|"MCP over stdio<br/>fuji mcp · yama mcp"| board
+  app -->|"ACP chat · PTY terminal"| agents
+  app -->|CLI| docker
+  phone <-->|"QUIC · end-to-end encrypted"| remote
+  remote -.->|"content-free ping"| relay["push relay<br/>Cloudflare Worker"]
+  relay -.->|"APNs / FCM"| phone
+
+  classDef front fill:#1f3a5f,stroke:#1f3a5f,color:#ffffff
+  classDef crate fill:#eef3f9,stroke:#5b7fa8,color:#13263d
+  classDef ext fill:#fff4e6,stroke:#d9822b,color:#3b2410
+  class app,yama,phone front
+  class core,forge,remote,updater crate
+  class git,board,agents,docker,relay ext
+```
+
+| Path | What it is |
+|---|---|
+| [`crates/app`](crates/app) | The desktop app (binary `fuji`): window, panes, terminal, agent chat, board, containers, settings. See [docs/app-architecture.md](docs/app-architecture.md). |
+| [`crates/git-core`](crates/git-core) | The Git engine over the `git` CLI: refs, log, graph, status, diff, line-level staging, commit, branch, merge, interactive rebase, conflicts, stash, remotes, worktrees, undo and redo, askpass, signatures, LFS, and the worktree board with its MCP server. |
+| [`crates/forge`](crates/forge) | Pull request clients for GitHub, GitLab, Bitbucket Cloud and Azure DevOps. |
+| [`crates/remote`](crates/remote) | Phone access: pairing codes, the length-prefixed JSON protocol and the iroh connection (desktop host and phone client). |
+| [`crates/updater`](crates/updater) | Update checks and installs from GitHub Releases, on the Stable and Beta channels. |
+| [`crates/yama`](crates/yama) | The terminal app (binary `yama`), with the same engine and board. |
+| [`mobile/`](mobile) | The phone app (Native Shell), its Rust link module `ext/fuji-link`, and the push relay in `push-relay/`. |
+| [`site/`](site) | The website at [gitfuji.dev](https://gitfuji.dev). |
+| [`packaging/`](packaging/README.md), [`Casks/`](Casks) | Homebrew cask, winget manifest and AUR package. |
+
+## Tech stack
+
+| Area | Built with |
+|---|---|
+| Language | [Rust](https://www.rust-lang.org) (2024 edition, latest stable) |
+| Desktop UI | [GPUI](https://github.com/zed-industries/gpui) 0.3 and [gpui-component](https://github.com/longbridge/gpui-kit) 1.0 (through gpui-kit), drawn with Metal on macOS, Vulkan on Linux (X11 and Wayland) and DirectX on Windows |
+| Git | The system `git` CLI (no libgit2), Git LFS, [difftastic](https://difftastic.wilfred.me.uk) for Syntax diffs, [similar](https://crates.io/crates/similar) for in-app diffs |
+| Editor and terminal | [syntect](https://crates.io/crates/syntect) highlighting, [alacritty_terminal](https://crates.io/crates/alacritty_terminal) and [portable-pty](https://crates.io/crates/portable-pty) |
+| Agents | [Agent Client Protocol](https://agentclientprotocol.com) for chat, a [Model Context Protocol](https://modelcontextprotocol.io) server over stdio for the board |
+| Forges | REST clients on [ureq](https://crates.io/crates/ureq); tokens kept in the OS keychain via [keyring](https://crates.io/crates/keyring) |
+| Phone link | [iroh](https://iroh.computer) 1.7 (QUIC, end-to-end encrypted, peer to peer) on [tokio](https://tokio.rs) |
+| Phone app | [Native Shell](https://nsh.dev) 0.10 (TSX screens on native views) with a Rust module; QR codes read with rxing and rqrr |
+| Push relay | [Cloudflare Workers](https://workers.cloudflare.com), forwarding content-free pings to APNs and FCM |
+| Terminal app | [ratatui](https://ratatui.rs) 0.30 |
+| Website | [Vite](https://vite.dev), [React](https://react.dev) 19 and [Tailwind CSS](https://tailwindcss.com) v4, prerendered to static HTML on [Cloudflare Pages](https://pages.cloudflare.com) |
+| Releases | GitHub Actions; signed and notarized `.dmg`, AppImage, `.deb`, `.tar.gz`, and an Inno Setup installer for Windows |
+
+## Build from source
 
 ```sh
 git clone https://github.com/mizzion-work/fuji
 cd fuji
-```
-
-## Build on Mac (Apple Silicon)
-
-```sh
-# 1. Latest stable Rust (GPUI has no MSRV)
-rustup update stable
-
-# 2. Full Xcode (not just the Command Line Tools), because the build needs `xcrun metal`
-xcode-select -p          # should point to /Applications/Xcode.app/...
-sudo xcode-select -s /Applications/Xcode.app
-xcrun -sdk macosx metal --version   # if this errors, install the Metal toolchain:
-xcodebuild -downloadComponent MetalToolchain
-
-# 3. Run it against any repo
+rustup update stable          # GPUI tracks the latest stable Rust
 cargo run -p fuji -- ~/path/to/repo
 ```
 
-If you don't want to install full Xcode: `cargo run -p fuji --features runtime_shaders -- ~/path/to/repo` (compiles shaders when the app starts instead)
+<details>
+<summary><b>macOS (Apple Silicon)</b></summary>
 
-## Build on Linux
+The build needs full Xcode (not only the Command Line Tools) for `xcrun metal`:
 
 ```sh
-# Debian / Ubuntu (Fedora: pkgconf openssl-devel fontconfig-devel libxkbcommon-x11-devel
-#   libxcb-devel wayland-devel vulkan-loader-devel dbus-devel libzstd-devel)
+sudo xcode-select -s /Applications/Xcode.app
+xcrun -sdk macosx metal --version     # if this errors: xcodebuild -downloadComponent MetalToolchain
+cargo run -p fuji -- ~/path/to/repo
+```
+
+Without full Xcode, compile shaders at startup instead: `cargo run -p fuji --features runtime_shaders -- ~/path/to/repo`.
+
+To build a real `Fuji.app` you can drag into /Applications:
+
+```sh
+sh tools/bundle.sh            # or: sh tools/bundle.sh --features runtime_shaders
+open target/release/Fuji.app
+```
+
+</details>
+
+<details>
+<summary><b>Linux</b></summary>
+
+```sh
+# Debian / Ubuntu
 sudo apt install pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev \
   libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libxcb-xkb-dev \
   libwayland-dev libvulkan-dev libdbus-1-dev libzstd-dev
-rustup update stable
+# Fedora: pkgconf openssl-devel fontconfig-devel libxkbcommon-x11-devel libxcb-devel
+#         wayland-devel vulkan-loader-devel dbus-devel libzstd-devel
 cargo run -p fuji -- ~/path/to/repo
 ```
 
-Needs a Vulkan driver (Mesa is fine). Runs on both X11 and Wayland. The GitHub token is stored in the Secret Service
-(GNOME Keyring / KWallet). The menu sits in a bar at the top of the window instead of the system menu bar, and shortcuts use Ctrl instead of ⌘.
+Needs a Vulkan driver (Mesa is fine) and runs on X11 and Wayland. Tokens are kept in the Secret Service (GNOME Keyring or
+KWallet). The menu is a bar inside the window, and shortcuts use Ctrl instead of ⌘.
 
-## Build on Windows
+</details>
 
-Install Rust (MSVC toolchain + Visual Studio Build Tools) and Git for Windows, then:
+<details>
+<summary><b>Windows</b></summary>
+
+Install Rust (MSVC toolchain with the Visual Studio Build Tools) and Git for Windows, then:
 
 ```powershell
 rustup update stable
 cargo run -p fuji -- C:\path\to\repo
 ```
 
-The in-app terminal uses PowerShell 7 (`pwsh`) if it is installed, otherwise Windows PowerShell. Set `SHELL` to the path of another shell to use that instead.
-Shortcuts use Ctrl instead of ⌘. Shortcuts in the in-app terminal use Ctrl+Shift (Ctrl+Shift+C/V copy/paste, Ctrl+Shift+T new tab),
+The built-in terminal uses PowerShell 7 (`pwsh`) when it is installed, otherwise Windows PowerShell; set `SHELL` to use
+another shell. Shortcuts use Ctrl instead of ⌘, and terminal shortcuts use Ctrl+Shift (Ctrl+Shift+C/V, Ctrl+Shift+T),
 because Ctrl+letter belongs to the shell.
 
-How to cut a release for all 3 OSes: see [docs/releasing.md](docs/releasing.md)
+</details>
 
-### App icon and Fuji.app
-
-`cargo run` sets the Dock icon itself at launch. If you want a real app (one you can drag into /Applications):
+**Tests**
 
 ```sh
-sh tools/bundle.sh            # or sh tools/bundle.sh --features runtime_shaders
-open target/release/Fuji.app
+cargo test -p git-core
+cargo test -p yama
+cargo test -p fuji
 ```
 
-Fuji updates itself from GitHub Releases (Stable/Beta channel in Settings ▸ General). No GitHub sign-in is needed; if Fuji already has a GitHub token, the check uses it for GitHub's higher rate limit. How to cut a release and which secrets to set: see [docs/releasing.md](docs/releasing.md)
+Cutting a release for all three platforms is described in [docs/releasing.md](docs/releasing.md). The app icon's
+source is `crates/app/assets/icon/fuji.svg`; `sh tools/make-icon.sh` (needs `cargo install resvg`) regenerates the
+`.icns` and PNG.
 
-The source icon is `crates/app/assets/icon/fuji.svg`. After editing it, run `sh tools/make-icon.sh` (needs `cargo install resvg`) to regenerate `Fuji.icns` and `fuji-1024.png`.
-
-Shortcuts: ⌘O open repo, ⌘R refresh, ⌘Q quit (Linux/Windows: Ctrl+O, Ctrl+R, Ctrl+Q)
-
-The **Syntax** diff mode (diff by language syntax) uses [difftastic](https://difftastic.wilfred.me.uk), which you install separately: `brew install difftastic` (Linux/Windows: `cargo install difftastic` or your package manager) (or point to it yourself with the `FUJI_DIFFT` env var)
+## Guides
 
 ### Worktree board and agents
 
-If you run AI agents in their own git worktrees, the **Worktrees** view (toolbar, ⌘⌥4) lists every worktree with its state, diff against main, CI and last activity. Enter opens the diff to comment on lines, **A**/**R** approve or request changes, and **M** lands the branch (rebase, merge or squash) and removes the worktree and branch, after you confirm. **Start agent** (**N**) covers the start too: type a task, pick the agent and how many, and fuji creates a branch and worktree for each, runs the agent there in its terminal, herdr, tmux or a command of yours, and connects it to the board. For many agents and people at once, each worktree can have an assignee, an estimate in points and a cycle (a time box like a sprint) with its progress, and the same board is tab `6` in yama. Agents report their status and read your comments through fuji's MCP server (Start agent connects it; for agents you start yourself):
+Open **Worktrees** from the toolbar (`⌘⌥4`, Ctrl+Alt+4 on Linux and Windows). Enter opens a worktree's diff to comment
+on lines, **A** and **R** approve or request changes, and **M** lands the branch (rebase, merge or squash) and removes
+the worktree and branch after you confirm. **Start agent** (**N**) creates a branch and worktree per agent and connects
+it to the board.
+
+Agents you start yourself can join the board through fuji's MCP server:
 
 ```sh
 claude mcp add fuji -- fuji mcp
 ```
 
-The server runs over stdio with no network port, and agents can't merge, rebase or delete anything through it. Keys, search syntax and the tool list: [docs/worktree-board.md](docs/worktree-board.md).
+Keys, search syntax and the full tool list are in [docs/worktree-board.md](docs/worktree-board.md).
 
-To watch an agent work, press ⌘⇧D (Ctrl+Shift+D on Linux and Windows), click **Live diff** in the terminal header, or select a worktree on the board and click **Live diff**. The window splits into the terminal on one side and a diff of that worktree against HEAD on the other, new files included. The diff updates as the agent saves files, files changed in the last few seconds are marked, and **Follow** scrolls to the latest change until you pick a file yourself.
+### Live diff and agent chat
 
-To talk to an agent instead of typing into its terminal, press ⌘⇧J (Ctrl+Shift+J on Linux and Windows) or click **Chat** in the terminal header. The chat takes the terminal's place beside the live diff and talks to the agent over the [Agent Client Protocol](https://agentclientprotocol.com): Claude Code and Codex (through their ACP adapters, which need Node.js for `npx`) and Gemini CLI are built in, and more go in `chat_agents` in `terminal.json`. The agent asks before it edits a file or runs a command, its plan and tool calls show as it works, and a click on a file it edited opens that file in the diff. Sign in to the agent in its own CLI first.
+`⌘⇧D` (Ctrl+Shift+D) splits the window into the terminal and a live diff of that worktree against HEAD, new files
+included. Files changed in the last few seconds are marked, and **Follow** scrolls to the latest change until you pick
+a file yourself.
+
+`⌘⇧J` (Ctrl+Shift+J) swaps the terminal for a chat with the agent. Claude Code and Codex run through their ACP adapters
+(which need Node.js for `npx`), Gemini CLI natively; add more under `chat_agents` in `terminal.json`. Sign in to each
+agent in its own CLI first.
+
+### AI commit messages
+
+**Generate** in the commit box runs your agent CLI headless (`claude -p`, `codex exec` or `gemini -p`) with the staged
+changes and writes the summary and description. It uses the CLI's own sign-in, never commits, can be cancelled, and
+**Restore mine** brings back what you had typed. Pick the agent from the ▾ menu or set `commit_agents` in `terminal.json`.
+
+### Syntax diffs
+
+The **Syntax** diff mode uses [difftastic](https://difftastic.wilfred.me.uk), which you install separately:
+`brew install difftastic` on macOS, `cargo install difftastic` or your package manager on Linux and Windows. Set
+`FUJI_DIFFT` to use a copy that isn't on your `PATH`.
 
 ### Containers
 
-The **Containers** view (toolbar, ⌘⌥5) shows the Docker containers, images and volumes that belong to this worktree, this repository (all its worktrees), this tab's group, or everything, with start, stop, restart, pause, logs and a shell in Fuji's terminal, links to published ports, and remove (always after you confirm). It uses the `docker` command, so it works with Docker Desktop, OrbStack, Colima and Rancher Desktop (whichever `docker context` points at), or `podman`. A container belongs to a worktree when Compose started it there, it is a Dev Container of it, or it mounts a folder inside it (`-v $PWD:/app`); anything else can be linked by hand from the **All** scope. Fuji remembers these links in `containers.json` in its config folder, so a container keeps its repository after a restart, a removed Compose service shows with **Compose Up**, and **Start on open** starts a worktree's stopped containers when its tab opens. Details: [docs/containers.md](docs/containers.md)
+**Containers** (`⌘⌥5`) shows the containers, images and volumes that belong to this worktree, this repository, this
+tab's group, or everything. It uses the `docker` CLI, so it works with Docker Desktop, OrbStack, Colima and Rancher
+Desktop, or `podman`. A container belongs to a worktree when Compose started it there, it is a Dev Container of it, or
+it mounts a folder inside it; anything else can be linked by hand. Removing always asks first. Details:
+[docs/containers.md](docs/containers.md).
 
 ### Fuji on your phone
 
-A companion app for iOS and Android ([`mobile/`](mobile)) shows the Worktrees boards while you're away: a notification when an agent is blocked or ready for review, an inbox of every agent's worktree, answering a blocked agent's question (the agent reads it with the MCP tool `get_answers`), and diff review with line comments, Approve and Request changes. It has the same themes as the desktop app. Landing stays on the computer. Turn on **Settings ▸ Mobile ▸ Phone access**, click **Pair a Phone** and scan the QR code. Fuji and the phone connect peer to peer over [iroh](https://iroh.computer), end-to-end encrypted, with no account; Fuji can keep the computer awake while agents work. The app isn't in the App Store or Play Store yet: build it from `mobile/`. Details, push notifications and what's been tested: [docs/mobile.md](docs/mobile.md).
+The companion app in [`mobile/`](mobile) shows your Worktrees boards while you're away: notifications when an agent is
+blocked or ready for review, an inbox of every agent's worktree, answers to blocked agents (they read them with the MCP
+tool `get_answers`), and diff review with line comments, Approve and Request changes. Landing stays on the computer.
 
-### Use as git difftool / mergetool
+Turn on **Settings ▸ Mobile ▸ Phone access**, click **Pair a Phone**, and scan the QR code or paste the code. fuji and
+the phone talk directly over iroh, end-to-end encrypted, with no account. The app is a preview: it builds for Android
+from `mobile/`, isn't in the app stores yet, and hasn't been built for iOS. Details and status: [docs/mobile.md](docs/mobile.md).
+
+### git difftool and mergetool
 
 ```sh
-fuji setup              # configure in ~/.gitconfig (--local = this repo, --dry-run = show the commands first)
-git difftool            # open each file's diff in a Fuji window (git difftool -d = whole folder)
-git mergetool           # during a merge conflict: opens the conflict view, Mark Resolved = save and go to the next file
-fuji uninstall          # restore the previous diff.tool / merge.tool
+fuji setup              # configure ~/.gitconfig (--local for this repo, --dry-run to preview)
+git difftool            # each file's diff in a fuji window (-d for the whole folder)
+git mergetool           # the conflict view; Mark Resolved saves and moves on
+fuji uninstall          # restore the previous diff.tool and merge.tool
 ```
 
-`fuji setup` writes the path of the running binary into git config. If you move the app (e.g. from `target/debug` to `/Applications/Fuji.app`), run `fuji setup` again from the new location.
-Closing the window without Mark Resolved = exit 1 (git treats it as not resolved). With no display (SSH), difftool prints the diff in the terminal instead.
-You can also call it directly: `fuji difftool A B`, `fuji mergetool --base B --local L --remote R --merged M` (it also accepts KDiff3- and Meld-style arguments, see `fuji mergetool --help`)
+`fuji setup` records the path of the running binary, so run it again if you move the app. Closing the window without
+**Mark Resolved** exits with 1, so git treats the file as unresolved. Over SSH with no display, difftool prints the
+diff in the terminal.
+
 ### Themes
 
-Besides Fuji Light and Fuji Dark, Fuji ships with these, ready to pick in Settings ▸ General ▸ Light theme / Dark theme:
+Pick a light and a dark theme in **Settings ▸ General**. Custom themes are JSON files in the themes folder
+(**Settings ▸ General ▸ Reveal Themes Folder**: `~/Library/Application Support/fuji/themes/` on macOS,
+`~/.config/fuji/themes/` on Linux, `%APPDATA%\fuji\themes\` on Windows), in the format of
+[`crates/app/assets/fuji-theme.json`](crates/app/assets/fuji-theme.json). They reload when you save, and a file that
+fails to parse shows its error in Settings. To start from a built-in theme, copy it from
+[`crates/app/assets/themes/`](crates/app/assets/themes) and rename the themes inside. Git state colours stay fuji's
+own in every theme. Palette credits are in [NOTICE.md](crates/app/assets/themes/NOTICE.md).
 
-- Light: Catppuccin Latte, GitHub Light, Gruvbox Light, Rosé Pine Dawn, Solarized Light
-- Dark: Catppuccin Mocha, Dracula, Gruvbox Dark, Nord, One Dark, Solarized Dark, Tokyo Night
+### Crash reports
 
-Each uses its authors' published palette (credits and MIT licences in [`crates/app/assets/themes/NOTICE.md`](crates/app/assets/themes/NOTICE.md)). Syntax colours never use a palette's red or green, and git state colours stay Fuji's own in every theme.
+A panic writes `crash-<time>.log` (message, backtrace, version, OS) to the `logs` folder beside the themes folder,
+and other errors go to `errors.log` with tokens hidden. After an abnormal exit, the next launch shows the report with
+**Open Logs Folder** and **Copy Report**. Nothing is sent anywhere.
 
-Settings ▸ General ▸ Panes sets how panes sit together: **Attached** (the default, panes touch with a line between them) or **Islands** (the tabs, the toolbar and each pane are rounded cards with a small gap around them).
+## yama, fuji in the terminal
 
-### Custom themes
-
-Put JSON files in `~/Library/Application Support/fuji/themes/` (Linux `~/.config/fuji/themes/`, Windows `%APPDATA%\fuji\themes\`) (Settings ▸ General ▸ Reveal Themes Folder). The format is the same as `crates/app/assets/fuji-theme.json`: a gpui-component theme set with `"themes": [{ "name", "mode": "light"|"dark", "colors": {...} }]`. Then pick it in Settings ▸ General ▸ Light theme / Dark theme. Edits are reloaded as soon as you save. A file that fails to parse shows its file name and the error in Settings and in a notification. Git state colours (added/removed/conflict, graph lanes) don't change with the theme, so they stay readable for people with red-green colour blindness.
-
-To start from a built-in theme, copy its file from `crates/app/assets/themes/` into the themes folder and rename the themes inside (a file that reuses a built-in theme's name replaces that theme). `tools/make-themes.py` writes those files from palettes, if you'd rather start from a palette.
-
-### Crash report
-
-If the app panics, it writes `crash-<time>.log` (message, location, thread, backtrace, version, OS) to `~/Library/Application Support/fuji/logs/` (Linux `~/.config/fuji/logs/`, Windows `%APPDATA%\fuji\logs\`). Errors that don't close the app (failed git operations, `log::error!`) go to `errors.log` in the same folder (tokens in URLs are hidden). On the next launch after an abnormal exit, a window shows the report with Open Logs Folder and Copy Report buttons. Nothing is sent anywhere automatically.
-
-## yama (terminal)
-
-yama (やま, “mountain”) is fuji in the terminal. It uses the same `git-core` engine and doesn't need GPUI.
+yama (やま, “mountain”) uses the same `git-core` engine without GPUI, for SSH sessions and quick checks.
 
 ```sh
-cargo run -p yama -- ~/path/to/repo
-cargo install --path crates/yama   # install the yama binary
+yama ~/path/to/repo
+cargo install --path crates/yama   # or build it yourself
 ```
 
-Every Fuji download contains `yama` (in `Fuji.app/Contents/MacOS`, the Linux packages and the Windows installer), and Fuji's updater keeps it up to date. **Settings ▸ General ▸ Install Command Line Tools** (or **Install Command Line Tools…** in the menu) puts `fuji` and `yama` launchers in `/usr/local/bin` on Mac or `~/.local/bin` on Linux; on Windows the installer's “Add fuji to PATH” option covers both. Each release also has `yama-<version>-<os>-<arch>` archives on their own (the Mac build is signed and notarized).
+Tabs: `1` Log, `2` Status (stage files, hunks or lines; commit and amend), `3` Branches, `4` Stash, `5` Worktrees,
+`6` Board. `f` / `p` / `P` fetch, pull and push, `z` / `Z` undo and redo, `?` lists every key. State shows as letters
+and symbols (`M A D ?`, `+ -`, `↑↓`), not colour alone, and `NO_COLOR=1` turns colour off.
 
-Up to 1.2, yama was called `fuji-tui` (1.1 and 1.2 ship it under that name). Later releases ship only `yama`: install the command line tools again to get the `yama` launcher, and remove an old `fuji-tui` one.
+yama follows fuji's theme by default; `T` picks another with a live preview, and `--theme Nord` sets one for a single
+run. Up to 1.2 it was called `fuji-tui`.
 
-Tabs: `1` Log (graph, commit details, checkout/branch/tag/merge/rebase/revert/cherry-pick), `2` Status (stage/unstage whole files, by hunk or by line, commit/amend, conflict ours/theirs), `3` Branches, `4` Stash, `5` Worktrees, `6` Board (the worktree board: start agents, review, approve, assign, estimate, cycles, land). `f`/`p`/`P` fetch/pull/push, `z`/`Z` undo/redo, `?` shows all keys. Status uses letters and symbols (`M A D ?`, `+ -`, `↑↓`), not just red/green. `NO_COLOR=1` turns colour off.
+## Documentation
 
-yama uses Fuji's themes: by default the one the Fuji app shows (its light/dark/system setting and theme picks, checked again when the terminal regains focus). `T` picks another (the bundled themes, your files in the themes folder, or the terminal's own colours) with a live preview, and yama keeps it in `yama.json` next to Fuji's `state.json`; `--theme Nord` picks one for a single run. Themes set the background, text, borders and cursor; added/removed/conflict and graph colours stay Fuji's red-green-safe ones. Colours are 24-bit where the terminal says it can (`COLORTERM=truecolor`) and the nearest 256-colour entry elsewhere.
-
-## Test
-
-```sh
-cargo test -p git-core
-cargo test -p yama
-```
-
-## Layout
-
-- `crates/git-core` engine that calls the `git` CLI: refs, log, graph, status, diff, line-level staging, commit/amend/reword, branch, merge/rebase, interactive rebase, conflict, stash, remote, worktree, undo/redo, askpass, signed-commit verification, Git LFS
-- `crates/app` GPUI app (binary `fuji`)
-- `crates/yama` ratatui terminal app (binary `yama`)
-- `crates/remote` phone access: pairing, the protocol and the iroh connection (Fuji side and the phone's client)
-- `mobile/` the phone app (Native Shell) and `mobile/push-relay` (Cloudflare Worker for push notifications)
+| Document | Covers |
+|---|---|
+| [docs/worktree-board.md](docs/worktree-board.md) | The board, Start agent, keys and MCP tools |
+| [docs/mobile.md](docs/mobile.md) | Phone access, pairing and push notifications |
+| [docs/containers.md](docs/containers.md) | The Containers view and how containers are linked |
+| [docs/app-architecture.md](docs/app-architecture.md) | How the desktop app is put together |
+| [docs/releasing.md](docs/releasing.md) | Cutting a release and the secrets it needs |
 
 ## License
 
-Fuji is licensed under the [Apache License 2.0](LICENSE).
+fuji is licensed under the [Apache License 2.0](LICENSE). Bundled theme palettes keep their authors' MIT licences,
+listed in [NOTICE.md](crates/app/assets/themes/NOTICE.md).

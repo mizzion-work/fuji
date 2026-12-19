@@ -1,196 +1,425 @@
-[English](README.md) | **ไทย**
+<p align="center">
+  <img src="crates/app/assets/icon/fuji.svg" width="104" height="104" alt="fuji">
+</p>
 
-# fuji
+<h1 align="center">fuji</h1>
 
-Git client สำหรับ macOS, Linux และ Windows เขียนด้วย Rust + [GPUI](https://github.com/zed-industries/gpui) เน้นการ review และ merge worktree ที่ agent ทำงานไว้
+<p align="center">
+  <b>Git client แบบ native สำหรับทำงานคู่กับ coding agent</b><br>
+  ให้ agent แต่ละตัวมี worktree ของตัวเอง ดูมันทำงานแบบสด ๆ แล้ว review, stage และ land สิ่งที่มันทำ ได้ในหน้าต่างเดียว
+</p>
 
-ขอบเขตและ architecture ดูได้ที่ [docs/v0-scope.md](docs/v0-scope.md)
+<p align="center">
+  <a href="https://github.com/mizzion-work/fuji/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/mizzion-work/fuji?label=release&color=1f3a5f"></a>
+  <a href="https://github.com/mizzion-work/fuji/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/mizzion-work/fuji/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="macOS, Windows and Linux" src="https://img.shields.io/badge/macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-native-1f3a5f">
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-1f3a5f"></a>
+</p>
 
-เว็บไซต์: [gitfuji.dev](https://gitfuji.dev)
+<p align="center">
+  <a href="https://gitfuji.dev">เว็บไซต์</a> ·
+  <a href="https://gitfuji.dev/download">ดาวน์โหลด</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#เอกสาร">เอกสาร</a> ·
+  <a href="README.md">English</a>
+</p>
 
-## ดาวน์โหลด
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="site/public/shots/graph-dark.webp">
+  <img src="site/public/shots/graph-light.webp" alt="fuji แสดง commit graph, sidebar ของ branch และรายละเอียด commit">
+</picture>
 
-ดาวน์โหลด build ล่าสุดได้จาก [Releases](https://github.com/mizzion-work/fuji/releases/latest):
+## สารบัญ
+
+- [ทำไมต้อง fuji](#ทำไมต้อง-fuji)
+- [Feature](#feature)
+- [ติดตั้ง](#ติดตั้ง)
+- [Architecture](#architecture)
+- [Tech stack](#tech-stack)
+- [Build จาก source](#build-จาก-source)
+- [คู่มือ](#คู่มือ)
+- [yama: fuji ใน terminal](#yama-fuji-ใน-terminal)
+- [เอกสาร](#เอกสาร)
+- [License](#license)
+
+## ทำไมต้อง fuji
+
+พอรัน coding agent หลายตัวพร้อมกัน ของที่ได้คือ branch, worktree และ terminal กองเต็มไปหมด fuji รวมทั้งหมดไว้บน board
+เดียว: เริ่ม agent ใน worktree ของมันเอง ดูว่ามันแก้อะไรระหว่างทำงาน ตอบเมื่อมันติดคำถาม แล้ว review diff ทีละบรรทัดก่อน land
+ทำได้ทั้งจากแอป desktop, terminal และมือถือ
+
+- **Native และเร็ว** เขียนด้วย Rust วาดบน GPU ด้วย [GPUI](https://github.com/zed-industries/gpui) ไม่มี web view ไม่ใช่ Electron
+- **ใช้ git ของคุณตามเดิม** ทุก operation เรียก `git` ที่มีอยู่แล้วในเครื่อง SSH key, credential helper, hook และ config จึงใช้ได้เหมือนเดิม
+- **ไม่ต้องมี account** เปิด repository แล้วเริ่มได้เลย sign in กับ forge เฉพาะตอนอยากใช้ pull request
+- **ปลอดภัยสำหรับคนตาบอดสี** บรรทัดที่เพิ่มและลบใช้สีฟ้ากับสีส้มพร้อมเครื่องหมาย `+` และ `−` ไม่ใช้แดงคู่เขียว และไม่มี theme ไหนเปลี่ยนสีนี้ได้
+
+## Feature
+
+### Agent และ worktree
+
+| | |
+|---|---|
+| **Worktree board** | ทุก worktree พร้อมสถานะ, diff เทียบ main, CI และ activity ล่าสุด comment รายบรรทัด approve หรือขอให้แก้ แล้ว land ด้วย rebase, merge หรือ squash มี assignee, estimate และ cycle สำหรับ agent และคนหลายคนพร้อมกัน |
+| **Start agent** | พิมพ์ task เลือก agent และจำนวน fuji สร้าง branch กับ worktree ให้ตัวละชุด แล้วรันใน terminal ของมันเอง, herdr, tmux หรือคำสั่งของคุณ |
+| **Live diff** | terminal ของ agent อยู่ด้านหนึ่ง สิ่งที่มันแก้เทียบกับ HEAD อยู่อีกด้าน อัปเดตทุกครั้งที่ save และมี **Follow** ตามไปที่จุดที่แก้ล่าสุด |
+| **Agent chat** | คุยกับ Claude Code, Codex หรือ Gemini CLI ผ่าน [Agent Client Protocol](https://agentclientprotocol.com): ขอ permission, แสดง plan และ tool call ของ agent และกดไฟล์ที่มันแก้เพื่อเปิดใน diff |
+| **MCP server** | `fuji mcp` ให้ agent รายงานสถานะ ถามคำถาม และอ่าน review comment ของคุณ รันผ่าน stdio ไม่เปิด port และ merge, rebase หรือลบอะไรไม่ได้ |
+| **ปิดแล้วกลับมาทำต่อ** | fuji เตือนก่อนปิด tab, หน้าต่าง หรือแอป ขณะที่ agent ยังรันอยู่ และเสนอให้ resume session เหล่านั้นตอนเปิดครั้งถัดไป |
+| **แอปคู่หูบนมือถือ** | pair มือถือด้วย QR code เพื่อรับแจ้งเตือนเมื่อ agent ติดคำถามหรือพร้อมให้ review ตอบคำถามของมัน และ review diff ตอนไม่อยู่หน้าเครื่อง |
+
+### Git ประจำวัน
+
+| | |
+|---|---|
+| **Commit graph** | lane, ref chip, avatar และ HEAD ที่เรืองแสง ค้นหาด้วย `author:`, `sha:`, `msg:`, `path:` หรือ `content:` ลาก branch ไปวางบนอีก branch เพื่อ merge หรือ rebase |
+| **Stage ได้ละเอียด** | stage ทั้งไฟล์, ทีละ hunk หรือทีละบรรทัด diff แบบ unified หรือ split และโหมด **Syntax** ที่ใช้ [difftastic](https://difftastic.wilfred.me.uk) |
+| **AI commit message** | **Generate** เขียน summary และ description ด้วย agent CLI ที่คุณใช้อยู่ (ไม่ต้องมี API key) และไม่ commit ให้เอง |
+| **Conflict และ rebase** | เลือก ours, theirs หรือทั้งคู่ทีละ conflict และเห็นผลก่อน mark resolved เรียงลำดับ, squash, fixup และ reword commit ด้วยการลาก |
+| **Undo และ redo** | commit, checkout, merge หรือลบพลาด? `⌘Z` เอาคืนได้ |
+| **Pull request** | ดูรายการ, review, comment, merge และ check out pull request บน GitHub, GitLab, Bitbucket Cloud และ Azure DevOps |
+| **Containers** | container, image และ volume ของ Docker หรือ Podman แยกตาม worktree, repository หรือ group พร้อม log และ shell ใน terminal ของ fuji |
+| **อื่น ๆ** | blame และ file history, file browser และ editor, terminal ในตัว, Git LFS, badge ของ signed commit (GPG, SSH, X.509), tab group, background fetch, command palette, `git difftool` และ `git mergetool` |
+
+### ปรับให้เป็นแบบของคุณ
+
+- **14 theme** (Fuji Light และ Dark, Catppuccin, Dracula, Gruvbox, Nord, One Dark, Rosé Pine Dawn, Solarized, Tokyo Night, GitHub Light) และ theme JSON ของคุณเอง โหลดใหม่ทันทีที่ save
+- pane แบบ **Attached** หรือ **Islands** เลือก font ของ interface และ code เองได้ และมี **Pixel style** ภาพภูเขาไฟฟูจิแบบ dither ให้เลือกเปิด
+- **In-app tour** พาดูทุกส่วนของหน้าต่างบน repository ตัวอย่าง
+- **Accessible**: ใช้ keyboard ย้ายระหว่าง pane, control มี label, screen reader อ่านผลลัพธ์ของ git, พิมพ์ผ่าน IME ได้ (รวมภาษาไทย) และทำตาม Reduce Motion
+- **อัปเดตอัตโนมัติ** ผ่าน channel Stable หรือ Beta ตรวจกับ SHA-256 ของแต่ละ release
+- **เป็นส่วนตัวตั้งแต่ต้น** crash report และ log อยู่ในเครื่องคุณเท่านั้น
+
+<table>
+  <tr>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="site/public/shots/board-dark.webp">
+        <img src="site/public/shots/board-light.webp" alt="Worktree board">
+      </picture>
+      <p align="center"><sub>Worktree board</sub></p>
+    </td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="site/public/shots/agent-dark.webp">
+        <img src="site/public/shots/agent-light.webp" alt="Agent chat ข้าง live diff">
+      </picture>
+      <p align="center"><sub>Agent chat ข้าง live diff</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="site/public/shots/containers-dark.webp">
+        <img src="site/public/shots/containers-light.webp" alt="หน้า Containers">
+      </picture>
+      <p align="center"><sub>Containers</sub></p>
+    </td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="site/public/shots/pair-dark.webp">
+        <img src="site/public/shots/pair-light.webp" alt="Pair มือถือใน Settings ▸ Mobile">
+      </picture>
+      <p align="center"><sub>Pair มือถือ</sub></p>
+    </td>
+  </tr>
+</table>
+
+## ติดตั้ง
+
+ดาวน์โหลด build ล่าสุดได้จาก [Releases](https://github.com/mizzion-work/fuji/releases/latest) หรือ [gitfuji.dev/download](https://gitfuji.dev/download)
 
 | Platform | ไฟล์ | ต้องการ |
 |---|---|---|
-| macOS | `Fuji-<version>.dmg` (signed และ notarized) หรือ `-macos-arm64.zip` | Apple Silicon, macOS 12 ขึ้นไป |
+| macOS | `Fuji-<version>.dmg` (signed และ notarized) หรือ `-macos-arm64.zip` | Apple Silicon, macOS 12 Monterey ขึ้นไป |
 | Windows | `Fuji-<version>-windows-x86_64-setup.exe` หรือ `.zip` | x64, Windows 10 หรือ 11 |
 | Linux | `Fuji-<version>-linux-x86_64.AppImage`, `.deb` หรือ `.tar.gz` | x86_64, glibc 2.35 ขึ้นไป (Ubuntu 22.04 หรือใหม่กว่า) |
 
-ทุกไฟล์ยกเว้น `.dmg` มีไฟล์ `.sha256` อยู่คู่กัน build ของ Windows ยังไม่ได้ code-sign ครั้งแรกที่เปิด SmartScreen อาจเตือน
-ให้กด More info ▸ Run anyway fuji ต้องมี `git` อยู่ใน PATH วิธีติดตั้งของแต่ละ platform อยู่ในหน้า download ของเว็บไซต์ (`site/`)
+fuji ต้องมี `git` อยู่ใน `PATH` ทุกไฟล์ยกเว้น `.dmg` มีไฟล์ `.sha256` อยู่คู่กัน build ของ Windows ยังไม่ได้ code-sign
+ครั้งแรกที่เปิด SmartScreen อาจเตือน ให้กด **More info ▸ Run anyway**
 
-### Homebrew (macOS)
+**Homebrew (macOS)**
 
 ```sh
 brew tap mizzion-work/fuji https://github.com/mizzion-work/fuji
 brew install --cask mizzion-work/fuji/fuji
 ```
 
-คำสั่งนี้ติดตั้ง `Fuji.app` และใส่คำสั่ง `fuji` กับ `yama` ไว้ใน PATH (จนถึง 1.2 เป็น `fuji-tui` แทน `yama`) ให้ Fuji อัปเดตตัวเองได้ `brew upgrade` จึงข้ามมันไป
-เว้นแต่จะใส่ `--greedy` ไฟล์สำหรับ package manager อื่นอยู่ใน [packaging/](packaging/README.md)
+คำสั่งนี้ติดตั้ง `Fuji.app` และใส่คำสั่ง `fuji` กับ `yama` ไว้ใน `PATH` fuji อัปเดตตัวเองได้ `brew upgrade` จึงข้ามมันไป
+เว้นแต่จะใส่ `--greedy` manifest ของ winget และ AUR อยู่ใน [packaging/](packaging/README.md)
 
-ถ้าจะ build เอง ให้ clone repo ก่อน:
+**apt (Debian, Ubuntu)**
+
+```sh
+curl -fsSL https://gitfuji.dev/apt/fuji.gpg | sudo tee /usr/share/keyrings/fuji.gpg >/dev/null
+echo "deb [arch=amd64 signed-by=/usr/share/keyrings/fuji.gpg] https://gitfuji.dev/apt stable main" | sudo tee /etc/apt/sources.list.d/fuji.list
+sudo apt update && sudo apt install fuji
+```
+
+คำสั่งนี้เพิ่ม apt repository ของ fuji ที่ sign ไว้ `apt upgrade` จึงอัปเดต fuji ให้เอง
+
+ทุกไฟล์ดาวน์โหลดมี `yama` มาด้วย **Settings ▸ General ▸ Install Command Line Tools** จะใส่ launcher ของ `fuji` และ `yama`
+ไว้ใน `/usr/local/bin` (macOS) หรือ `~/.local/bin` (Linux) ส่วน Windows ใช้ตัวเลือก **Add fuji to PATH** ของ installer ได้ทั้งคู่
+
+## Architecture
+
+fuji เป็น Cargo workspace ที่แบ่งเป็น crate เล็ก ๆ แอป desktop และแอป terminal ใช้ Git engine ตัวเดียวกันที่สั่งงาน `git` CLI
+จึงเห็นข้อมูลตรงกับที่ `git` เห็นทุกอย่าง agent เข้าถึง worktree board เดียวกันผ่าน MCP server และแอปมือถือต่อตรงแบบ peer
+to peer ผ่าน iroh
+
+```mermaid
+flowchart LR
+  subgraph fronts["Front ends"]
+    app["<b>fuji</b><br/>desktop app<br/>GPUI · gpui-component"]
+    yama["<b>yama</b><br/>terminal app<br/>ratatui"]
+    phone["<b>Fuji for phones</b><br/>Native Shell · TSX + Rust"]
+  end
+
+  subgraph crates["Shared Rust crates"]
+    core["<b>git-core</b><br/>graph · diff · staging<br/>rebase · undo · board"]
+    forge["<b>forge</b><br/>GitHub · GitLab<br/>Bitbucket · Azure DevOps"]
+    remote["<b>remote</b><br/>pairing · protocol<br/>iroh host / client"]
+    updater["<b>updater</b><br/>GitHub Releases<br/>SHA-256 checked"]
+  end
+
+  subgraph local["On your computer"]
+    git[("git CLI")]
+    board[(".git/fuji/board.json")]
+    agents["Agent CLIs<br/>Claude Code · Codex · Gemini"]
+    docker["docker / podman"]
+  end
+
+  app --> core & forge & remote & updater
+  yama --> core
+  core --> git
+  core --> board
+  agents -->|"MCP over stdio<br/>fuji mcp · yama mcp"| board
+  app -->|"ACP chat · PTY terminal"| agents
+  app -->|CLI| docker
+  phone <-->|"QUIC · end-to-end encrypted"| remote
+  remote -.->|"content-free ping"| relay["push relay<br/>Cloudflare Worker"]
+  relay -.->|"APNs / FCM"| phone
+
+  classDef front fill:#1f3a5f,stroke:#1f3a5f,color:#ffffff
+  classDef crate fill:#eef3f9,stroke:#5b7fa8,color:#13263d
+  classDef ext fill:#fff4e6,stroke:#d9822b,color:#3b2410
+  class app,yama,phone front
+  class core,forge,remote,updater crate
+  class git,board,agents,docker,relay ext
+```
+
+| Path | คืออะไร |
+|---|---|
+| [`crates/app`](crates/app) | แอป desktop (binary `fuji`): หน้าต่าง, pane, terminal, agent chat, board, containers, settings ดู [docs/app-architecture.md](docs/app-architecture.md) |
+| [`crates/git-core`](crates/git-core) | Git engine ที่เรียก `git` CLI: ref, log, graph, status, diff, stage รายบรรทัด, commit, branch, merge, interactive rebase, conflict, stash, remote, worktree, undo และ redo, askpass, signature, LFS และ worktree board พร้อม MCP server |
+| [`crates/forge`](crates/forge) | client ของ pull request สำหรับ GitHub, GitLab, Bitbucket Cloud และ Azure DevOps |
+| [`crates/remote`](crates/remote) | การเข้าถึงจากมือถือ: pairing code, protocol แบบ JSON ที่มี length prefix และการเชื่อมต่อ iroh (ฝั่ง host บน desktop และ client บนมือถือ) |
+| [`crates/updater`](crates/updater) | ตรวจและติดตั้งอัปเดตจาก GitHub Releases ผ่าน channel Stable และ Beta |
+| [`crates/yama`](crates/yama) | แอป terminal (binary `yama`) ใช้ engine และ board ชุดเดียวกัน |
+| [`mobile/`](mobile) | แอปมือถือ (Native Shell), Rust module `ext/fuji-link` และ push relay ใน `push-relay/` |
+| [`site/`](site) | เว็บไซต์ [gitfuji.dev](https://gitfuji.dev) |
+| [`packaging/`](packaging/README.md), [`Casks/`](Casks) | Homebrew cask, winget manifest และ AUR package |
+
+## Tech stack
+
+| ส่วน | ใช้อะไร |
+|---|---|
+| ภาษา | [Rust](https://www.rust-lang.org) (edition 2024, stable ล่าสุด) |
+| Desktop UI | [GPUI](https://github.com/zed-industries/gpui) 0.3 และ [gpui-component](https://github.com/longbridge/gpui-kit) 1.0 (ผ่าน gpui-kit) วาดด้วย Metal บน macOS, Vulkan บน Linux (X11 และ Wayland) และ DirectX บน Windows |
+| Git | `git` CLI ของระบบ (ไม่ใช้ libgit2), Git LFS, [difftastic](https://difftastic.wilfred.me.uk) สำหรับ Syntax diff, [similar](https://crates.io/crates/similar) สำหรับ diff ในแอป |
+| Editor และ terminal | [syntect](https://crates.io/crates/syntect) สำหรับ highlight, [alacritty_terminal](https://crates.io/crates/alacritty_terminal) และ [portable-pty](https://crates.io/crates/portable-pty) |
+| Agent | [Agent Client Protocol](https://agentclientprotocol.com) สำหรับ chat และ [Model Context Protocol](https://modelcontextprotocol.io) server ผ่าน stdio สำหรับ board |
+| Forge | REST client บน [ureq](https://crates.io/crates/ureq) เก็บ token ใน keychain ของ OS ผ่าน [keyring](https://crates.io/crates/keyring) |
+| การเชื่อมกับมือถือ | [iroh](https://iroh.computer) 1.7 (QUIC, เข้ารหัส end-to-end, peer to peer) บน [tokio](https://tokio.rs) |
+| แอปมือถือ | [Native Shell](https://nsh.dev) 0.10 (หน้าจอเขียนด้วย TSX บน native view) พร้อม Rust module อ่าน QR code ด้วย rxing และ rqrr |
+| Push relay | [Cloudflare Workers](https://workers.cloudflare.com) ส่งต่อ ping ที่ไม่มีเนื้อหาไปยัง APNs และ FCM |
+| แอป terminal | [ratatui](https://ratatui.rs) 0.30 |
+| เว็บไซต์ | [Vite](https://vite.dev), [React](https://react.dev) 19 และ [Tailwind CSS](https://tailwindcss.com) v4 prerender เป็น static HTML บน [Cloudflare Pages](https://pages.cloudflare.com) |
+| Release | GitHub Actions; `.dmg` ที่ signed และ notarized, AppImage, `.deb`, `.tar.gz` และ installer ของ Windows ด้วย Inno Setup |
+
+## Build จาก source
 
 ```sh
 git clone https://github.com/mizzion-work/fuji
 cd fuji
-```
-
-## Build บน Mac (Apple Silicon)
-
-```sh
-# 1. Rust stable ล่าสุด (GPUI ไม่มี MSRV)
-rustup update stable
-
-# 2. Xcode ตัวเต็ม (Command Line Tools อย่างเดียวไม่พอ) เพราะการ build ต้องใช้ `xcrun metal`
-xcode-select -p          # ควรชี้ไปที่ /Applications/Xcode.app/...
-sudo xcode-select -s /Applications/Xcode.app
-xcrun -sdk macosx metal --version   # ถ้า error ให้ติดตั้ง Metal toolchain:
-xcodebuild -downloadComponent MetalToolchain
-
-# 3. รันกับ repo ไหนก็ได้
+rustup update stable          # GPUI ตาม Rust stable ล่าสุด
 cargo run -p fuji -- ~/path/to/repo
 ```
 
-ถ้าไม่อยากติดตั้ง Xcode ตัวเต็ม: `cargo run -p fuji --features runtime_shaders -- ~/path/to/repo` (compile shader ตอนเปิดแอปแทน)
+<details>
+<summary><b>macOS (Apple Silicon)</b></summary>
 
-## Build บน Linux
+การ build ต้องใช้ Xcode ตัวเต็ม (Command Line Tools อย่างเดียวไม่พอ) เพราะต้องใช้ `xcrun metal`:
 
 ```sh
-# Debian / Ubuntu (Fedora: pkgconf openssl-devel fontconfig-devel libxkbcommon-x11-devel
-#   libxcb-devel wayland-devel vulkan-loader-devel dbus-devel libzstd-devel)
+sudo xcode-select -s /Applications/Xcode.app
+xcrun -sdk macosx metal --version     # ถ้า error: xcodebuild -downloadComponent MetalToolchain
+cargo run -p fuji -- ~/path/to/repo
+```
+
+ถ้าไม่อยากลง Xcode ตัวเต็ม ให้ compile shader ตอนเปิดแอปแทน: `cargo run -p fuji --features runtime_shaders -- ~/path/to/repo`
+
+ถ้าอยากได้ `Fuji.app` จริง ๆ ที่ลากไปไว้ใน /Applications ได้:
+
+```sh
+sh tools/bundle.sh            # หรือ: sh tools/bundle.sh --features runtime_shaders
+open target/release/Fuji.app
+```
+
+</details>
+
+<details>
+<summary><b>Linux</b></summary>
+
+```sh
+# Debian / Ubuntu
 sudo apt install pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev \
   libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libxcb-xkb-dev \
   libwayland-dev libvulkan-dev libdbus-1-dev libzstd-dev
-rustup update stable
+# Fedora: pkgconf openssl-devel fontconfig-devel libxkbcommon-x11-devel libxcb-devel
+#         wayland-devel vulkan-loader-devel dbus-devel libzstd-devel
 cargo run -p fuji -- ~/path/to/repo
 ```
 
-ต้องมี Vulkan driver (Mesa ก็ได้) รันได้ทั้ง X11 และ Wayland GitHub token เก็บใน Secret Service
-(GNOME Keyring / KWallet) เมนูอยู่ในแถบด้านบนของหน้าต่างแทน system menu bar และ shortcut ใช้ Ctrl แทน ⌘
+ต้องมี Vulkan driver (Mesa ก็ได้) รันได้ทั้ง X11 และ Wayland token เก็บใน Secret Service (GNOME Keyring หรือ KWallet)
+menu เป็นแถบในหน้าต่าง และ shortcut ใช้ Ctrl แทน ⌘
 
-## Build บน Windows
+</details>
 
-ติดตั้ง Rust (MSVC toolchain + Visual Studio Build Tools) และ Git for Windows แล้วรัน:
+<details>
+<summary><b>Windows</b></summary>
+
+ติดตั้ง Rust (MSVC toolchain พร้อม Visual Studio Build Tools) และ Git for Windows แล้ว:
 
 ```powershell
 rustup update stable
 cargo run -p fuji -- C:\path\to\repo
 ```
 
-Terminal ในแอปใช้ PowerShell 7 (`pwsh`) ถ้าติดตั้งไว้ ไม่งั้นใช้ Windows PowerShell ถ้าอยากใช้ shell อื่น ให้ตั้ง `SHELL` เป็น path ของ shell นั้น
-Shortcut ใช้ Ctrl แทน ⌘ ส่วน shortcut ใน terminal ของแอปใช้ Ctrl+Shift (Ctrl+Shift+C/V copy/paste, Ctrl+Shift+T เปิด tab ใหม่)
-เพราะ Ctrl+ตัวอักษร เป็นของ shell
+terminal ในแอปใช้ PowerShell 7 (`pwsh`) ถ้าติดตั้งไว้ ไม่งั้นใช้ Windows PowerShell ตั้ง `SHELL` เพื่อใช้ shell อื่นได้
+shortcut ใช้ Ctrl แทน ⌘ ส่วน shortcut ใน terminal ใช้ Ctrl+Shift (Ctrl+Shift+C/V, Ctrl+Shift+T) เพราะ Ctrl+ตัวอักษร
+เป็นของ shell
 
-วิธีออก release สำหรับทั้ง 3 OS: ดู [docs/releasing.md](docs/releasing.md)
+</details>
 
-### App icon และ Fuji.app
-
-`cargo run` ตั้ง Dock icon ให้เองตอนเปิด ถ้าอยากได้แอปจริง (ลากเข้า /Applications ได้):
+**Test**
 
 ```sh
-sh tools/bundle.sh            # หรือ sh tools/bundle.sh --features runtime_shaders
-open target/release/Fuji.app
+cargo test -p git-core
+cargo test -p yama
+cargo test -p fuji
 ```
 
-Fuji อัปเดตตัวเองจาก GitHub Releases (channel Stable/Beta ใน Settings ▸ General) ไม่ต้อง sign in GitHub ถ้า Fuji มี GitHub token อยู่แล้ว ตอนเช็กจะใช้ token นั้นเพื่อได้ rate limit ของ GitHub ที่สูงขึ้น วิธีออก release และ secret ที่ต้องตั้ง: ดู [docs/releasing.md](docs/releasing.md)
+วิธีออก release ทั้ง 3 OS อยู่ใน [docs/releasing.md](docs/releasing.md) ไฟล์ icon ต้นฉบับคือ `crates/app/assets/icon/fuji.svg`
+รัน `sh tools/make-icon.sh` (ต้องมี `cargo install resvg`) เพื่อสร้าง `.icns` และ PNG ใหม่
 
-ไฟล์ icon ต้นฉบับคือ `crates/app/assets/icon/fuji.svg` แก้แล้วให้รัน `sh tools/make-icon.sh` (ต้องมี `cargo install resvg`) เพื่อสร้าง `Fuji.icns` และ `fuji-1024.png` ใหม่
-
-Shortcut: ⌘O เปิด repo, ⌘R refresh, ⌘Q ออก (Linux/Windows: Ctrl+O, Ctrl+R, Ctrl+Q)
-
-Diff mode **Syntax** (diff ตาม syntax ของภาษา) ใช้ [difftastic](https://difftastic.wilfred.me.uk) ซึ่งต้องติดตั้งแยก: `brew install difftastic` (Linux/Windows: `cargo install difftastic` หรือ package manager ของคุณ) (หรือชี้ไปที่ตัวที่มีอยู่เองด้วย env var `FUJI_DIFFT`)
+## คู่มือ
 
 ### Worktree board และ agent
 
-ถ้ารัน AI agent แยก git worktree ละตัว หน้า **Worktrees** (toolbar, ⌘⌥4) จะแสดงทุก worktree พร้อมสถานะ, diff เทียบ main, CI และ activity ล่าสุด กด Enter เปิด diff เพื่อ comment ทีละบรรทัด **A**/**R** approve หรือขอให้แก้ และ **M** land branch (rebase, merge หรือ squash) แล้วลบ worktree กับ branch หลังจากกดยืนยัน ส่วนขาเริ่มงานใช้ **Start agent** (**N**): พิมพ์ task เลือก agent และจำนวน แล้ว fuji จะสร้าง branch กับ worktree ให้ agent ละชุด รัน agent ใน terminal ของ fuji, herdr, tmux หรือคำสั่งของคุณเอง และต่อเข้ากับ board ให้ รองรับ agent และคนหลายคนทำงานพร้อมกัน: แต่ละ worktree มี assignee, estimate เป็น point และ cycle (ช่วงเวลาแบบ sprint) พร้อม progress และ board เดียวกันอยู่ที่ tab `6` ใน yama agent รายงานสถานะและอ่าน comment ผ่าน MCP server ของ fuji (Start agent ต่อให้เอง ส่วน agent ที่เริ่มเองให้ใช้):
+เปิด **Worktrees** จาก toolbar (`⌘⌥4`, Ctrl+Alt+4 บน Linux และ Windows) Enter เปิด diff ของ worktree เพื่อ comment
+รายบรรทัด **A** และ **R** approve หรือขอให้แก้ และ **M** land branch (rebase, merge หรือ squash) แล้วลบ worktree กับ
+branch หลังกดยืนยัน **Start agent** (**N**) สร้าง branch และ worktree ให้ agent ละชุดแล้วต่อเข้ากับ board
+
+agent ที่คุณเริ่มเองเข้าร่วม board ได้ผ่าน MCP server ของ fuji:
 
 ```sh
 claude mcp add fuji -- fuji mcp
 ```
 
-server รันผ่าน stdio ไม่เปิด network port และ agent merge, rebase หรือลบอะไรผ่านมันไม่ได้ ปุ่มลัด, search syntax และรายการ tool: [docs/worktree-board.md](docs/worktree-board.md)
+ปุ่มลัด, search syntax และรายการ tool ทั้งหมดอยู่ใน [docs/worktree-board.md](docs/worktree-board.md)
 
-ถ้าอยากดู agent ทำงานแบบสด ๆ กด ⌘⇧D (Ctrl+Shift+D บน Linux และ Windows) กด **Live diff** ที่ header ของ terminal หรือเลือก worktree ใน board แล้วกด **Live diff** หน้าต่างจะแบ่งเป็น terminal ด้านหนึ่ง และ diff ของ worktree นั้นเทียบกับ HEAD อีกด้านหนึ่ง (รวมไฟล์ใหม่ด้วย) diff อัปเดตทุกครั้งที่ agent save ไฟล์ ไฟล์ที่เพิ่งเปลี่ยนในไม่กี่วินาทีจะมีเครื่องหมาย และ **Follow** จะเลื่อนไปที่จุดที่เปลี่ยนล่าสุดจนกว่าคุณจะเลือกไฟล์เอง
+### Live diff และ agent chat
 
-ถ้าอยากคุยกับ agent แทนการพิมพ์ใน terminal กด ⌘⇧J (Ctrl+Shift+J บน Linux และ Windows) หรือกด **Chat** ที่ header ของ terminal ช่อง chat จะมาแทนที่ terminal ข้าง live diff และคุยกับ agent ผ่าน [Agent Client Protocol](https://agentclientprotocol.com) มี Claude Code และ Codex (ผ่าน ACP adapter ซึ่งต้องมี Node.js สำหรับ `npx`) กับ Gemini CLI ให้ในตัว และเพิ่มตัวอื่นได้ใน `chat_agents` ของ `terminal.json` agent จะถามก่อนแก้ไฟล์หรือรันคำสั่ง แผนงานและ tool call จะขึ้นระหว่างที่มันทำงาน และกดชื่อไฟล์ที่มันแก้เพื่อเปิดไฟล์นั้นใน diff ได้ ต้อง sign in ใน CLI ของ agent นั้นก่อน
+`⌘⇧D` (Ctrl+Shift+D) แบ่งหน้าต่างเป็น terminal กับ live diff ของ worktree นั้นเทียบกับ HEAD รวมไฟล์ใหม่ด้วย
+ไฟล์ที่เพิ่งเปลี่ยนในไม่กี่วินาทีจะมีเครื่องหมาย และ **Follow** จะเลื่อนไปที่จุดที่เปลี่ยนล่าสุดจนกว่าคุณจะเลือกไฟล์เอง
+
+`⌘⇧J` (Ctrl+Shift+J) เปลี่ยน terminal เป็นช่อง chat กับ agent Claude Code และ Codex รันผ่าน ACP adapter (ต้องมี
+Node.js สำหรับ `npx`) ส่วน Gemini CLI รองรับในตัว เพิ่มตัวอื่นได้ใน `chat_agents` ของ `terminal.json` ต้อง sign in
+ใน CLI ของ agent แต่ละตัวก่อน
+
+### AI commit message
+
+**Generate** ในช่อง commit จะรัน agent CLI แบบ headless (`claude -p`, `codex exec` หรือ `gemini -p`) กับ change ที่ stage
+ไว้ แล้วเขียน summary และ description ให้ ใช้การ sign in ของ CLI นั้นเอง ไม่ commit ให้ กด cancel ได้ และ **Restore mine**
+คืนข้อความที่คุณพิมพ์ไว้ เลือก agent จากเมนู ▾ หรือตั้ง `commit_agents` ใน `terminal.json`
+
+### Syntax diff
+
+โหมด diff **Syntax** ใช้ [difftastic](https://difftastic.wilfred.me.uk) ซึ่งต้องติดตั้งแยก: `brew install difftastic`
+บน macOS, `cargo install difftastic` หรือ package manager ของคุณบน Linux และ Windows ตั้ง `FUJI_DIFFT` ถ้าตัวที่ใช้ไม่ได้อยู่ใน `PATH`
 
 ### Containers
 
-หน้า **Containers** (toolbar, ⌘⌥5) แสดง Docker container, image และ volume ที่เป็นของ worktree นี้, ของ repository นี้ (ทุก worktree), ของ group ที่ tab นี้อยู่ หรือทั้งหมด สั่ง start, stop, restart, pause, ดู log และเปิด shell ใน terminal ของ Fuji ได้ กด port ที่ publish ไว้เพื่อเปิดใน browser และลบได้ (ถามยืนยันทุกครั้ง) ใช้คำสั่ง `docker` จึงใช้ได้กับ Docker Desktop, OrbStack, Colima และ Rancher Desktop (ตาม `docker context` ที่ตั้งไว้) หรือ `podman` container จะนับเป็นของ worktree เมื่อ Compose สั่งรันจากในนั้น เป็น Dev Container ของมัน หรือ mount folder ในนั้น (`-v $PWD:/app`) ส่วนตัวอื่นกด link เองได้จาก scope **All** Fuji จำการ link เหล่านี้ไว้ใน `containers.json` ใน config folder ของมัน container จึงยังอยู่กับ repository เดิมหลังเปิดใหม่ Compose service ที่ถูกลบไปจะขึ้นพร้อมปุ่ม **Compose Up** และ **Start on open** จะ start container ที่หยุดอยู่ของ worktree นั้นเมื่อเปิด tab รายละเอียด: [docs/containers.md](docs/containers.md)
+**Containers** (`⌘⌥5`) แสดง container, image และ volume ที่เป็นของ worktree นี้, repository นี้, group ของ tab นี้
+หรือทั้งหมด ใช้คำสั่ง `docker` จึงใช้ได้กับ Docker Desktop, OrbStack, Colima และ Rancher Desktop หรือ `podman`
+container จะนับเป็นของ worktree เมื่อ Compose สั่งรันจากในนั้น เป็น Dev Container ของมัน หรือ mount folder ในนั้น
+ส่วนตัวอื่น link เองได้ การลบถามยืนยันทุกครั้ง รายละเอียด: [docs/containers.md](docs/containers.md)
 
 ### Fuji บนมือถือ
 
-แอปคู่หูสำหรับ iOS และ Android ([`mobile/`](mobile)) ให้ดู Worktrees board ตอนไม่ได้อยู่หน้าเครื่อง: แจ้งเตือนเมื่อ agent ติดคำถาม (blocked) หรือพร้อมให้ review, inbox รวม worktree ของทุก agent, ตอบคำถามของ agent ที่ blocked (agent อ่านคำตอบผ่าน MCP tool `get_answers`) และ review diff พร้อม comment รายบรรทัด, Approve และ Request changes ใช้ theme ชุดเดียวกับแอปบนคอมพิวเตอร์ ส่วนการ land ยังทำบนคอมพิวเตอร์เท่านั้น เปิด **Settings ▸ Mobile ▸ Phone access** กด **Pair a Phone** แล้วสแกน QR code Fuji กับมือถือต่อกันแบบ peer to peer ผ่าน [iroh](https://iroh.computer) เข้ารหัส end-to-end ไม่ต้องมี account และ Fuji สั่งให้คอมพิวเตอร์ไม่ sleep ระหว่างที่ agent ทำงานได้ ตอนนี้แอปยังไม่อยู่ใน App Store หรือ Play Store ต้อง build เองจาก `mobile/` รายละเอียด, push notification และสิ่งที่ทดสอบแล้ว: [docs/mobile.md](docs/mobile.md)
+แอปคู่หูใน [`mobile/`](mobile) ให้ดู Worktrees board ตอนไม่ได้อยู่หน้าเครื่อง: แจ้งเตือนเมื่อ agent ติดคำถามหรือพร้อมให้
+review, inbox รวม worktree ของทุก agent, ตอบคำถามของ agent ที่ blocked (agent อ่านคำตอบผ่าน MCP tool `get_answers`)
+และ review diff พร้อม comment รายบรรทัด, Approve และ Request changes ส่วนการ land ยังทำบนคอมพิวเตอร์
 
-### ใช้เป็น git difftool / mergetool
+เปิด **Settings ▸ Mobile ▸ Phone access** กด **Pair a Phone** แล้วสแกน QR code หรือวาง code fuji กับมือถือคุยกันตรง ๆ
+ผ่าน iroh เข้ารหัส end-to-end ไม่ต้องมี account ตอนนี้แอปยังเป็น preview: build สำหรับ Android ได้จาก `mobile/`
+ยังไม่อยู่ใน app store และยังไม่ได้ build สำหรับ iOS รายละเอียดและสถานะ: [docs/mobile.md](docs/mobile.md)
+
+### git difftool และ mergetool
 
 ```sh
-fuji setup              # ตั้งค่าใน ~/.gitconfig (--local = เฉพาะ repo นี้, --dry-run = แสดงคำสั่งก่อน)
-git difftool            # เปิด diff ของแต่ละไฟล์ในหน้าต่าง Fuji (git difftool -d = ทั้ง folder)
-git mergetool           # ตอนมี merge conflict: เปิดหน้า conflict, Mark Resolved = save แล้วไปไฟล์ถัดไป
-fuji uninstall          # คืนค่า diff.tool / merge.tool เดิม
+fuji setup              # ตั้งค่าใน ~/.gitconfig (--local = repo นี้, --dry-run = ดูคำสั่งก่อน)
+git difftool            # เปิด diff ทีละไฟล์ในหน้าต่าง fuji (-d = ทั้ง folder)
+git mergetool           # เปิดหน้า conflict, Mark Resolved = save แล้วไปไฟล์ถัดไป
+fuji uninstall          # คืนค่า diff.tool และ merge.tool เดิม
 ```
 
-`fuji setup` เขียน path ของ binary ที่รันอยู่ลงใน git config ถ้าย้ายแอป (เช่นจาก `target/debug` ไป `/Applications/Fuji.app`) ให้รัน `fuji setup` อีกครั้งจากที่ใหม่
-ปิดหน้าต่างโดยไม่กด Mark Resolved = exit 1 (git ถือว่ายังไม่ resolve) ถ้าไม่มี display (SSH) difftool จะพิมพ์ diff ใน terminal แทน
-เรียกตรงๆ ก็ได้: `fuji difftool A B`, `fuji mergetool --base B --local L --remote R --merged M` (รับ argument แบบ KDiff3 และ Meld ด้วย ดู `fuji mergetool --help`)
+`fuji setup` บันทึก path ของ binary ที่รันอยู่ ถ้าย้ายแอปต้องรันใหม่จากที่ใหม่ ปิดหน้าต่างโดยไม่กด **Mark Resolved**
+จะ exit 1 (git ถือว่ายังไม่ resolve) ถ้าไม่มีจอ (SSH) difftool จะพิมพ์ diff ใน terminal แทน
 
 ### Theme
 
-นอกจาก Fuji Light กับ Fuji Dark แล้ว Fuji มี theme เหล่านี้ติดมาด้วย เลือกได้เลยใน Settings ▸ General ▸ Light theme / Dark theme:
-
-- Light: Catppuccin Latte, GitHub Light, Gruvbox Light, Rosé Pine Dawn, Solarized Light
-- Dark: Catppuccin Mocha, Dracula, Gruvbox Dark, Nord, One Dark, Solarized Dark, Tokyo Night
-
-แต่ละ theme ใช้ palette ที่ผู้สร้างเผยแพร่ (เครดิตและ MIT license อยู่ใน [`crates/app/assets/themes/NOTICE.md`](crates/app/assets/themes/NOTICE.md)) สี syntax ไม่ใช้สีแดงหรือเขียวของ palette และสีสถานะ Git ยังเป็นของ Fuji เองในทุก theme
-
-Settings ▸ General ▸ Panes เลือกว่าแต่ละ pane วางชิดกันแบบไหน: **Attached** (ค่าเริ่มต้น pane ติดกันมีเส้นคั่น) หรือ **Islands** (tab, toolbar และแต่ละ pane เป็นการ์ดมุมมนมีช่องว่างเล็ก ๆ รอบ ๆ)
-
-### Theme ของตัวเอง
-
-วางไฟล์ JSON ไว้ใน `~/Library/Application Support/fuji/themes/` (Linux `~/.config/fuji/themes/`, Windows `%APPDATA%\fuji\themes\`) (Settings ▸ General ▸ Reveal Themes Folder) format เหมือน `crates/app/assets/fuji-theme.json`: เป็น gpui-component theme set ที่มี `"themes": [{ "name", "mode": "light"|"dark", "colors": {...} }]` แล้วเลือกใน Settings ▸ General ▸ Light theme / Dark theme แก้ไฟล์แล้ว save จะ reload ทันที ไฟล์ที่ parse ไม่ผ่านจะแสดงชื่อไฟล์และ error ใน Settings และใน notification สีของสถานะ Git (added/removed/conflict, เส้น graph) ไม่เปลี่ยนตาม theme เพื่อให้คนที่ตาบอดสีแดง-เขียวยังอ่านได้
-
-ถ้าอยากเริ่มจาก theme ที่ติดมา ให้ copy ไฟล์จาก `crates/app/assets/themes/` ไปไว้ใน themes folder แล้วเปลี่ยนชื่อ theme ข้างใน (ไฟล์ที่ใช้ชื่อซ้ำกับ theme ที่ติดมาจะแทนที่ theme นั้น) หรือเริ่มจาก palette ด้วย `tools/make-themes.py` ที่ใช้สร้างไฟล์เหล่านั้น
+เลือก theme สำหรับโหมดสว่างและมืดใน **Settings ▸ General** theme ของคุณเองเป็นไฟล์ JSON ใน themes folder
+(**Settings ▸ General ▸ Reveal Themes Folder**: `~/Library/Application Support/fuji/themes/` บน macOS,
+`~/.config/fuji/themes/` บน Linux, `%APPDATA%\fuji\themes\` บน Windows) format เดียวกับ
+[`crates/app/assets/fuji-theme.json`](crates/app/assets/fuji-theme.json) โหลดใหม่ทันทีที่ save และไฟล์ที่ parse ไม่ผ่าน
+จะแสดง error ใน Settings ถ้าอยากเริ่มจาก theme ในตัว ให้ copy จาก [`crates/app/assets/themes/`](crates/app/assets/themes)
+แล้วเปลี่ยนชื่อ theme ข้างใน สีของสถานะ git เป็นของ fuji เองในทุก theme เครดิตของ palette อยู่ใน
+[NOTICE.md](crates/app/assets/themes/NOTICE.md)
 
 ### Crash report
 
-ถ้าแอป panic จะเขียน `crash-<time>.log` (message, ตำแหน่ง, thread, backtrace, version, OS) ไว้ที่ `~/Library/Application Support/fuji/logs/` (Linux `~/.config/fuji/logs/`, Windows `%APPDATA%\fuji\logs\`) error ที่ไม่ทำให้แอปปิด (git operation ที่ fail, `log::error!`) ไปอยู่ใน `errors.log` ใน folder เดียวกัน (token ใน URL ถูกซ่อน) เปิดแอปครั้งถัดไปหลังปิดผิดปกติ จะมีหน้าต่างแสดง report พร้อมปุ่ม Open Logs Folder และ Copy Report ไม่มีอะไรถูกส่งออกไปเองอัตโนมัติ
+ถ้าแอป panic จะเขียน `crash-<time>.log` (ข้อความ, backtrace, version, OS) ลงใน folder `logs` ข้าง themes folder และ
+error อื่น ๆ ไปที่ `errors.log` โดยซ่อน token ไว้ เปิดแอปครั้งถัดไปหลังปิดผิดปกติจะเห็น report พร้อมปุ่ม
+**Open Logs Folder** และ **Copy Report** ไม่มีอะไรถูกส่งออกไปไหน
 
-## yama (terminal)
+## yama: fuji ใน terminal
 
-yama (やま แปลว่าภูเขา) คือ fuji ใน terminal ใช้ engine `git-core` ตัวเดียวกัน และไม่ต้องใช้ GPUI
-
-```sh
-cargo run -p yama -- ~/path/to/repo
-cargo install --path crates/yama   # ติดตั้ง binary yama
-```
-
-ไฟล์ download ของ Fuji ทุกแบบมี `yama` อยู่ข้างใน (`Fuji.app/Contents/MacOS`, package ของ Linux และ installer ของ Windows) และ updater ของ Fuji อัปเดตให้ด้วย **Settings ▸ General ▸ Install Command Line Tools** (หรือ **Install Command Line Tools…** ในเมนู) ติดตั้ง launcher `fuji` กับ `yama` ไว้ที่ `/usr/local/bin` บน Mac หรือ `~/.local/bin` บน Linux ส่วน Windows ใช้ตัวเลือก “Add fuji to PATH” ของ installer ได้ทั้งสองตัว ทุก release มีไฟล์ `yama-<version>-<os>-<arch>` แยกด้วย (build ของ Mac signed และ notarized)
-
-จนถึง 1.2 yama ชื่อ `fuji-tui` (1.1 และ 1.2 ใช้ชื่อนั้น) release หลังจากนั้นมีแค่ `yama` ให้กด Install Command Line Tools อีกครั้งเพื่อได้ launcher `yama` และลบ launcher `fuji-tui` ตัวเก่าออกเอง
-
-Tab: `1` Log (graph, รายละเอียด commit, checkout/branch/tag/merge/rebase/revert/cherry-pick), `2` Status (stage/unstage ทั้งไฟล์, ทีละ hunk หรือทีละบรรทัด, commit/amend, conflict ours/theirs), `3` Branches, `4` Stash, `5` Worktrees, `6` Board (worktree board: start agent, review, approve, assign, estimate, cycle, land) กด `f`/`p`/`P` fetch/pull/push, `z`/`Z` undo/redo, `?` ดู key ทั้งหมด Status ใช้ตัวอักษรและสัญลักษณ์ (`M A D ?`, `+ -`, `↑↓`) ไม่ได้ใช้แค่สีแดง/เขียว `NO_COLOR=1` ปิดสี
-
-yama ใช้ theme ของ Fuji โดยค่าเริ่มต้นจะตาม theme ที่แอป Fuji แสดงอยู่ (ทั้ง light/dark/system และ theme ที่เลือกไว้ และเช็กใหม่ทุกครั้งที่ terminal กลับมา focus) กด `T` เพื่อเลือก theme อื่น (theme ที่มากับแอป, ไฟล์ของคุณในโฟลเดอร์ themes หรือสีของ terminal เอง) พร้อม preview ทันที yama จำค่าไว้ใน `yama.json` ข้าง `state.json` ของ Fuji ส่วน `--theme Nord` ใช้ theme นั้นแค่รอบเดียว theme กำหนดพื้นหลัง ตัวอักษร เส้นขอบ และ cursor ส่วนสีของ added/removed/conflict และ graph ยังเป็นชุดสีของ Fuji ที่ปลอดภัยกับคนตาบอดสีแดง-เขียว สีเป็น 24-bit ถ้า terminal บอกว่ารองรับ (`COLORTERM=truecolor`) ไม่อย่างนั้นใช้สีที่ใกล้ที่สุดใน 256 สี
-
-## Test
+yama (やま แปลว่า “ภูเขา”) ใช้ engine `git-core` ตัวเดียวกันโดยไม่ต้องใช้ GPUI เหมาะกับ SSH และเช็กอะไรเร็ว ๆ
 
 ```sh
-cargo test -p git-core
-cargo test -p yama
+yama ~/path/to/repo
+cargo install --path crates/yama   # หรือ build เอง
 ```
 
-## โครงสร้าง
+Tab: `1` Log, `2` Status (stage ทั้งไฟล์, hunk หรือบรรทัด; commit และ amend), `3` Branches, `4` Stash, `5` Worktrees,
+`6` Board `f` / `p` / `P` fetch, pull และ push, `z` / `Z` undo และ redo, `?` แสดงปุ่มทั้งหมด สถานะแสดงเป็นตัวอักษร
+และสัญลักษณ์ (`M A D ?`, `+ -`, `↑↓`) ไม่ใช่แค่สี และ `NO_COLOR=1` ปิดสีได้
 
-- `crates/git-core` engine ที่เรียก `git` CLI: refs, log, graph, status, diff, staging ทีละบรรทัด, commit/amend/reword, branch, merge/rebase, interactive rebase, conflict, stash, remote, worktree, undo/redo, askpass, ตรวจ signed commit, Git LFS
-- `crates/app` แอป GPUI (binary `fuji`)
-- `crates/yama` แอป terminal ด้วย ratatui (binary `yama`)
-- `crates/remote` phone access: การ pair, protocol และการเชื่อมต่อ iroh (ฝั่ง Fuji และ client ของมือถือ)
-- `mobile/` แอปมือถือ (Native Shell) และ `mobile/push-relay` (Cloudflare Worker สำหรับ push notification)
+yama ใช้ theme ตาม fuji เป็นค่าเริ่มต้น กด `T` เลือก theme อื่นพร้อม preview สด และ `--theme Nord` ใช้ theme นั้นเฉพาะรอบนั้น
+จนถึง 1.2 ชื่อเดิมคือ `fuji-tui`
+
+## เอกสาร
+
+| เอกสาร | เนื้อหา |
+|---|---|
+| [docs/worktree-board.md](docs/worktree-board.md) | Board, Start agent, ปุ่มลัด และ MCP tool |
+| [docs/mobile.md](docs/mobile.md) | การเข้าถึงจากมือถือ, pairing และ push notification |
+| [docs/containers.md](docs/containers.md) | หน้า Containers และวิธีผูก container |
+| [docs/app-architecture.md](docs/app-architecture.md) | โครงสร้างของแอป desktop |
+| [docs/releasing.md](docs/releasing.md) | วิธีออก release และ secret ที่ต้องใช้ |
 
 ## License
 
-Fuji ใช้ [Apache License 2.0](LICENSE)
+fuji ใช้ [Apache License 2.0](LICENSE) palette ของ theme ที่มากับแอปยังใช้ MIT license ของผู้สร้างแต่ละคน ดูใน
+[NOTICE.md](crates/app/assets/themes/NOTICE.md)

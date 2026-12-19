@@ -39,6 +39,7 @@ export function Download() {
                 ["#verify", "Verify the download"],
                 ["#updates", "Updates & channels"],
                 ["#tui", "yama (terminal)"],
+                ["#phone", "Phone app (preview)"],
                 ["#source", "Build from source"],
                 ["#requirements", "Requirements"],
               ].map(([h, l]) => (
@@ -121,6 +122,12 @@ $ brew install --cask mizzion-work/fuji/fuji`}</Code>
                 </p>
               </Sub>
               <Sub title="Linux">
+                <p className="mb-2 text-muted">On Debian and Ubuntu, from fuji's apt repository, so apt keeps it up to date:</p>
+                <Code>{`$ curl -fsSL https://gitfuji.dev/apt/fuji.gpg | sudo tee /usr/share/keyrings/fuji.gpg >/dev/null
+$ echo "deb [arch=amd64 signed-by=/usr/share/keyrings/fuji.gpg] https://gitfuji.dev/apt stable main" \\
+    | sudo tee /etc/apt/sources.list.d/fuji.list
+$ sudo apt update && sudo apt install fuji`}</Code>
+                <p className="mb-2 mt-4 text-muted">Or with a downloaded file:</p>
                 <Code>{`# AppImage: one file, updates itself
 $ chmod +x Fuji-${v}-linux-x86_64.AppImage
 $ ./Fuji-${v}-linux-x86_64.AppImage
@@ -192,6 +199,35 @@ $ yama ~/path/to/repo    # press ? for every key`}</Code>
                 Fuji 1.2 and earlier call it <Mono>fuji-tui</Mono> (files named{" "}
                 <Mono>fuji-tui-&lt;version&gt;-…</Mono>).
               </p>
+            </Block>
+
+            <Block id="phone" title="Phone app (preview)">
+              <p className="text-muted">
+                The companion app shows your agents' worktrees, answers their questions and reviews diffs while you're
+                away. It isn't in the App Store or Play Store yet: build it for Android from <Mono>mobile/</Mono> with{" "}
+                <a href="https://nsh.dev" className="underline decoration-line underline-offset-4 hover:text-ink">
+                  Native Shell
+                </a>{" "}
+                0.10. It hasn't been built for iOS yet.
+              </p>
+              <Code>{`# 1. build the Android app (needs the Android SDK and NDK)
+$ cd fuji/mobile
+$ nsh package --target android --abi arm64-v8a
+
+# 2. on the computer, in fuji
+Settings ▸ Mobile ▸ Phone access   (turn on)
+Settings ▸ Mobile ▸ Pair a Phone   (shows a QR code and a FUJI2… code)
+
+# 3. in the app on your phone: scan the code, or paste it, and tap Pair`}</Code>
+              {site.repoUrl && (
+                <p className="text-sm text-muted">
+                  Pairing, push notifications and what has been tested:{" "}
+                  <a href={`${site.repoUrl}/blob/main/docs/mobile.md`} className="underline decoration-line underline-offset-4 hover:text-ink">
+                    docs/mobile.md
+                  </a>
+                  .
+                </p>
+              )}
             </Block>
 
             <Block id="source" title="Build from source">
