@@ -3,7 +3,7 @@
 # release; .SRCINFO must be regenerated to match (packaging/README.md).
 pkgname=fuji-bin
 _pkgname=fuji
-pkgver=1.4.2
+pkgver=2.0.0
 pkgrel=1
 pkgdesc="Git client for reviewing and landing the worktrees your agents work in (GUI and terminal)"
 arch=('x86_64')
@@ -15,7 +15,7 @@ provides=("$_pkgname" 'yama')
 conflicts=("$_pkgname" 'yama')
 options=('!strip' '!debug')
 source=("$pkgname-$pkgver.tar.gz::https://github.com/mizzion-work/fuji/releases/download/v$pkgver/Fuji-$pkgver-linux-x86_64.tar.gz")
-sha256sums=('2f9094bbf444ba900abcd2bf0f8fbe11d2f44792ba859adb65dd0034428fcb81')
+sha256sums=('e903b1c70059f3895cad604696348ab327fbf5d78f75c5d48d98a5b612197df4')
 
 package() {
   cd "$_pkgname-$pkgver"
