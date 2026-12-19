@@ -75,6 +75,8 @@ impl State {
 enum Pending {
     Initialize,
     NewSession,
+    /// `session/load` of this session.
+    LoadSession(String),
     Prompt,
     SetMode(String),
 }
@@ -97,6 +99,8 @@ pub struct AgentChatPane {
     auth_methods: Vec<String>,
     /// A message sent before the session was ready.
     queued: Option<String>,
+    /// The session to reopen with `session/load` once the agent is up.
+    resume_session: Option<String>,
     /// Bumped on every new chat, so a stopped agent's last events are
     /// dropped.
     generation: u64,
@@ -144,6 +148,7 @@ impl AgentChatPane {
             pending: HashMap::new(),
             auth_methods: Vec::new(),
             queued: None,
+            resume_session: None,
             generation: 0,
             _reader: None,
             _subs: subs,
@@ -158,6 +163,63 @@ impl AgentChatPane {
     /// No agent started yet in this chat.
     pub fn is_idle(&self) -> bool {
         self.state == State::Idle
+    }
+
+    /// A turn is running.
+    pub fn is_working(&self) -> bool {
+        self.state == State::Working
+    }
+
+    /// The agent's name ("Claude Code").
+    pub fn agent_name(&self) -> &str {
+        &self.agent_name
+    }
+
+    /// The chat as it would be resumed: only once a conversation exists.
+    pub fn saved(&self, shown: bool) -> Option<crate::resume::SavedChat> {
+        let session = self
+            .session
+            .clone()
+            .or_else(|| self.resume_session.clone())?;
+        Some(crate::resume::SavedChat {
+            agent: self.agent_name.clone(),
+            command: self.agent_command.clone(),
+            workdir: self.workdir.clone(),
+            session: Some(session),
+            shown,
+        })
+    }
+
+    /// Starts the saved chat's agent in its worktree and reopens its
+    /// conversation when the agent can (`session/load`); else a new chat.
+    pub fn resume(
+        &mut self,
+        saved: &crate::resume::SavedChat,
+        repo_root: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) {
+        let cfg = terminal_config(cx);
+        let command = cfg
+            .chat_agents
+            .iter()
+            .find(|a| a.name == saved.agent)
+            .and_then(|a| a.command())
+            .unwrap_or_else(|| saved.command.clone());
+        if !saved.agent.is_empty() {
+            self.agent_name = saved.agent.clone();
+        }
+        if !command.trim().is_empty() {
+            self.agent_command = command;
+        }
+        let workdir = crate::resume::start_dir(&saved.workdir, repo_root);
+        let moved = self.workdir != workdir;
+        self.workdir = workdir;
+        self.reset(cx);
+        if moved {
+            cx.emit(ChatEvent::Workdir);
+        }
+        self.resume_session = saved.session.clone();
+        self.start(cx);
     }
 
     /// Where the typing goes.
@@ -208,6 +270,7 @@ impl AgentChatPane {
         self.session = None;
         self.pending.clear();
         self.queued = None;
+        self.resume_session = None;
         self.transcript = Transcript::new(self.workdir.clone());
         self.state = State::Idle;
         self.list.update(cx, |l, cx| l.reset(0, cx));
@@ -323,11 +386,57 @@ impl AgentChatPane {
         match (pending, result) {
             (Pending::Initialize, Ok(result)) => {
                 self.auth_methods = acp::auth_method_names(&result);
-                let params = acp::new_session_params(&self.workdir);
-                if let Some(proc) = self.proc.as_mut() {
-                    let id = proc.request("session/new", params);
-                    self.pending.insert(id, Pending::NewSession);
+                match self.resume_session.take() {
+                    Some(session) if acp::can_load_session(&result) => {
+                        // Replayed updates carry this id: accept them.
+                        self.session = Some(session.clone());
+                        let params = acp::load_session_params(&session, &self.workdir);
+                        if let Some(proc) = self.proc.as_mut() {
+                            let id = proc.request("session/load", params);
+                            self.pending.insert(id, Pending::LoadSession(session));
+                        }
+                    }
+                    resumed => {
+                        if resumed.is_some() {
+                            self.note(
+                                format!(
+                                    "{} can't reopen its last chat, so this is a new one.",
+                                    self.agent_name
+                                ),
+                                NoticeKind::Info,
+                                cx,
+                            );
+                        }
+                        self.new_session();
+                    }
                 }
+            }
+            (Pending::LoadSession(session), Ok(result)) => {
+                self.session = Some(session);
+                let (modes, mode) = acp::parse_modes(&result);
+                if !modes.is_empty() {
+                    self.transcript.modes = modes;
+                }
+                if mode.is_some() {
+                    self.transcript.mode = mode;
+                }
+                self.state = State::Ready;
+                self.note("Picked up the last chat.", NoticeKind::Info, cx);
+                if let Some(text) = self.queued.take() {
+                    self.prompt(text, cx);
+                }
+            }
+            (Pending::LoadSession(_), Err(err)) => {
+                self.session = None;
+                self.note(
+                    format!(
+                        "{} couldn't reopen the last chat ({}), so this is a new one.",
+                        self.agent_name, err.message
+                    ),
+                    NoticeKind::Info,
+                    cx,
+                );
+                self.new_session();
             }
             (Pending::NewSession, Ok(result)) => match acp::parse_new_session(&result) {
                 Some(session) => {
@@ -391,6 +500,15 @@ impl AgentChatPane {
             }
         }
         cx.notify();
+    }
+
+    /// Asks the agent for a new session.
+    fn new_session(&mut self) {
+        let params = acp::new_session_params(&self.workdir);
+        if let Some(proc) = self.proc.as_mut() {
+            let id = proc.request("session/new", params);
+            self.pending.insert(id, Pending::NewSession);
+        }
     }
 
     /// Adds a notice row.

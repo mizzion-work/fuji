@@ -18,7 +18,19 @@ gpui_kit::actions!(
         CheckForUpdates,
         RestartToUpdate,
         // File
+        NewTab,
         OpenRepository,
+        ClearRecent,
+        OpenRecent1,
+        OpenRecent2,
+        OpenRecent3,
+        OpenRecent4,
+        OpenRecent5,
+        OpenRecent6,
+        OpenRecent7,
+        OpenRecent8,
+        OpenRecent9,
+        OpenRecent10,
         OpenFolder,
         CloneRepository,
         CloseTab,
@@ -92,6 +104,7 @@ pub fn bind_keys(cx: &mut App) {
 fn key_bindings() -> Vec<KeyBinding> {
     vec![
         KeyBinding::new(crate::ui::sk("secondary-,"), OpenSettings, None),
+        KeyBinding::new(crate::ui::sk("secondary-t"), NewTab, None),
         KeyBinding::new(crate::ui::sk("secondary-o"), OpenRepository, None),
         KeyBinding::new(crate::ui::sk("secondary-shift-o"), OpenFolder, None),
         KeyBinding::new(crate::ui::sk("secondary-="), ZoomIn, None),
@@ -167,8 +180,93 @@ fn key_bindings() -> Vec<KeyBinding> {
     ]
 }
 
+/// How many repositories File ▸ Open Recent lists.
+pub const RECENT_MENU_LEN: usize = 10;
+
+/// The repositories File ▸ Open Recent lists, in order (still on disk,
+/// the tour's sample left out); `OpenRecentN` opens the Nth.
+pub fn recent_menu_paths(recent: &[std::path::PathBuf]) -> Vec<std::path::PathBuf> {
+    recent
+        .iter()
+        .filter(|p| p.is_dir() && !crate::sample_repo::is_sample(p))
+        .take(RECENT_MENU_LEN)
+        .cloned()
+        .collect()
+}
+
+/// `OpenRecentN` for the Nth (from 0) recent repository.
+fn open_recent_action(ix: usize) -> Box<dyn Action> {
+    match ix {
+        0 => Box::new(OpenRecent1),
+        1 => Box::new(OpenRecent2),
+        2 => Box::new(OpenRecent3),
+        3 => Box::new(OpenRecent4),
+        4 => Box::new(OpenRecent5),
+        5 => Box::new(OpenRecent6),
+        6 => Box::new(OpenRecent7),
+        7 => Box::new(OpenRecent8),
+        8 => Box::new(OpenRecent9),
+        _ => Box::new(OpenRecent10),
+    }
+}
+
+/// Menu labels for the recent repositories: the folder name, with where
+/// it lives when two share a name (`api — ~/work`).
+pub fn recent_labels(paths: &[std::path::PathBuf], home: Option<&std::path::Path>) -> Vec<String> {
+    let name = |p: &std::path::Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| p.display().to_string())
+    };
+    paths
+        .iter()
+        .map(|p| {
+            let n = name(p);
+            let twin = paths.iter().filter(|q| name(q) == n).count() > 1;
+            if twin {
+                let parent = p.parent().unwrap_or(p);
+                format!("{n} — {}", crate::pickers::tilde(parent, home))
+            } else {
+                n
+            }
+        })
+        .collect()
+}
+
+/// File ▸ Open Recent.
+fn open_recent_menu(recent: &[std::path::PathBuf]) -> MenuItem {
+    let paths = recent_menu_paths(recent);
+    let home = dirs::home_dir();
+    let mut items: Vec<MenuItem> = recent_labels(&paths, home.as_deref())
+        .into_iter()
+        .enumerate()
+        .map(|(i, label)| MenuItem::Action {
+            name: label.into(),
+            action: open_recent_action(i),
+            os_action: None,
+            checked: false,
+            disabled: false,
+        })
+        .collect();
+    if !items.is_empty() {
+        items.push(MenuItem::separator());
+    }
+    items.push(MenuItem::action("Clear Recent", ClearRecent));
+    MenuItem::submenu(Menu::new("Open Recent").items(items))
+}
+
+/// Sets the menu bar (and the in-window one on Linux and Windows) with
+/// `recent` in File ▸ Open Recent.
+pub fn set_menus(recent: &[std::path::PathBuf], cx: &mut App) {
+    cx.set_menus(menus(recent));
+    if !cfg!(target_os = "macos") {
+        gpui_kit::component::GlobalState::global_mut(cx)
+            .set_app_menus(menus(recent).into_iter().map(|m| m.owned()).collect());
+    }
+}
+
 /// The native menu bar. The first menu is the macOS application menu.
-pub fn menus() -> Vec<Menu> {
+pub fn menus(recent: &[std::path::PathBuf]) -> Vec<Menu> {
     if cfg!(target_os = "macos") {
         let mut menus = vec![
             Menu::new("Fuji").items([
@@ -180,7 +278,9 @@ pub fn menus() -> Vec<Menu> {
                 MenuItem::action("Quit Fuji", Quit),
             ]),
             Menu::new("File").items([
+                MenuItem::action("New Tab", NewTab),
                 MenuItem::action("Open Repository…", OpenRepository),
+                open_recent_menu(recent),
                 MenuItem::action("Open Folder of Repositories…", OpenFolder),
                 MenuItem::action("Clone Repository…", CloneRepository),
                 MenuItem::action("Close Tab", CloseTab),
@@ -209,7 +309,9 @@ pub fn menus() -> Vec<Menu> {
             ));
         }
         let mut menus = vec![Menu::new("File").items([
+            MenuItem::action("New Tab", NewTab),
             MenuItem::action("Open Repository…", OpenRepository),
+            open_recent_menu(recent),
             MenuItem::action("Open Folder of Repositories…", OpenFolder),
             MenuItem::action("Clone Repository…", CloneRepository),
             MenuItem::action("Close Tab", CloseTab),
@@ -308,6 +410,7 @@ pub fn all_commands() -> Vec<CommandEntry> {
         }
     }
     let mut list = vec![
+        e("File", "New Tab", || Box::new(NewTab)),
         e("File", "Open Repository…", || Box::new(OpenRepository)),
         e("File", "Clone Repository…", || Box::new(CloneRepository)),
         e("Fuji", "Settings…", || Box::new(OpenSettings)),

@@ -206,6 +206,9 @@ pub struct RepoView {
     /// `chat_shown`.
     chat: Entity<crate::agent_chat::AgentChatPane>,
     chat_shown: bool,
+    /// The terminals and agents this repository had when it last closed,
+    /// offered in a bar until resumed or dismissed (see `resume.rs`).
+    resume_offer: Option<crate::resume::RepoSession>,
     /// The agent split's sizes.
     split_layout: Entity<ResizableState>,
     center: CenterMode,
@@ -402,6 +405,7 @@ impl RepoView {
             agent_split: false,
             chat,
             chat_shown: false,
+            resume_offer: None,
             live_diff,
             split_layout: cx.new(|_| ResizableState::default()),
             center: CenterMode::Graph,
@@ -587,6 +591,163 @@ impl RepoView {
         };
         let label = crate::terminal::worktree_label(&self.model.worktrees, &root);
         self.live_diff.update(cx, |p, cx| p.watch(root, label, cx));
+    }
+
+    // ------------------------------------------- closing and resuming
+
+    /// What closing this tab would stop: terminal tabs that still run a
+    /// program (agents included) and a chat turn in progress, one label each.
+    pub fn running_work(&self, cx: &App) -> Vec<String> {
+        let mut out = self.terminal.read(cx).running_labels(cx);
+        let chat = self.chat.read(cx);
+        if chat.is_working() {
+            out.push(format!("Agent chat · {}", chat.agent_name()));
+        }
+        out
+    }
+
+    /// The terminals, agents and chat as they would be resumed.
+    pub fn session_snapshot(&self, cx: &App) -> crate::resume::RepoSession {
+        let (terminals, active) = self.terminal.read(cx).saved(cx);
+        crate::resume::RepoSession {
+            terminals,
+            active,
+            terminal_visible: self.terminal_visible,
+            agent_split: self.agent_split,
+            chat: self
+                .chat
+                .read(cx)
+                .saved(self.agent_split && self.chat_shown),
+            saved_at: crate::resume::now_secs(),
+        }
+    }
+
+    /// Offers to resume `session` (the bar under the toolbar).
+    pub fn set_resume_offer(
+        &mut self,
+        session: Option<crate::resume::RepoSession>,
+        cx: &mut Context<Self>,
+    ) {
+        self.resume_offer = session.filter(|s| !s.is_empty());
+        cx.notify();
+    }
+
+    /// The offer to resume is still up (not resumed or dismissed).
+    pub fn resume_offer(&self) -> Option<&crate::resume::RepoSession> {
+        self.resume_offer.as_ref()
+    }
+
+    /// Opens the offered terminals and agents again, the agent chat and
+    /// the layout they were in.
+    pub fn resume_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(saved) = self.resume_offer.take() else {
+            return;
+        };
+        let root = self.model.repo.workdir.clone();
+        let panel = self.terminal.clone();
+        let mut fresh = Vec::new();
+        panel.update(cx, |p, cx| {
+            let before = p.tab_count();
+            for t in &saved.terminals {
+                let resumes = p.open_saved(t, &root, window, cx);
+                if t.is_agent() && !resumes && !fresh.contains(&t.name) {
+                    fresh.push(t.name.clone());
+                }
+            }
+            if !saved.terminals.is_empty() {
+                let ix = before + saved.active.min(saved.terminals.len() - 1);
+                p.activate(ix, cx);
+            }
+        });
+        if let Some(chat) = &saved.chat {
+            self.chat.update(cx, |c, cx| c.resume(chat, &root, cx));
+        }
+        if saved.agent_split {
+            self.set_agent_split(true, window, cx);
+            if saved.chat.as_ref().is_some_and(|c| c.shown) {
+                self.chat_shown = true;
+                self.update_live_target(cx);
+                let handle = self.chat.read(cx).input_focus(cx);
+                window.focus(&handle, cx);
+            }
+        } else if saved.terminal_visible && !saved.terminals.is_empty() {
+            self.set_terminal_visible(true, cx);
+        }
+        if !fresh.is_empty() {
+            window.push_notification(
+                Notification::info(format!(
+                    "Fuji doesn't know how to pick up {}'s conversation, so it started again.",
+                    crate::resume::join_and(&fresh)
+                )),
+                cx,
+            );
+        }
+        cx.emit(RepoEvent::LayoutChanged);
+        cx.notify();
+    }
+
+    /// The bar offering to resume the last session.
+    fn render_resume_bar(&self, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
+        use gpui_kit::component::button::{Button, ButtonVariants as _};
+        use gpui_kit::component::{Icon, Sizable as _, h_flex};
+        let saved = self.resume_offer.as_ref()?;
+        let muted = cx.theme().muted_foreground;
+        Some(
+            h_flex()
+                .id("resume-bar")
+                .flex_none()
+                .w_full()
+                .px_3()
+                .py_1()
+                .gap_2()
+                .items_center()
+                .bg(crate::theme::surface_chrome(cx))
+                .border_b_1()
+                .border_color(crate::theme::hairline(cx))
+                .child(
+                    Icon::new(crate::icons::IconName::Bot)
+                        .small()
+                        .text_color(muted),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .child(format!(
+                            "Last time this repository had {} open.",
+                            saved.summary()
+                        )),
+                )
+                .child(
+                    Button::new("resume-session")
+                        .small()
+                        .primary()
+                        .label("Resume")
+                        .tooltip(
+                            "Agents pick up their last conversation where they can; \
+                             shells start again in the same folders",
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.resume_session(window, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("dismiss-session")
+                        .small()
+                        .ghost()
+                        .label("Dismiss")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.resume_offer = None;
+                            cx.emit(RepoEvent::LayoutChanged);
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     #[allow(dead_code)] // shared API for the M5 panes
@@ -1898,6 +2059,7 @@ impl Render for RepoView {
             .map(|el| crate::lfs::bind_actions(el, cx))
             .bg(cx.theme().background)
             .child(crate::toolbar::render(self, window, cx))
+            .when_some(self.render_resume_bar(cx), |el, bar| el.child(bar))
             .when(drawer.is_some(), |el| {
                 el.on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                     // Esc during input-method composition cancels the

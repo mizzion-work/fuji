@@ -674,6 +674,16 @@ fn footer(repo: Option<&OpenRepo>, cx: &mut Context<MenuBarPopover>) -> AnyEleme
             }
             super::close(window, cx);
         });
+    // Closing the window only hides Fuji: here is where it really quits.
+    let quit = Button::new("mb-quit")
+        .ghost()
+        .small()
+        .label("Quit")
+        .tooltip("Quit Fuji (asks first if agents or terminals are still running)")
+        .on_click(|_, window, cx| {
+            super::close(window, cx);
+            cx.dispatch_action(&crate::actions::Quit);
+        });
     h_flex()
         .flex_none()
         .h(px(40.))
@@ -686,6 +696,7 @@ fn footer(repo: Option<&OpenRepo>, cx: &mut Context<MenuBarPopover>) -> AnyEleme
         .text_color(muted)
         .child(div().flex_1().min_w_0().child(left))
         .child(open)
+        .child(quit)
         .into_any_element()
 }
 

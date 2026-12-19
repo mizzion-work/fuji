@@ -79,6 +79,10 @@ pub struct AppState {
     pub settings: Settings,
     /// The in-app tour has been shown (it starts on its own once).
     pub tour_seen: bool,
+    /// Each closed repository's terminals and agents, to resume when it
+    /// opens again (see `resume.rs`), keyed by workdir.
+    #[serde(deserialize_with = "lenient")]
+    pub sessions: std::collections::BTreeMap<PathBuf, crate::resume::RepoSession>,
 }
 
 /// A persisted tab group.
@@ -151,6 +155,7 @@ impl Default for AppState {
             tab_groups: Vec::new(),
             settings: Settings::default(),
             tour_seen: false,
+            sessions: Default::default(),
         }
     }
 }
@@ -496,6 +501,10 @@ pub struct GeneralPrefs {
     pub confirm_dangerous: bool,
     /// Show fuji's icon in the macOS menu bar.
     pub menu_bar_icon: bool,
+    /// The last window's close button hides Fuji (macOS) or minimizes it
+    /// (Linux, Windows), so terminals and agents keep running; only Quit
+    /// quits.
+    pub keep_running_on_close: bool,
     /// Notify when an agent asks a question or for permission.
     pub notify_agent_needs_you: bool,
     /// Notify when an agent's turn ends.
@@ -535,6 +544,7 @@ impl Default for GeneralPrefs {
             pull: PullPref::GitConfig,
             confirm_dangerous: true,
             menu_bar_icon: true,
+            keep_running_on_close: true,
             notify_agent_needs_you: true,
             notify_agent_finished: true,
             notify_agent_commits: true,
@@ -773,6 +783,7 @@ mod tests {
                 pull: PullPref::Rebase,
                 confirm_dangerous: false,
                 menu_bar_icon: false,
+                keep_running_on_close: false,
                 notify_agent_needs_you: false,
                 notify_agent_finished: true,
                 notify_agent_commits: false,

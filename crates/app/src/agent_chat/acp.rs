@@ -118,6 +118,36 @@ pub fn new_session_params(cwd: &Path) -> Value {
     json!({"cwd": cwd.display().to_string(), "mcpServers": []})
 }
 
+/// `session/load`: reopens an earlier conversation (the agent replays it
+/// as `session/update`s before answering).
+pub fn load_session_params(session: &str, cwd: &Path) -> Value {
+    json!({"sessionId": session, "cwd": cwd.display().to_string(), "mcpServers": []})
+}
+
+/// Whether the agent said in `initialize` that it can reopen a session.
+pub fn can_load_session(initialize_result: &Value) -> bool {
+    initialize_result
+        .get("agentCapabilities")
+        .and_then(|c| c.get("loadSession"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// The modes in a `session/new` or `session/load` answer.
+pub fn parse_modes(result: &Value) -> (Vec<Mode>, Option<String>) {
+    let modes_obj = result.get("modes");
+    let modes = modes_obj
+        .and_then(|m| m.get("availableModes"))
+        .and_then(Value::as_array)
+        .map(|list| list.iter().filter_map(parse_mode).collect())
+        .unwrap_or_default();
+    let mode = modes_obj
+        .and_then(|m| m.get("currentModeId"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    (modes, mode)
+}
+
 pub fn prompt_params(session: &str, text: &str) -> Value {
     json!({"sessionId": session, "prompt": [{"type": "text", "text": text}]})
 }
@@ -149,16 +179,7 @@ pub struct NewSession {
 
 pub fn parse_new_session(result: &Value) -> Option<NewSession> {
     let id = result.get("sessionId")?.as_str()?.to_string();
-    let modes_obj = result.get("modes");
-    let modes = modes_obj
-        .and_then(|m| m.get("availableModes"))
-        .and_then(Value::as_array)
-        .map(|list| list.iter().filter_map(parse_mode).collect())
-        .unwrap_or_default();
-    let mode = modes_obj
-        .and_then(|m| m.get("currentModeId"))
-        .and_then(Value::as_str)
-        .map(str::to_string);
+    let (modes, mode) = parse_modes(result);
     Some(NewSession { id, modes, mode })
 }
 
@@ -776,6 +797,24 @@ fn clip(text: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_session() {
+        assert!(can_load_session(
+            &json!({"agentCapabilities": {"loadSession": true}})
+        ));
+        assert!(!can_load_session(&json!({"agentCapabilities": {}})));
+        assert!(!can_load_session(&json!({})));
+        let p = load_session_params("s-1", Path::new("/w"));
+        assert_eq!(p["sessionId"], "s-1");
+        assert_eq!(p["cwd"], "/w");
+        let (modes, mode) = parse_modes(&json!({"modes": {
+            "availableModes": [{"id": "plan", "name": "Plan"}],
+            "currentModeId": "plan"
+        }}));
+        assert_eq!(modes.len(), 1);
+        assert_eq!(mode.as_deref(), Some("plan"));
+    }
 
     #[test]
     fn parses_the_three_kinds_and_skips_noise() {

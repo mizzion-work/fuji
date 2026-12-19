@@ -55,6 +55,9 @@ mod pr;
 mod rebase_view;
 mod repo_view;
 mod responsive;
+mod resume;
+mod running;
+mod sample_repo;
 mod settings;
 mod sidebar;
 mod signatures;
@@ -310,12 +313,9 @@ fn main() {
             // macOS's own terminate (Dock ▸ Quit, log out) can't be
             // intercepted with GPUI 0.3: it only reports `on_app_quit`.
             cx.on_action(|_: &actions::Quit, cx| workspace::request_quit(cx));
-            cx.set_menus(actions::menus());
-            if !cfg!(target_os = "macos") {
-                // Linux and Windows: drawn in the window by the workspace.
-                gpui_kit::component::GlobalState::global_mut(cx)
-                    .set_app_menus(actions::menus().into_iter().map(|m| m.owned()).collect());
-            }
+            // Linux and Windows: drawn in the window by the workspace. The
+            // workspace sets them again with File ▸ Open Recent filled in.
+            actions::set_menus(&[], cx);
             // Closing the last window quits (state is saved on quit); the
             // menu bar popover doesn't count as one.
             cx.on_window_closed(|cx, _| {

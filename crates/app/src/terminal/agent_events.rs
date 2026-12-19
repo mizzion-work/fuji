@@ -27,6 +27,18 @@ pub enum AgentSignal {
     Finished(Option<String>),
 }
 
+/// The agent's conversation id in a `session <id>` line of the events
+/// file (Claude Code's `session_id`, recorded by the hook script).
+pub fn parse_session_line(line: &str) -> Option<String> {
+    let id = line.trim().strip_prefix("session ")?.trim();
+    let ok = !id.is_empty()
+        && id.len() <= 128
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    ok.then(|| id.to_string())
+}
+
 /// A line of the events file.
 pub fn parse_event_line(line: &str) -> Option<AgentSignal> {
     match line.trim() {
@@ -164,6 +176,31 @@ fn known_agent(program: &str) -> Option<KnownAgent> {
     }
 }
 
+/// The command that picks a launcher's conversation back up after its tab
+/// was closed: Claude Code by its conversation id (`--resume <id>`) or its
+/// last one in the folder (`--continue`), Codex's and Gemini CLI's last
+/// one. `None` for programs fuji knows no resume for (they start fresh).
+pub fn resume_command(command: &str, session: Option<&str>) -> Option<String> {
+    let trimmed = command.trim();
+    let (program, rest) = match trimmed.find(char::is_whitespace) {
+        Some(i) => (&trimmed[..i], &trimmed[i..]),
+        None => (trimmed, ""),
+    };
+    let name = Path::new(program)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    match name.as_str() {
+        "claude" => Some(match session {
+            Some(id) => format!("{program} --resume {}{rest}", shell_quote(id)),
+            None => format!("{program} --continue{rest}"),
+        }),
+        "codex" => Some(format!("{program}{rest} resume --last")),
+        "gemini" => Some(format!("{program} --resume{rest}")),
+        _ => None,
+    }
+}
+
 /// `s` in single quotes for `sh`.
 pub fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
@@ -193,12 +230,16 @@ pub fn with_agent_hooks(command: &str, claude_settings: &Path) -> (String, Optio
     (format!("{program} {extra}{rest}"), Some(agent))
 }
 
-/// The script the hooks run: appends its first argument to
-/// `$FUJI_AGENT_EVENTS`, and does nothing when that is unset.
+/// The script the hooks run: appends the conversation id Claude Code
+/// passes on stdin (`session <id>`, so the tab can be resumed later) and
+/// its first argument to `$FUJI_AGENT_EVENTS`, and does nothing when that
+/// is unset.
 const EVENT_SCRIPT: &str = "#!/bin/sh\n\
 # fuji: tells a fuji terminal tab what its agent is doing.\n\
 # Does nothing outside fuji (FUJI_AGENT_EVENTS is unset there).\n\
 [ -n \"$FUJI_AGENT_EVENTS\" ] || exit 0\n\
+sid=$(head -c 65536 | tr -d '\\n' | sed -n 's/.*\"session_id\"[[:space:]]*:[[:space:]]*\"\\([0-9A-Za-z_-]*\\)\".*/\\1/p')\n\
+[ -n \"$sid\" ] && printf 'session %s\\n' \"$sid\" >> \"$FUJI_AGENT_EVENTS\"\n\
 printf '%s\\n' \"$1\" >> \"$FUJI_AGENT_EVENTS\"\n";
 
 /// Claude Code settings with fuji's hooks (merged with the user's own
@@ -259,11 +300,17 @@ pub fn new_events_file(tab: u64) -> std::io::Result<PathBuf> {
 pub struct EventsFile {
     pub path: PathBuf,
     offset: u64,
+    /// The agent's conversation id, as last reported.
+    pub session: Option<String>,
 }
 
 impl EventsFile {
     pub fn new(path: PathBuf) -> Self {
-        Self { path, offset: 0 }
+        Self {
+            path,
+            offset: 0,
+            session: None,
+        }
     }
 
     pub fn poll(&mut self) -> Vec<AgentSignal> {
@@ -281,10 +328,15 @@ impl EventsFile {
         // Only whole lines; a partial last line waits for the next poll.
         let complete = text.rfind('\n').map(|i| i + 1).unwrap_or(0);
         self.offset += complete as u64;
-        text[..complete]
-            .lines()
-            .filter_map(parse_event_line)
-            .collect()
+        let mut out = Vec::new();
+        for line in text[..complete].lines() {
+            if let Some(id) = parse_session_line(line) {
+                self.session = Some(id);
+            } else if let Some(signal) = parse_event_line(line) {
+                out.push(signal);
+            }
+        }
+        out
     }
 }
 
@@ -297,6 +349,71 @@ impl Drop for EventsFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_lines() {
+        assert_eq!(
+            parse_session_line("session 1b2c-33_x"),
+            Some("1b2c-33_x".into())
+        );
+        assert_eq!(parse_session_line("session "), None);
+        assert_eq!(parse_session_line("session a;rm -rf"), None);
+        assert_eq!(parse_session_line("working"), None);
+    }
+
+    #[test]
+    fn resume_commands() {
+        assert_eq!(
+            resume_command("claude", Some("abc-1")).as_deref(),
+            Some("claude --resume 'abc-1'")
+        );
+        assert_eq!(
+            resume_command("claude --model opus", None).as_deref(),
+            Some("claude --continue --model opus")
+        );
+        assert_eq!(
+            resume_command("/usr/local/bin/codex", None).as_deref(),
+            Some("/usr/local/bin/codex resume --last")
+        );
+        assert_eq!(
+            resume_command("gemini", Some("x")).as_deref(),
+            Some("gemini --resume")
+        );
+        assert_eq!(resume_command("aider --yes", None), None);
+    }
+
+    /// The hook script records Claude Code's session id from stdin, then
+    /// the event.
+    #[cfg(unix)]
+    #[test]
+    fn hook_script_records_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("s.sh");
+        std::fs::write(&script, EVENT_SCRIPT).unwrap();
+        let events = dir.path().join("e.events");
+        std::fs::write(&events, "").unwrap();
+        let mut child = std::process::Command::new("sh")
+            .arg(&script)
+            .arg("working")
+            .env("FUJI_AGENT_EVENTS", &events)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write as _;
+            let mut stdin = child.stdin.take().unwrap();
+            stdin
+                .write_all(
+                    b"{\"session_id\": \"5f1e-aa\",\n \"hook_event_name\":\"UserPromptSubmit\"}",
+                )
+                .unwrap();
+        }
+        assert!(child.wait().unwrap().success());
+        let mut file = EventsFile::new(events.clone());
+        assert_eq!(file.poll(), vec![AgentSignal::Working]);
+        assert_eq!(file.session.as_deref(), Some("5f1e-aa"));
+        drop(file);
+    }
 
     #[test]
     fn scans_osc_notifications_across_chunks() {
@@ -382,10 +499,7 @@ mod tests {
             assert!(c.status().unwrap().success());
         };
         run(None, "needs");
-        let mut file = EventsFile {
-            path: events.clone(),
-            offset: 0,
-        };
+        let mut file = EventsFile::new(events.clone());
         assert!(file.poll().is_empty());
         run(Some(&events), "working");
         run(Some(&events), "needs");

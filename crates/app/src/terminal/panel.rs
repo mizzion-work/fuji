@@ -69,6 +69,9 @@ struct Tab {
     /// Profile or program name ("Shell", "Claude Code").
     name: String,
     is_agent: bool,
+    /// The launcher command it was started from (what a resume starts
+    /// from; a resumed tab runs another command).
+    launcher: Option<String>,
     view: Entity<TerminalView>,
     _sub: Subscription,
 }
@@ -324,6 +327,80 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<TerminalView>> {
+        let launcher = command.clone();
+        self.open_with(cwd, command, launcher, name, window, cx)
+    }
+
+    /// The open terminal tabs as they would be resumed (exited ones left
+    /// out), and which of them is in front.
+    pub fn saved(&self, cx: &App) -> (Vec<crate::resume::SavedTerminal>, usize) {
+        let mut out = Vec::new();
+        let mut active = 0;
+        for (i, tab) in self.tabs.iter().enumerate() {
+            let view = tab.view.read(cx);
+            if view.session().exit().is_some() {
+                continue;
+            }
+            if i == self.active {
+                active = out.len();
+            }
+            out.push(crate::resume::SavedTerminal {
+                name: tab.name.clone(),
+                cwd: view.session().cwd().to_path_buf(),
+                launcher: tab.launcher.clone(),
+                agent_session: view.session().agent_session_id(),
+            });
+        }
+        (out, active)
+    }
+
+    /// Labels of the tabs that still run something besides an idle shell
+    /// (`Claude Code · main`): what closing the repository would stop.
+    pub fn running_labels(&self, cx: &App) -> Vec<String> {
+        self.tabs
+            .iter()
+            .filter(|t| t.view.read(cx).has_running_program())
+            .map(|t| self.label(t, cx))
+            .collect()
+    }
+
+    /// Opens a tab like the saved one: a shell in its folder, or its agent
+    /// picking its conversation back up where the agent can (else started
+    /// again). Returns whether the agent resumes its conversation.
+    pub fn open_saved(
+        &mut self,
+        saved: &crate::resume::SavedTerminal,
+        repo_root: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let cwd = crate::resume::start_dir(&saved.cwd, repo_root);
+        let resumed = saved
+            .launcher
+            .as_deref()
+            .and_then(|l| super::agent_events::resume_command(l, saved.agent_session.as_deref()));
+        let resumes = resumed.is_some();
+        let run = resumed.or_else(|| saved.launcher.clone());
+        self.open_with(
+            cwd,
+            run,
+            saved.launcher.clone(),
+            Some(saved.name.clone()),
+            window,
+            cx,
+        );
+        resumes
+    }
+
+    fn open_with(
+        &mut self,
+        cwd: PathBuf,
+        command: Option<String>,
+        launcher: Option<String>,
+        name: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TerminalView>> {
         let cfg = terminal_config(cx);
         let id = self.next_id;
         // Known agents report to fuji (hooks / notifications) when allowed.
@@ -370,6 +447,7 @@ impl TerminalPanel {
             id,
             name,
             is_agent: command.is_some(),
+            launcher,
             view: view.clone(),
             _sub: sub,
         });

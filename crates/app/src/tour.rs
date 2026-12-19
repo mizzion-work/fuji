@@ -483,7 +483,7 @@ pub fn close(ws: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace
         let handle = gpui_kit::Focusable::focus_handle(view.read(cx), cx);
         window.focus(&handle, cx);
     }
-    ws.tour_finished(cx);
+    ws.tour_finished(window, cx);
     cx.notify();
 }
 

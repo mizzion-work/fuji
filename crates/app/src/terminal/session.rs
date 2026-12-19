@@ -392,6 +392,12 @@ impl TerminalSession {
         out
     }
 
+    /// The agent's conversation id, when its hooks reported one (Claude
+    /// Code), for resuming it later.
+    pub fn agent_session_id(&self) -> Option<String> {
+        self.events.lock().as_ref().and_then(|e| e.session.clone())
+    }
+
     /// True while the tab runs something besides an idle shell: an agent or
     /// command that has not exited, or a foreground job in a shell.
     pub fn has_running_program(&self) -> bool {

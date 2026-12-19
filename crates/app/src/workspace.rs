@@ -45,6 +45,7 @@ use crate::dialogs::{self, Field};
 use crate::editor::FilesEvent;
 use crate::editor::unsaved::{self, ConfirmQueue, Confirmed, Resolution, UnsavedChoice};
 use crate::repo_view::{CenterMode, PaneLayout, RepoEvent, RepoView};
+use crate::running::{self, BusyRepo, Closing};
 use crate::state::{AppState, Settings, TabGroupState, ThemePref, WindowGeometry};
 use crate::tab_groups::{self, BarItem, GroupId, GroupSet, Member};
 use crate::theme;
@@ -104,6 +105,15 @@ pub struct Workspace {
     pub(crate) tour: Option<crate::tour::Tour>,
     /// The first-run tour is waiting for the restored tabs to settle.
     tour_pending: bool,
+    /// A "New Tab" (the Welcome page) sits after the repository tabs.
+    welcome_tab: bool,
+    /// ... and is the one in front.
+    welcome_active: bool,
+    /// The tour's sample repository (Welcome ▸ Take the Tour): the tour
+    /// starts once it opens, and its tab closes when the tour ends.
+    tour_sample: Option<PathBuf>,
+    /// The sample is being built.
+    building_sample: bool,
     _askpass: AskpassBridge,
     _askpass_task: Task<()>,
     _save_task: Option<Task<()>>,
@@ -141,22 +151,24 @@ pub fn request_quit(cx: &mut App) {
     let list = open.list.clone();
     let needs_prompt = list.iter().any(|(_, ws)| {
         ws.upgrade()
-            .is_some_and(|ws| ws.read(cx).unsaved_tab_count(cx) > 0)
+            .is_some_and(|ws| ws.read(cx).needs_close_question(cx))
     });
     if !needs_prompt {
         cx.quit();
         return;
     }
+    // A hidden Fuji (closed with "keep running") shows its questions.
+    cx.activate(true);
     cx.default_global::<OpenWorkspaces>().quitting = true;
     cx.spawn(async move |cx| {
         let mut proceed = true;
         for (handle, ws) in list {
             let task = handle.update(cx, |_, window, cx| {
                 ws.update(cx, |ws, cx| {
-                    if ws.unsaved_tab_count(cx) > 0 {
+                    if ws.needs_close_question(cx) {
                         window.activate_window();
                     }
-                    ws.confirm_all(window, cx)
+                    ws.confirm_all(Closing::Quit, window, cx)
                 })
             });
             // A window closed meanwhile has nothing left to ask.
@@ -176,9 +188,93 @@ pub fn request_quit(cx: &mut App) {
     .detach();
 }
 
+/// How many workspace windows are open.
+fn open_workspace_count(cx: &mut App) -> usize {
+    let open = cx.default_global::<OpenWorkspaces>();
+    open.list.retain(|(_, ws)| ws.upgrade().is_some());
+    open.list.len()
+}
+
 /// Whether `view`'s Files pane has unsaved changes.
 fn has_unsaved(view: &Entity<RepoView>, cx: &App) -> bool {
     view.read(cx).files_pane().read(cx).dirty_count() > 0
+}
+
+/// What still runs in each of `views` (terminal programs, agents, a chat
+/// turn), when Settings asks before closing a running terminal.
+fn busy_repos(views: &[Entity<RepoView>], cx: &App) -> Vec<(Entity<RepoView>, BusyRepo)> {
+    if !crate::terminal::terminal_config(cx).confirm_close_running {
+        return Vec::new();
+    }
+    views
+        .iter()
+        .filter_map(|v| {
+            let rv = v.read(cx);
+            let items = rv.running_work(cx);
+            (!items.is_empty()).then(|| {
+                (
+                    v.clone(),
+                    BusyRepo {
+                        repo: rv.model().display_name(),
+                        items,
+                    },
+                )
+            })
+        })
+        .collect()
+}
+
+/// Keeps what `view`'s tab runs, to resume when `path` opens again: its
+/// terminals and agents now, else the offer it still shows, else nothing.
+/// The tour's sample is never kept.
+fn remember_session(
+    sessions: &mut std::collections::BTreeMap<PathBuf, crate::resume::RepoSession>,
+    path: &Path,
+    view: &Entity<RepoView>,
+    cx: &App,
+) {
+    if crate::sample_repo::is_sample(path) {
+        sessions.remove(path);
+        return;
+    }
+    let rv = view.read(cx);
+    let now = rv.session_snapshot(cx);
+    if now.is_empty() && rv.resume_offer().is_some() {
+        return;
+    }
+    crate::resume::record(sessions, path, now);
+}
+
+/// Asks about what still runs in `views` (once, for all of them); the
+/// task yields the views that may close: all of them, or on Cancel the
+/// ones with nothing running.
+async fn confirm_running(
+    this: &WeakEntity<Workspace>,
+    views: Vec<Entity<RepoView>>,
+    closing: Closing,
+    cx: &mut AsyncWindowContext,
+) -> Vec<Entity<RepoView>> {
+    let asked = this.update_in(cx, |_, window, cx| {
+        let busy = busy_repos(&views, cx);
+        if busy.is_empty() {
+            return None;
+        }
+        window.activate_window();
+        let repos: Vec<BusyRepo> = busy.iter().map(|(_, b)| b.clone()).collect();
+        let busy_views: Vec<Entity<RepoView>> = busy.into_iter().map(|(v, _)| v).collect();
+        Some((busy_views, running::ask(closing, &repos, window, cx)))
+    });
+    match asked {
+        Ok(None) => views,
+        Ok(Some((busy, answer))) => {
+            if answer.await {
+                views
+            } else {
+                views.into_iter().filter(|v| !busy.contains(v)).collect()
+            }
+        }
+        Err(_) => Vec::new(),
+    }
 }
 
 /// Asks the queued tabs' questions one after another (see
@@ -450,6 +546,10 @@ impl Workspace {
             close_confirmed: false,
             tour: None,
             tour_pending: false,
+            welcome_tab: false,
+            welcome_active: false,
+            tour_sample: None,
+            building_sample: false,
             _askpass: bridge,
             menu_bar: (!cfg!(target_os = "macos"))
                 .then(|| gpui_kit::component::menu::AppMenuBar::new(cx)),
@@ -458,6 +558,16 @@ impl Workspace {
             _fetch_task: fetch_task,
             _subs: subs,
         };
+
+        // File ▸ Open Recent (and the in-window menu bar) follow the list.
+        this.publish_recent(cx);
+        this._subs.push(
+            cx.observe_global::<crate::pickers::RecentRepos>(|this, cx| {
+                if let Some(bar) = &this.menu_bar {
+                    bar.update(cx, |b, cx| b.reload(cx));
+                }
+            }),
+        );
 
         // Restore tabs in order, then CLI paths.
         let restore = this.state.open_repos.clone();
@@ -518,6 +628,8 @@ impl Workspace {
                 .await;
             this.update_in(cx, |this, window, cx| {
                 this.opening -= 1;
+                // Opened from the New Tab: the repository takes its place.
+                let from_welcome = this.welcome_active;
                 let mut target = None;
                 for (i, (result, path)) in opened.into_iter().enumerate() {
                     match result {
@@ -547,6 +659,7 @@ impl Workspace {
                 // The first batch (restore) has run: forget memberships of
                 // tabs that didn't open, then make groups contiguous.
                 this.pending_groups.clear();
+                let opened = target.is_some();
                 let target = target.or_else(|| this.tabs.get(this.active).map(|t| t.path.clone()));
                 tab_groups::normalize(&mut this.tabs);
                 tab_groups::prune(&mut this.tabs, &mut this.groups);
@@ -554,7 +667,22 @@ impl Workspace {
                     .and_then(|p| this.tabs.iter().position(|t| t.path == p))
                     .unwrap_or(this.active)
                     .min(this.tabs.len().saturating_sub(1));
+                if from_welcome && opened {
+                    this.welcome_tab = false;
+                }
                 this.activate(ix, window, cx);
+                if from_welcome && !opened {
+                    // Nothing opened (an error): stay on the New Tab.
+                    this.welcome_active = this.welcome_tab;
+                }
+                // Welcome ▸ Take the Tour: the sample is open, start.
+                if this.tour.is_none()
+                    && let Some(sample) = this.tour_sample.clone()
+                    && let Some(ix) = this.tabs.iter().position(|t| same_path(&t.path, &sample))
+                {
+                    this.activate(ix, window, cx);
+                    crate::tour::start(this, window, cx);
+                }
             })
             .ok();
         })
@@ -616,8 +744,14 @@ impl Workspace {
                 _ => {}
             },
         );
-        self.state.push_recent(&path);
-        cx.set_global(crate::pickers::RecentRepos(self.state.recent_repos.clone()));
+        if !crate::sample_repo::is_sample(&path) {
+            self.state.push_recent(&path);
+        }
+        self.publish_recent(cx);
+        // What ran here when it last closed: offered back in a bar.
+        if let Some(saved) = self.state.sessions.get(&path).cloned() {
+            view.update(cx, |rv, cx| rv.set_resume_offer(Some(saved), cx));
+        }
         let group = self
             .pending_groups
             .iter()
@@ -665,15 +799,121 @@ impl Workspace {
         .detach();
     }
 
-    /// The tour was closed: it won't start on its own again.
-    pub(crate) fn tour_finished(&mut self, cx: &mut Context<Self>) {
+    /// The tour was closed: it won't start on its own again, and the
+    /// sample repository it ran on (if any) closes.
+    pub(crate) fn tour_finished(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.state.tour_seen {
             self.state.tour_seen = true;
             self.schedule_save(cx);
         }
+        if let Some(sample) = self.tour_sample.take()
+            && let Some(ix) = self.tabs.iter().position(|t| same_path(&t.path, &sample))
+        {
+            self.close_tabs_now(vec![ix], window, cx);
+        }
+    }
+
+    /// Help ▸ Take the Tour. With no repository in front (the Welcome
+    /// page), the tour runs on a sample repository built for it, so every
+    /// card has something to show.
+    fn start_tour(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tour.is_some() {
+            crate::tour::start(self, window, cx);
+            return;
+        }
+        if !self.tabs.is_empty() {
+            // From the New Tab: tour the repository tab that was in front.
+            if self.welcome_active {
+                let ix = self.active;
+                self.activate(ix, window, cx);
+            }
+            crate::tour::start(self, window, cx);
+            return;
+        }
+        if self.building_sample {
+            return;
+        }
+        let Some(base) = crate::sample_repo::base_dir() else {
+            return;
+        };
+        self.building_sample = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let built = cx
+                .background_spawn(async move { crate::sample_repo::build(&base) })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.building_sample = false;
+                match built {
+                    Ok(path) => {
+                        this.tour_sample = Some(path.clone());
+                        this.open_paths(vec![path], Some(0), window, cx);
+                    }
+                    Err(e) => window.push_notification(
+                        Notification::error(format!("{e:#}"))
+                            .title("Couldn't make the tour's sample repository"),
+                        cx,
+                    ),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------- welcome and recent
+
+    /// File ▸ New Tab and the tab bar's "+": the Welcome page in a tab of
+    /// its own (with no repository open it is already showing).
+    fn show_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tabs.is_empty() {
+            self.welcome_tab = true;
+            self.welcome_active = true;
+        }
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    /// Closes the "New Tab"; the repository tab that was in front comes
+    /// back.
+    fn close_welcome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let was_active = self.welcome_active;
+        self.welcome_tab = false;
+        self.welcome_active = false;
+        if was_active {
+            let ix = self.active;
+            self.activate(ix, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Recent repositories reach the toolbar's picker, File ▸ Open Recent
+    /// and the in-window menu bar.
+    fn publish_recent(&self, cx: &mut Context<Self>) {
+        let recent = self.state.recent_repos.clone();
+        crate::actions::set_menus(&recent, cx);
+        cx.set_global(crate::pickers::RecentRepos(recent));
+    }
+
+    /// File ▸ Open Recent ▸ the `ix`th repository.
+    fn open_recent(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let paths = crate::actions::recent_menu_paths(&self.state.recent_repos);
+        if let Some(path) = paths.get(ix).cloned() {
+            self.open_paths(vec![path], Some(0), window, cx);
+        }
+    }
+
+    /// File ▸ Open Recent ▸ Clear Recent.
+    fn clear_recent(&mut self, cx: &mut Context<Self>) {
+        self.state.recent_repos.clear();
+        self.publish_recent(cx);
+        self.schedule_save(cx);
+        cx.notify();
     }
 
     pub fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.welcome_active = false;
         if let Some(tab) = self.tabs.get(ix) {
             self.active = ix;
             let handle = tab.view.read(cx).focus_handle(cx);
@@ -707,14 +947,22 @@ impl Workspace {
                 has_unsaved(&self.tabs[i].view, cx),
             )
         }));
-        if !queue.needs_prompt() {
+        let views: Vec<Entity<RepoView>> =
+            indices.iter().map(|&i| self.tabs[i].view.clone()).collect();
+        let busy = !busy_repos(&views, cx).is_empty();
+        if !queue.needs_prompt() && !busy {
             self.close_tabs_now(indices, window, cx);
             return;
         }
         self.prompting = true;
         let was_active = self.tabs.get(self.active).map(|t| t.view.clone());
         cx.spawn_in(window, async move |this, cx| {
-            let done = run_confirm_queue(&this, queue, cx).await;
+            let mut done = run_confirm_queue(&this, queue, cx).await;
+            // Then, once for all of them, what still runs in those tabs.
+            if !done.approved.is_empty() {
+                let closing = Closing::Tabs(done.approved.len());
+                done.approved = confirm_running(&this, done.approved, closing, cx).await;
+            }
             this.update_in(cx, |this, window, cx| {
                 this.prompting = false;
                 // Questions switched tabs; go back to the one the user was on.
@@ -754,6 +1002,7 @@ impl Workspace {
         let mut next = self.active;
         for &ix in indices.iter().rev() {
             let tab = self.tabs.remove(ix);
+            remember_session(&mut self.state.sessions, &tab.path, &tab.view, cx);
             self.fetch.repo_closed(&tab.path);
             if next > ix || (next == ix && next >= self.tabs.len()) {
                 next = next.saturating_sub(1);
@@ -787,7 +1036,12 @@ impl Workspace {
     /// closing any tab (for closing the window or quitting). The task yields
     /// false when a question was cancelled or a save failed, or another
     /// question is already up.
-    pub fn confirm_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+    pub fn confirm_all(
+        &mut self,
+        closing: Closing,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
         if self.prompting {
             return Task::ready(false);
         }
@@ -796,33 +1050,65 @@ impl Workspace {
                 .iter()
                 .map(|t| (t.view.clone(), has_unsaved(&t.view, cx))),
         );
-        if !queue.needs_prompt() {
+        let views: Vec<Entity<RepoView>> = self.tabs.iter().map(|t| t.view.clone()).collect();
+        if !queue.needs_prompt() && busy_repos(&views, cx).is_empty() {
             return Task::ready(true);
         }
         self.prompting = true;
         cx.spawn_in(window, async move |this, cx| {
             let done = run_confirm_queue(&this, queue, cx).await;
+            let mut ok = !done.cancelled;
+            if ok {
+                let n = views.len();
+                ok = confirm_running(&this, views, closing, cx).await.len() == n;
+            }
             this.update(cx, |this, _| this.prompting = false).ok();
-            !done.cancelled
+            ok
         })
+    }
+
+    /// Whether closing this window would ask something (unsaved files, or
+    /// programs still running in its terminals).
+    pub fn needs_close_question(&self, cx: &App) -> bool {
+        let views: Vec<Entity<RepoView>> = self.tabs.iter().map(|t| t.view.clone()).collect();
+        self.unsaved_tab_count(cx) > 0 || !busy_repos(&views, cx).is_empty()
     }
 
     /// `on_window_should_close`: lets the window close when nothing is
     /// unsaved; otherwise keeps it, asks, and closes it afterwards unless
     /// cancelled.
     fn window_should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.close_confirmed || self.unsaved_tab_count(cx) == 0 {
+        // The last window only hides (macOS) or minimizes: what runs in it
+        // keeps running until Quit.
+        let quitting = cx.default_global::<OpenWorkspaces>().quitting;
+        if !self.close_confirmed
+            && !quitting
+            && crate::state::ui_prefs(cx).general.keep_running_on_close
+            && open_workspace_count(cx) <= 1
+        {
+            self.save_now(cx);
+            if cfg!(target_os = "macos") {
+                cx.hide();
+            } else {
+                window.minimize_window();
+            }
+            return false;
+        }
+        if self.close_confirmed || !self.needs_close_question(cx) {
+            // Keep what the tabs run, to resume them next time.
+            self.save_now(cx);
             return true;
         }
         if self.prompting {
             window.activate_window();
             return false;
         }
-        let task = self.confirm_all(window, cx);
+        let task = self.confirm_all(Closing::Window, window, cx);
         cx.spawn_in(window, async move |this, cx| {
             if task.await {
-                this.update_in(cx, |this, window, _| {
+                this.update_in(cx, |this, window, cx| {
                     this.close_confirmed = true;
+                    this.save_now(cx);
                     window.remove_window();
                 })
                 .ok();
@@ -1079,7 +1365,15 @@ impl Workspace {
     fn snapshot(&self, cx: &App) -> AppState {
         let mut s = self.state.clone();
         s.ui = crate::state::ui_prefs(cx);
-        s.open_repos = self.tabs.iter().map(|t| t.path.clone()).collect();
+        s.open_repos = self
+            .tabs
+            .iter()
+            .filter(|t| !crate::sample_repo::is_sample(&t.path))
+            .map(|t| t.path.clone())
+            .collect();
+        for t in &self.tabs {
+            remember_session(&mut s.sessions, &t.path, &t.view, cx);
+        }
         s.active_tab = self.active;
         s.tab_groups = self
             .groups
@@ -1351,13 +1645,16 @@ impl Workspace {
                 .map(|g| (g.id, g.name.clone(), g.color))
                 .collect(),
         );
-        let children: Vec<gpui_kit::AnyElement> = items
+        let mut children: Vec<gpui_kit::AnyElement> = items
             .iter()
             .map(|item| match *item {
                 BarItem::Chip(gid) => self.render_group_chip(gid, &weak, cx),
                 BarItem::Tab(ix) => self.render_tab(ix, &weak, &group_list, window, cx),
             })
             .collect();
+        if self.welcome_tab {
+            children.push(self.render_welcome_tab(window, cx));
+        }
         let clones = self.render_clones(cx);
         let islands = crate::pane_style::islands(cx);
         h_flex()
@@ -1407,10 +1704,8 @@ impl Workspace {
                             gpui_kit::component::Icon::new(crate::icons::IconName::Plus)
                                 .text_color(cx.theme().muted_foreground),
                         )
-                        .tooltip_with_action("Open Repository…", &OpenRepository, None)
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(OpenRepository), cx)
-                        }),
+                        .tooltip_with_action("New Tab", &NewTab, None)
+                        .on_click(|_, window, cx| window.dispatch_action(Box::new(NewTab), cx)),
                 ),
             )
             .child(crate::chrome::drag_region(
@@ -1432,7 +1727,7 @@ impl Workspace {
     ) -> gpui_kit::AnyElement {
         let tab = &self.tabs[ix];
         let fade = {
-            let active = ix == self.active;
+            let active = ix == self.active && !self.welcome_active;
             let (bg, hover) = (cx.theme().background, cx.theme().list_hover);
             crate::motion::fade(
                 ("repo-tab-bg", ix),
@@ -1457,7 +1752,7 @@ impl Workspace {
             .group
             .and_then(|g| self.groups.get(g))
             .map(|g| theme::lane(g.color, cx));
-        let active = ix == self.active;
+        let active = ix == self.active && !self.welcome_active;
         let theme = cx.theme();
         let (fg, muted) = (theme.foreground, theme.muted_foreground);
         let group_name: SharedString = format!("repo-tab-{ix}").into();
@@ -1628,6 +1923,83 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// The "New Tab" tab: the Welcome page, after the repository tabs.
+    fn render_welcome_tab(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let active = self.welcome_active;
+        let fade = {
+            let (bg, hover) = (cx.theme().background, cx.theme().list_hover);
+            crate::motion::fade(
+                "welcome-tab-bg",
+                active.then_some(bg),
+                (!active).then_some(hover),
+                window,
+                cx,
+            )
+        };
+        let theme = cx.theme();
+        let (fg, muted) = (theme.foreground, theme.muted_foreground);
+        let islands = crate::pane_style::islands(cx);
+        let square = crate::pixel::square(cx);
+        let radius = crate::pane_style::RADIUS;
+        let close = Button::new("close-welcome-tab")
+            .ghost()
+            .xsmall()
+            .icon(gpui_kit::component::Icon::new(crate::icons::IconName::Close).text_color(muted))
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_welcome(window, cx);
+            }));
+        fade.apply(h_flex().id("welcome-tab"))
+            .relative()
+            .h_full()
+            .flex_none()
+            .pl_3()
+            .pr_1()
+            .gap_2()
+            .items_center()
+            .text_sm()
+            .map(|d| {
+                if islands {
+                    d.h(TAB_BAR_H - crate::pane_style::GAP)
+                        .when(!square, |d| d.rounded(radius))
+                        .border_1()
+                        .border_color(if active {
+                            theme::hairline(cx)
+                        } else {
+                            gpui_kit::transparent_black()
+                        })
+                } else {
+                    d.border_r_1().border_color(theme::hairline(cx))
+                }
+            })
+            .text_color(if active { fg } else { muted })
+            .child(
+                gpui_kit::component::Icon::new(crate::icons::IconName::Plus)
+                    .size(px(14.))
+                    .text_color(if active { theme::accent(cx) } else { muted }),
+            )
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .when(active, |d| d.font_weight(gpui_kit::FontWeight::MEDIUM))
+                    .child("New Tab"),
+            )
+            .child(div().flex_none().w(px(20.)).child(close))
+            .on_click(cx.listener(|this, _, window, cx| this.show_welcome(window, cx)))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.close_welcome(window, cx);
+                }),
+            )
+            .into_any_element()
+    }
+
     /// A group's chip: colour + name (+ tab count when collapsed). Click
     /// collapses / expands; dropping a tab on it adds the tab to the group.
     fn render_group_chip(
@@ -1741,13 +2113,14 @@ impl Workspace {
                     .child("Fuji"),
             )
             .when_some(self.render_clones(cx), |d, c| d.child(c))
-            .when(self.opening > 0, |d| {
-                d.child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child("Opening…"),
-                )
+            .when(self.opening > 0 || self.building_sample, |d| {
+                d.child(div().text_sm().text_color(theme.muted_foreground).child(
+                    if self.building_sample {
+                        "Making a sample repository for the tour…"
+                    } else {
+                        "Opening…"
+                    },
+                ))
             })
             .child(
                 h_flex()
@@ -1781,7 +2154,11 @@ impl Workspace {
                     .ghost()
                     .small()
                     .label("Take the Tour")
-                    .tooltip("A one-minute look at what Fuji can do")
+                    .tooltip(if self.tabs.is_empty() {
+                        "A one-minute look at what Fuji can do, on a sample repository"
+                    } else {
+                        "A one-minute look at what Fuji can do"
+                    })
                     .on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(crate::tour::StartTour), cx)
                     }),
@@ -1838,7 +2215,7 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = match self.tabs.get(self.active) {
+        let title = match self.tabs.get(self.active).filter(|_| !self.welcome_active) {
             Some(tab) => {
                 let model = tab.view.read(cx).model();
                 window_title(
@@ -1863,7 +2240,11 @@ impl Render for Workspace {
                         .child(self.render_tabs(window, cx))
                         .child(crate::tour::anchor(crate::tour::Anchor::Tabs)),
                 )
-                .child(div().flex_1().min_h_0().child(tab.view.clone()))
+                .child(if self.welcome_active {
+                    div().flex_1().min_h_0().child(self.render_empty(cx))
+                } else {
+                    div().flex_1().min_h_0().child(tab.view.clone())
+                })
                 .into_any_element(),
             None => v_flex()
                 .size_full()
@@ -1906,7 +2287,25 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::install_command))
             .on_action(cx.listener(Self::check_for_updates))
             .on_action(cx.listener(Self::restart_to_update))
-            .on_action(cx.listener(|this, _: &CloseTab, w, cx| this.close_tab(this.active, w, cx)))
+            .on_action(cx.listener(|this, _: &CloseTab, w, cx| {
+                if this.welcome_active {
+                    this.close_welcome(w, cx)
+                } else {
+                    this.close_tab(this.active, w, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NewTab, w, cx| this.show_welcome(w, cx)))
+            .on_action(cx.listener(|this, _: &ClearRecent, _, cx| this.clear_recent(cx)))
+            .on_action(cx.listener(|this, _: &OpenRecent1, w, cx| this.open_recent(0, w, cx)))
+            .on_action(cx.listener(|this, _: &OpenRecent2, w, cx| this.open_recent(1, w, cx)))
+            .on_action(cx.listener(|this, _: &OpenRecent3, w, cx| this.open_recent(2, w, cx)))
+            .on_action(cx.listener(|this, _: &OpenRecent4, w, cx| this.open_recent(3, w, cx)))
+            .on_action(cx.listener(|this, _: &OpenRecent5, w, cx| this.open_recent(4, w, cx)))
+            .on_action(cx.listener(|this, _: &OpenRecent6, w, cx| this.open_recent(5, w, cx)))
+            .on_action(cx.listener(|this, _: &OpenRecent7, w, cx| this.open_recent(6, w, cx)))
+            .on_action(cx.listener(|this, _: &OpenRecent8, w, cx| this.open_recent(7, w, cx)))
+            .on_action(cx.listener(|this, _: &OpenRecent9, w, cx| this.open_recent(8, w, cx)))
+            .on_action(cx.listener(|this, _: &OpenRecent10, w, cx| this.open_recent(9, w, cx)))
             .on_action(cx.listener(Self::toggle_sidebar))
             .on_action(cx.listener(Self::toggle_details))
             .on_action(cx.listener(Self::toggle_appearance))
@@ -1925,12 +2324,16 @@ impl Render for Workspace {
             .on_action(
                 cx.listener(|_, _: &CommandPalette, w, cx| crate::palette::open_global(w, cx)),
             )
-            .on_action(cx.listener(|this, _: &crate::tour::StartTour, w, cx| {
-                crate::tour::start(this, w, cx)
-            }))
+            .on_action(
+                cx.listener(|this, _: &crate::tour::StartTour, w, cx| this.start_tour(w, cx)),
+            )
             .child(body)
             .children(theme::sun_glow(cx))
-            .children(self.tour.as_ref().map(|t| crate::tour::render(t, window, cx)))
+            .children(
+                self.tour
+                    .as_ref()
+                    .map(|t| crate::tour::render(t, window, cx)),
+            )
             .children(crate::theme_switch::overlay(cx))
     }
 }

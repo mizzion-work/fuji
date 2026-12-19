@@ -831,6 +831,20 @@ impl SettingsView {
                 |on, cx| update_ui_prefs(cx, |p| p.general.confirm_dangerous = on),
                 cx,
             ),
+            switch_row(
+                "keep-running",
+                "Keep running when the window closes",
+                if cfg!(target_os = "macos") {
+                    "The close button hides Fuji, so terminals and agents keep running. \
+                     Quit (⌘Q, or the menu bar icon) closes it."
+                } else {
+                    "The close button minimizes Fuji, so terminals and agents keep running. \
+                     File ▸ Quit closes it."
+                },
+                g.keep_running_on_close,
+                |on, cx| update_ui_prefs(cx, |p| p.general.keep_running_on_close = on),
+                cx,
+            ),
             // The menu bar icon exists on macOS only.
             if cfg!(target_os = "macos") {
                 switch_row(
