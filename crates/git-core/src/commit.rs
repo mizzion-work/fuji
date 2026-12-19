@@ -262,6 +262,128 @@ pub fn reword(repo: &Repo, oid: &Oid, new_message: &str) -> Result<RewordResult>
     }
 }
 
+/// Which changes a generated commit message has to describe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageScope {
+    /// What is staged (the usual commit).
+    Staged,
+    /// Every change, untracked files included ("Stage all & commit").
+    All,
+    /// HEAD's own changes plus what is staged (amending HEAD).
+    Amend,
+}
+
+/// What an AI needs to write a commit message: the diff of the commit to
+/// be, its `--stat`, and the repository's recent subjects (to copy their
+/// style).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MessageContext {
+    pub branch: Option<String>,
+    pub stat: String,
+    pub diff: String,
+    /// Untracked files that `All` would add (names only).
+    pub untracked: Vec<String>,
+    /// Newest first.
+    pub recent_subjects: Vec<String>,
+}
+
+impl MessageContext {
+    pub fn is_empty(&self) -> bool {
+        self.diff.trim().is_empty() && self.untracked.is_empty()
+    }
+}
+
+/// Collects [`MessageContext`] for `scope`. Diffs never run external diff
+/// tools or textconv drivers and have no colour.
+pub fn message_context(repo: &Repo, scope: MessageScope, recent: usize) -> Result<MessageContext> {
+    let head = repo.rev_parse("HEAD")?;
+    // The tree the new commit is compared with, and whether to compare the
+    // index (`--cached`) or the worktree.
+    let (base, cached): (Option<String>, bool) = match scope {
+        MessageScope::Staged => (head.as_ref().map(|_| "HEAD".to_string()), true),
+        MessageScope::All => (head.as_ref().map(|_| "HEAD".to_string()), false),
+        MessageScope::Amend => (
+            repo.rev_parse("HEAD~1")?.map(|_| "HEAD~1".to_string()),
+            true,
+        ),
+    };
+    let diff_args = |extra: &[&str]| {
+        let mut args: Vec<String> = ["diff", "--no-ext-diff", "--no-textconv", "--no-color"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        args.extend(extra.iter().map(|s| s.to_string()));
+        if cached {
+            args.push("--cached".into());
+        }
+        if let Some(b) = &base {
+            args.push(b.clone());
+        }
+        args
+    };
+    let run = |args: Vec<String>| repo.read().args(args).run();
+    let mut stat = run(diff_args(&["--stat=100"]))?;
+    let mut diff = run(diff_args(&["-U3", "--find-renames"]))?;
+    // Unborn HEAD with "stage all": what is staged so far is not in the
+    // worktree-vs-index diff above.
+    if scope == MessageScope::All && base.is_none() {
+        stat.push_str(
+            &repo
+                .read()
+                .args(["diff", "--no-color", "--cached", "--stat=100"])
+                .run()?,
+        );
+        diff.push_str(
+            &repo
+                .read()
+                .args([
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    "--cached",
+                ])
+                .run()?,
+        );
+    }
+    let untracked = if scope == MessageScope::All {
+        let out = repo
+            .read()
+            .args(["ls-files", "-z", "--others", "--exclude-standard"])
+            .run()?;
+        crate::cli::split_nul(&out).map(str::to_string).collect()
+    } else {
+        Vec::new()
+    };
+    let recent_subjects = if head.is_some() && recent > 0 {
+        repo.read()
+            .args(["log", "--no-merges", "--format=%s"])
+            .arg(format!("-{recent}"))
+            .run()?
+            .lines()
+            .map(str::to_string)
+            .filter(|s| !s.trim().is_empty())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let branch = repo
+        .read()
+        .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .output()?;
+    let branch = branch
+        .success()
+        .then(|| branch.stdout_str().trim().to_string())
+        .filter(|b| !b.is_empty());
+    Ok(MessageContext {
+        branch,
+        stat,
+        diff,
+        untracked,
+        recent_subjects,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -484,5 +606,47 @@ mod tests {
         reword(&t.repo, &Oid(one), "uno").unwrap();
         assert_eq!(t.git(&["log", "--format=%s"]), "two\nuno\n");
         assert_eq!(t.git(&["log", "--format=%s", "main"]), "two\none\n");
+    }
+
+    #[test]
+    fn message_context_for_staged_all_and_amend() {
+        let t = TestRepo::new();
+        t.commit("Add a", &[("a", "1\n")]);
+        t.commit("Add b", &[("b", "1\n")]);
+        t.write("a", "2\n");
+        t.git(&["add", "a"]);
+        t.write("b", "unstaged\n");
+        t.write("new.txt", "x\n");
+
+        let c = message_context(&t.repo, MessageScope::Staged, 10).unwrap();
+        assert!(c.diff.contains("+2") && !c.diff.contains("unstaged"));
+        assert!(c.stat.contains("a |"));
+        assert!(c.untracked.is_empty());
+        assert_eq!(c.recent_subjects, vec!["Add b", "Add a"]);
+        assert_eq!(c.branch.as_deref(), Some("main"));
+
+        let c = message_context(&t.repo, MessageScope::All, 1).unwrap();
+        assert!(c.diff.contains("+2") && c.diff.contains("+unstaged"));
+        assert_eq!(c.untracked, vec!["new.txt"]);
+        assert_eq!(c.recent_subjects, vec!["Add b"]);
+
+        // Amend: HEAD's own change (b added) plus the staged a.
+        let c = message_context(&t.repo, MessageScope::Amend, 0).unwrap();
+        assert!(c.diff.contains("b/b") && c.diff.contains("+2"));
+        assert!(c.recent_subjects.is_empty());
+    }
+
+    #[test]
+    fn message_context_on_an_unborn_branch() {
+        let t = TestRepo::new();
+        t.write("a", "1\n");
+        t.git(&["add", "a"]);
+        t.write("b", "2\n");
+        let c = message_context(&t.repo, MessageScope::Staged, 10).unwrap();
+        assert!(c.diff.contains("b/a") && c.recent_subjects.is_empty());
+        let c = message_context(&t.repo, MessageScope::All, 10).unwrap();
+        assert!(c.diff.contains("b/a"));
+        assert_eq!(c.untracked, vec!["b"]);
+        assert!(!c.is_empty());
     }
 }

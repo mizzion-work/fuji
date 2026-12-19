@@ -81,6 +81,13 @@ pub struct TerminalConfig {
     pub chat_agents: Vec<AgentProfile>,
     /// The chat agent picked last (its name).
     pub chat_agent: String,
+    /// Agents the commit box's Generate button can ask for a commit
+    /// message: each command reads the prompt on stdin and prints the
+    /// answer on stdout.
+    pub commit_agents: Vec<AgentProfile>,
+    /// The commit agent picked last (its name); empty = the first one
+    /// that is installed.
+    pub commit_agent: String,
 }
 
 impl Default for TerminalConfig {
@@ -100,6 +107,8 @@ impl Default for TerminalConfig {
             custom_launcher: String::new(),
             chat_agents: default_chat_agents(),
             chat_agent: String::new(),
+            commit_agents: default_commit_agents(),
+            commit_agent: String::new(),
         }
     }
 }
@@ -127,6 +136,16 @@ pub fn default_chat_agents() -> Vec<AgentProfile> {
     ]
 }
 
+/// Agent CLIs in their one-shot (headless) mode, for generating commit
+/// messages: no API key, they use the sign-in the CLI already has.
+pub fn default_commit_agents() -> Vec<AgentProfile> {
+    vec![
+        AgentProfile::new("Claude Code", "claude -p"),
+        AgentProfile::new("Codex", "codex exec --sandbox read-only -"),
+        AgentProfile::new("Gemini CLI", "gemini -p \"Follow the instructions above.\""),
+    ]
+}
+
 /// `<config dir>/fuji/terminal.json`.
 pub fn config_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("fuji").join("terminal.json"))
@@ -149,6 +168,11 @@ impl TerminalConfig {
         if cfg.chat_agents.is_empty() {
             cfg.chat_agents = default_chat_agents();
         }
+        cfg.commit_agents
+            .retain(|p| !p.name.trim().is_empty() && p.command().is_some());
+        if cfg.commit_agents.is_empty() {
+            cfg.commit_agents = default_commit_agents();
+        }
         if cfg.scrollback == 0 {
             cfg.scrollback = TerminalConfig::default().scrollback;
         }
@@ -163,6 +187,14 @@ impl TerminalConfig {
             .or(self.chat_agents.first())
             .cloned()
             .unwrap_or_else(|| default_chat_agents().remove(0))
+    }
+
+    /// The commit agent picked by name, if it is still listed.
+    pub fn commit_agent_picked(&self) -> Option<AgentProfile> {
+        self.commit_agents
+            .iter()
+            .find(|p| p.name == self.commit_agent)
+            .cloned()
     }
 
     /// Launch profiles other than the plain shell (the ones Settings edits).
@@ -321,6 +353,30 @@ mod tests {
         assert_eq!(cfg.chat_agent().command(), Some("gemini --acp".into()));
         cfg.chat_agent = "Gone".into();
         assert_eq!(cfg.chat_agent().name, "Claude Code");
+    }
+
+    #[test]
+    fn commit_agents_fill_in_and_pick() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("terminal.json");
+        std::fs::write(
+            &path,
+            r#"{"commit_agents": [{"name": "x", "command": ""}]}"#,
+        )
+        .unwrap();
+        let mut cfg = TerminalConfig::load_from(&path);
+        assert_eq!(cfg.commit_agents, default_commit_agents());
+        assert!(cfg.commit_agent_picked().is_none());
+        cfg.commit_agent = "Codex".into();
+        assert_eq!(cfg.commit_agent_picked().unwrap().name, "Codex");
+        std::fs::write(
+            &path,
+            r#"{"commit_agents": [{"name": "Aider", "command": "aider --message-file -"}]}"#,
+        )
+        .unwrap();
+        let cfg = TerminalConfig::load_from(&path);
+        assert_eq!(cfg.commit_agents.len(), 1);
+        assert_eq!(cfg.commit_agents[0].name, "Aider");
     }
 
     #[test]

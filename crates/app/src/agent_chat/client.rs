@@ -176,27 +176,33 @@ impl Drop for AgentProcess {
         if matches!(child.try_wait(), Ok(Some(_))) {
             return;
         }
-        let pid = child.id();
-        #[cfg(unix)]
-        {
-            let _ = Command::new("kill")
-                .args(["-TERM", "--", &format!("-{pid}")])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt as _;
-            let _ = Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .creation_flags(0x0800_0000)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
-        }
-        let _ = child.kill();
+        stop_tree(&mut child);
     }
+}
+
+/// Stops a child started in its own process group (unix) or with its
+/// child processes (Windows), then kills it outright.
+pub(crate) fn stop_tree(child: &mut Child) {
+    let pid = child.id();
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-TERM", "--", &format!("-{pid}")])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .creation_flags(0x0800_0000)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = child.kill();
 }
 
 /// Waits for the child without holding the lock while it runs.
@@ -211,7 +217,7 @@ fn wait(child: &Arc<Mutex<Child>>) -> Option<i32> {
 
 /// `exec command` for POSIX shells, so the agent replaces the shell (one
 /// process less, signals reach it); other shells run it as is.
-fn exec_command(shell: &Path, command: &str) -> String {
+pub(crate) fn exec_command(shell: &Path, command: &str) -> String {
     let name = shell
         .file_stem()
         .map(|n| n.to_string_lossy().to_ascii_lowercase())

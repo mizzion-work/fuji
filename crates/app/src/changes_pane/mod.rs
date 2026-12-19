@@ -36,6 +36,7 @@
 //! ⌘⌫ discard, ⌘↩ commit. ⌘↩ in the summary or description commits too.
 
 mod commit_box;
+pub(crate) use commit_box::split_message;
 mod lists;
 mod menu;
 mod ops;
@@ -217,7 +218,23 @@ pub struct ChangesPane {
     /// `user.name` / `user.email` from git config, for "Committing as".
     identity: Option<Identity>,
     _identity_task: Option<Task<()>>,
+    /// The Generate button (an agent CLI writes the message).
+    ai: AiState,
     _subs: Vec<Subscription>,
+}
+
+/// The Generate button's state.
+#[derive(Default)]
+struct AiState {
+    /// The agent at work (its name) and the process; dropping it stops it.
+    running: Option<(String, crate::commit_ai::Generation)>,
+    task: Option<Task<()>>,
+    /// Why the last run gave no message.
+    error: Option<String>,
+    /// The message before the generated one (Restore), and the generated
+    /// one with the agent's name (Restore goes away once it is edited).
+    restore: Option<(String, String)>,
+    filled: Option<(String, String)>,
 }
 
 impl Focusable for ChangesPane {
@@ -323,6 +340,7 @@ impl ChangesPane {
             _amend_task: None,
             identity: None,
             _identity_task: None,
+            ai: AiState::default(),
             _subs: subs,
         }
     }
@@ -945,9 +963,264 @@ impl ChangesPane {
     }
 
     fn after_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ai = AiState::default();
         self.draft.clear_after_commit();
         self.save_draft(cx);
         self.push_draft_to_inputs(window, cx);
+    }
+
+    // ------------------------------------------------------- generate
+
+    /// What a generated message describes, mirroring the Commit button:
+    /// the amended commit, every change ("Stage all & commit"), or what is
+    /// staged. `None` when there is nothing to describe.
+    fn message_scope(&self, cx: &App) -> Option<git_core::commit::MessageScope> {
+        use git_core::commit::MessageScope;
+        let ctx = self.commit_context(cx);
+        let state = button_state(&self.draft.draft, &ctx);
+        if self.draft.draft.amend {
+            ctx.head_short.is_some().then_some(MessageScope::Amend)
+        } else if state.stage_all {
+            Some(MessageScope::All)
+        } else if ctx.staged > 0 {
+            Some(MessageScope::Staged)
+        } else {
+            None
+        }
+    }
+
+    /// Asks the commit agent (picked with ▾, else the first one installed)
+    /// for a message and fills Summary and Description with it. Never
+    /// commits.
+    fn generate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ai.running.is_some() || self.ai.task.is_some() {
+            return;
+        }
+        let Some(scope) = self.message_scope(cx) else {
+            self.ai.error = Some("Nothing to describe yet: change or stage some files.".into());
+            cx.notify();
+            return;
+        };
+        let cfg = crate::terminal::terminal_config(cx);
+        let picked = cfg.commit_agent_picked();
+        let agents = cfg.commit_agents.clone();
+        let repo = self.repo.read(cx).repo().clone();
+        let workdir = repo.workdir.clone();
+        // The author's own words guide the agent; a message we generated
+        // ourselves does not.
+        let current = self.draft.draft.message();
+        let draft = match &self.ai.filled {
+            Some((m, _)) if *m == current => String::new(),
+            _ if self.draft.draft.amend => String::new(),
+            _ => current,
+        };
+        let amend = scope == git_core::commit::MessageScope::Amend;
+        self.ai.error = None;
+        let work = cx.background_spawn(async move {
+            let agent = picked.or_else(|| crate::commit_ai::first_installed(&agents));
+            let context =
+                git_core::commit::message_context(&repo, scope, crate::commit_ai::RECENT_SUBJECTS);
+            (agent, context)
+        });
+        self.ai.running = None;
+        self.ai.task = Some(cx.spawn_in(window, async move |this, cx| {
+            let (agent, context) = work.await;
+            let started = this.update_in(cx, |this, _window, cx| {
+                let fail = |this: &mut Self, msg: String, cx: &mut Context<Self>| {
+                    this.ai.task = None;
+                    this.ai.error = Some(msg);
+                    cx.notify();
+                    None
+                };
+                let Some(agent) = agent else {
+                    return fail(this, crate::commit_ai::GenError::NoAgent.to_string(), cx);
+                };
+                let context = match context {
+                    Ok(c) if !c.is_empty() => c,
+                    Ok(_) => return fail(this, "There are no changes to describe.".into(), cx),
+                    Err(e) => return fail(this, format!("Couldn't read the changes: {e}"), cx),
+                };
+                if crate::terminal::terminal_config(cx).commit_agent.is_empty() {
+                    // Remember the one found, so ▾ shows what is used.
+                    let name = agent.name.clone();
+                    crate::terminal::update_terminal_config(cx, |c| c.commit_agent = name);
+                }
+                let prompt = crate::commit_ai::build_prompt(&context, &draft, amend);
+                let command = agent.command().unwrap_or_default();
+                let (generation, rx) =
+                    crate::commit_ai::Generation::start(&command, &workdir, prompt);
+                this.ai.running = Some((agent.name.clone(), generation));
+                cx.notify();
+                Some((agent.name, rx))
+            });
+            let Ok(Some((name, rx))) = started else {
+                return;
+            };
+            // Cancelled: the sender is gone and nothing changes.
+            let Ok(result) = rx.await else { return };
+            this.update_in(cx, |this, window, cx| {
+                this.ai.running = None;
+                this.ai.task = None;
+                match result {
+                    Ok((summary, description)) => {
+                        let before = (
+                            this.draft.draft.summary.clone(),
+                            this.draft.draft.description.clone(),
+                        );
+                        this.draft.draft.summary = summary;
+                        this.draft.draft.description = description;
+                        this.ai.restore = (!before.0.trim().is_empty()
+                            || !before.1.trim().is_empty())
+                        .then_some(before);
+                        this.ai.filled = Some((this.draft.draft.message(), name));
+                        this.save_draft(cx);
+                        this.push_draft_to_inputs(window, cx);
+                        this.summary.update(cx, |i, cx| i.focus(window, cx));
+                    }
+                    Err(e) => this.ai.error = Some(e.to_string()),
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn cancel_generate(&mut self, cx: &mut Context<Self>) {
+        // Dropping the generation stops the agent's process group.
+        self.ai.running = None;
+        self.ai.task = None;
+        cx.notify();
+    }
+
+    /// Puts back the message the last generation replaced.
+    fn restore_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((s, d)) = self.ai.restore.take() {
+            self.draft.draft.summary = s;
+            self.draft.draft.description = d;
+            self.ai.filled = None;
+            self.save_draft(cx);
+            self.push_draft_to_inputs(window, cx);
+        }
+    }
+
+    /// The Generate button (or the agent at work with Cancel) and a line
+    /// under the message: the error, or which agent wrote it with Restore.
+    fn render_generate(&self, cx: &mut Context<Self>) -> (AnyElement, Option<AnyElement>) {
+        let muted = cx.theme().muted_foreground;
+        let cfg = crate::terminal::terminal_config(cx);
+        let current = cfg.commit_agent_picked().map(|a| a.name);
+        let scope = self.message_scope(cx);
+        if self.ai.task.is_some() {
+            let who = self
+                .ai
+                .running
+                .as_ref()
+                .map(|(n, _)| format!("{n} is writing…"))
+                .unwrap_or_else(|| "Reading the changes…".into());
+            let button = h_flex()
+                .ml_auto()
+                .gap_1p5()
+                .items_center()
+                .child(gpui_kit::component::spinner::Spinner::new().xsmall())
+                .child(div().text_xs().text_color(muted).child(who))
+                .child(
+                    Button::new("ai-cancel")
+                        .ghost()
+                        .xsmall()
+                        .label("Cancel")
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_generate(cx))),
+                )
+                .into_any_element();
+            return (button, None);
+        }
+        let tip = match (&current, scope) {
+            (_, None) => "Change or stage files first".to_string(),
+            (Some(n), Some(_)) => format!("Write the summary and description with {n}"),
+            (None, Some(_)) => "Write the summary and description with your agent CLI".into(),
+        };
+        let pane = cx.entity().downgrade();
+        let agents = cfg.commit_agents.clone();
+        let button = DropdownButton::new("ai-generate")
+            .ghost()
+            .xsmall()
+            .ml_auto()
+            .button(
+                Button::new("ai-generate-run")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Sparkles))
+                    .label("Generate")
+                    .disabled(scope.is_none())
+                    .tooltip(tip)
+                    .on_click(cx.listener(|this, _, window, cx| this.generate(window, cx))),
+            )
+            .menu_accessibility_label("Choose the agent that writes the message")
+            .dropdown_menu(move |mut menu, _, _| {
+                menu = menu.label("Write the message with");
+                for agent in &agents {
+                    let name = agent.name.clone();
+                    let pane = pane.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(agent.name.clone())
+                            .checked(current.as_deref() == Some(agent.name.as_str()))
+                            .on_click(move |_, window, cx| {
+                                let name = name.clone();
+                                crate::terminal::update_terminal_config(cx, |c| {
+                                    c.commit_agent = name
+                                });
+                                pane.update(cx, |p, cx| {
+                                    p.ai.error = None;
+                                    p.generate(window, cx)
+                                })
+                                .ok();
+                            }),
+                    );
+                }
+                menu
+            })
+            .into_any_element();
+        let line = if let Some(err) = &self.ai.error {
+            Some(
+                div()
+                    .text_xs()
+                    .text_color(theme::removed(cx))
+                    .child(format!("⚠ {err}"))
+                    .into_any_element(),
+            )
+        } else if let Some((msg, name)) = &self.ai.filled
+            && *msg == self.draft.draft.message()
+        {
+            Some(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(
+                        div()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(format!("Written by {name}. Check it before you commit.")),
+                    )
+                    .when(self.ai.restore.is_some(), |d| {
+                        d.child(
+                            Button::new("ai-restore")
+                                .link()
+                                .xsmall()
+                                .label("Restore mine")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.restore_message(window, cx)
+                                })),
+                        )
+                    })
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+        (button, line)
     }
 
     // ------------------------------------------------------------- render
@@ -1500,6 +1773,7 @@ impl ChangesPane {
         let muted = theme.muted_foreground;
         let ctx = self.commit_context(cx);
         let state: ButtonState = button_state(&self.draft.draft, &ctx);
+        let (generate, generate_line) = self.render_generate(cx);
         let draft = &self.draft.draft;
         let (count, level) = summary_remaining(&draft.summary);
         let counter_color: Hsla = match level {
@@ -1592,10 +1866,12 @@ impl ChangesPane {
                 d.child(note(format!("Summary {hint} characters"), counter_color))
             })
             .child(Textarea::new(&self.description).aria_label("Commit description").small())
+            .when_some(generate_line, |d, line| d.child(line))
             .child(
                 h_flex()
                     .gap_4()
                     .flex_wrap()
+                    .items_center()
                     .text_sm()
                     .child(
                         Checkbox::new("amend")
@@ -1627,7 +1903,8 @@ impl ChangesPane {
                                 this.save_draft(cx);
                                 cx.notify();
                             })),
-                    ),
+                    )
+                    .child(generate),
             )
             .when_some(amend_note, |d, text| {
                 d.child(note(text, theme::modified(cx)))

@@ -17,7 +17,7 @@
 //! worktree directly and the live diff beside the chat shows the edits.
 
 pub mod acp;
-mod client;
+pub(crate) mod client;
 mod pane;
 
 pub use pane::{AgentChatPane, ChatEvent};

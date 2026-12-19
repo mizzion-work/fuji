@@ -11,8 +11,10 @@ CFG=$(mktemp -d); mkdir -p $CFG/fuji
 UI_FONT=${FUJI_UI_FONT:-Inter}; CODE_FONT=${FUJI_CODE_FONT:-Cascadia Mono}
 # Theme names for light / dark mode (Settings ▸ General); empty = Fuji's.
 LIGHT_THEME=${FUJI_LIGHT_THEME:-}; DARK_THEME=${FUJI_DARK_THEME:-}
+# FUJI_TERMINAL_JSON=file: start with that terminal.json (agents, commit_agents).
 # The in-app tour starts on its own once; FUJI_TOUR_SEEN=false shows it.
 TOUR_SEEN=${FUJI_TOUR_SEEN:-true}
+[ -n "$FUJI_TERMINAL_JSON" ] && cp "$FUJI_TERMINAL_JSON" $CFG/fuji/terminal.json
 printf '{"tour_seen":%s,"open_repos":["%s"],"active_tab":0,"theme":"%s","window":{"x":0,"y":0,"width":1600,"height":1000},"ui":{"general":{"ui_font":"%s","code_font":"%s","light_theme":"%s","dark_theme":"%s"}}}' "$TOUR_SEEN" "$REPO" "$THEME" "$UI_FONT" "$CODE_FONT" "$LIGHT_THEME" "$DARK_THEME" > $CFG/fuji/state.json
 cat > $CFG/run.sh <<INNER
 export XDG_CONFIG_HOME=$CFG WGPU_BACKEND=vulkan

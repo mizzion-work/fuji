@@ -24,6 +24,7 @@ mod changes_pane;
 mod chrome;
 mod cli;
 mod clone;
+mod commit_ai;
 mod commit_details;
 mod conflict_view;
 mod crash;

@@ -43,8 +43,8 @@ use crate::repo_view::RepoView;
 
 pub use panel::{TerminalPanel, worktree_label};
 pub use profiles::{
-    CursorStylePref, FONT_SIZES, SCROLLBACK_CHOICES, TerminalConfigStore, init_terminal_config,
-    terminal_config, update_terminal_config,
+    AgentProfile, CursorStylePref, FONT_SIZES, SCROLLBACK_CHOICES, TerminalConfigStore,
+    init_terminal_config, terminal_config, update_terminal_config,
 };
 pub use session::{login_shell, shell_argv};
 
