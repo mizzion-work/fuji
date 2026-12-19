@@ -33,7 +33,7 @@ export function Home() {
 function Hero() {
   return (
     <section className="relative">
-      <div className="sky hero-sky relative h-[max(640px,min(92vh,880px))] overflow-hidden">
+      <div className="sky hero-sky relative min-h-[max(640px,min(92vh,880px))] overflow-hidden">
         <PixelScene
           cols={300}
           rows={170}
@@ -42,7 +42,7 @@ function Hero() {
           className="hero-scene"
         />
         <div className="hero-wash pointer-events-none absolute inset-0" />
-        <div className="relative mx-auto max-w-6xl px-5 pt-28 sm:px-6 sm:pt-40">
+        <div className="relative mx-auto max-w-6xl px-5 hero-content pb-44 pt-28 sm:px-6 sm:pb-52 sm:pt-40">
           <div className="rise max-w-2xl">
             <p className="inline-flex flex-wrap items-center gap-x-2 gap-y-1 rounded-2xl border border-line bg-card/70 px-3 py-1 font-mono text-xs text-muted backdrop-blur sm:rounded-full">
               <span className="size-1.5 rounded-full bg-sun" />
@@ -54,7 +54,7 @@ function Hero() {
               <br />
               <span className="text-navy dark:text-[#9dbde0]">from the summit.</span>
             </h1>
-            <p className="mt-6 max-w-lg text-lg leading-relaxed text-muted">
+            <p className="mt-6 max-w-lg text-lg leading-relaxed text-ink">
               fuji is a native Git client for macOS, Linux and Windows. Give each coding agent its own worktree, chat
               with it and watch its diff as it works, then review, stage and land what it built, in one calm window.
             </p>
@@ -260,7 +260,7 @@ function Phone() {
               , end-to-end encrypted. Push notifications carry no code, repository names or questions.
             </div>
             <p className="mt-4 font-mono text-xs text-muted">
-              Preview · Android builds from source in <span className="text-ink">mobile/</span> · not in the app stores yet · iOS not built yet
+              Preview · build it from <span className="text-ink">mobile/</span> · not in the app stores yet
             </p>
           </Reveal>
           <Reveal>
@@ -512,7 +512,7 @@ function Stack() {
         ["Tailwind CSS v4", "This page's styles"],
         ["Cloudflare Pages", "Where gitfuji.dev lives"],
         ["GitHub Actions", "Builds for all three platforms"],
-        ["Homebrew, winget, AUR", "Packages beside the downloads"],
+        ["Homebrew and apt", "Package repositories beside the downloads"],
       ],
     },
   ];

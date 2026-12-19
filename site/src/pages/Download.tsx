@@ -127,6 +127,10 @@ $ brew install --cask mizzion-work/fuji/fuji`}</Code>
 $ echo "deb [arch=amd64 signed-by=/usr/share/keyrings/fuji.gpg] https://gitfuji.dev/apt stable main" \\
     | sudo tee /etc/apt/sources.list.d/fuji.list
 $ sudo apt update && sudo apt install fuji`}</Code>
+                <p className="mt-3 text-sm text-muted">
+                  Arch Linux (AUR): the <Mono>fuji-bin</Mono> package is temporarily unavailable. Use the AppImage or the{" "}
+                  <Mono>.tar.gz</Mono> for now.
+                </p>
                 <p className="mb-2 mt-4 text-muted">Or with a downloaded file:</p>
                 <Code>{`# AppImage: one file, updates itself
 $ chmod +x Fuji-${v}-linux-x86_64.AppImage
@@ -204,11 +208,11 @@ $ yama ~/path/to/repo    # press ? for every key`}</Code>
             <Block id="phone" title="Phone app (preview)">
               <p className="text-muted">
                 The companion app shows your agents' worktrees, answers their questions and reviews diffs while you're
-                away. It isn't in the App Store or Play Store yet: build it for Android from <Mono>mobile/</Mono> with{" "}
+                away. It isn't in the App Store or Play Store yet: build it from <Mono>mobile/</Mono> with{" "}
                 <a href="https://nsh.dev" className="underline decoration-line underline-offset-4 hover:text-ink">
                   Native Shell
                 </a>{" "}
-                0.10. It hasn't been built for iOS yet.
+                0.10 (Android below; iOS needs a Mac with Xcode, see mobile/README.md).
               </p>
               <Code>{`# 1. build the Android app (needs the Android SDK and NDK)
 $ cd fuji/mobile

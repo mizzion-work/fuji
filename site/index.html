@@ -16,6 +16,17 @@
       // Pick the theme before first paint so the page never flashes the wrong sky.
       (function () {
         document.documentElement.classList.add("js");
+        // The visitor's computer, for the download buttons (CSS shows the matching one).
+        try {
+          var n = navigator, d = n.userAgentData || {};
+          var h = ((d.platform || "") + " " + (n.platform || "") + " " + n.userAgent).toLowerCase();
+          var os = "";
+          if (d.mobile || /android|iphone|ipad|ipod|mobile/.test(h) || (h.indexOf("mac") >= 0 && n.maxTouchPoints > 1)) os = "phone";
+          else if (h.indexOf("win") >= 0) os = "windows";
+          else if (h.indexOf("mac") >= 0) os = "macos";
+          else if (/linux|x11|cros/.test(h)) os = "linux";
+          if (os) document.documentElement.setAttribute("data-os", os);
+        } catch (e) {}
         try {
           var s = localStorage.getItem("fuji-theme");
           var dark = s ? s === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;

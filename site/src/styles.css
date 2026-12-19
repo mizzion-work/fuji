@@ -168,11 +168,14 @@ body {
   height: 100%;
 }
 .hero-wash {
-  background: radial-gradient(
-    ellipse 60% 70% at 22% 42%,
-    color-mix(in srgb, var(--bg) 82%, transparent) 0%,
-    color-mix(in srgb, var(--bg) 55%, transparent) 45%,
-    transparent 75%
+  /* A solid band of the page colour behind the text, fading out before the
+     mountain, so the words never sit on the dithered art. */
+  background: linear-gradient(
+    90deg,
+    color-mix(in srgb, var(--bg) 94%, transparent) 0%,
+    color-mix(in srgb, var(--bg) 90%, transparent) 40%,
+    color-mix(in srgb, var(--bg) 55%, transparent) 56%,
+    transparent 70%
   );
 }
 .hero-wash-center {
@@ -184,11 +187,13 @@ body {
 }
 @media (max-width: 640px) {
   .hero-sky {
-    height: auto !important;
+    min-height: auto !important;
+  }
+  .hero-content {
     padding-bottom: 280px;
   }
   .hero-wash {
-    background: linear-gradient(180deg, color-mix(in srgb, var(--bg) 80%, transparent) 0%, color-mix(in srgb, var(--bg) 60%, transparent) 60%, transparent 85%);
+    background: linear-gradient(180deg, color-mix(in srgb, var(--bg) 92%, transparent) 0%, color-mix(in srgb, var(--bg) 85%, transparent) 70%, transparent 92%);
   }
 }
 
@@ -275,4 +280,24 @@ body {
    so nothing pushes the page wider than a phone screen. */
 :where(.grid) > * {
   min-width: 0;
+}
+
+/* Download buttons: the inline script in <head> sets html[data-os] before
+   first paint; show the variant for that computer, or equal buttons when
+   there is no guess (phones, no JS). */
+.dl-guess {
+  display: none;
+}
+.dl-none {
+  display: flex;
+}
+html[data-os="macos"] .dl-for-macos,
+html[data-os="windows"] .dl-for-windows,
+html[data-os="linux"] .dl-for-linux {
+  display: flex;
+}
+html[data-os="macos"] .dl-none,
+html[data-os="windows"] .dl-none,
+html[data-os="linux"] .dl-none {
+  display: none;
 }

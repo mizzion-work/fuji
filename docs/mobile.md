@@ -95,6 +95,6 @@ notifications.
 - Fuji's side: built and tested on Linux (pairing from the QR code on screen,
   the board over iroh, answers, comments, verdicts). Not yet run on a Mac or
   Windows.
-- Phone app: `nsh test` passes and an Android APK builds; not yet run on a
-  phone or emulator. iOS not built yet (needs a Mac with Xcode).
+- Phone app: `nsh test` passes, and the Android APK runs on a phone (pairing
+  by pasting the code works). iOS builds need a Mac with Xcode.
 - Push relay: unit tests pass; not deployed.

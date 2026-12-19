@@ -145,7 +145,7 @@ brew install --cask mizzion-work/fuji/fuji
 ```
 
 คำสั่งนี้ติดตั้ง `Fuji.app` และใส่คำสั่ง `fuji` กับ `yama` ไว้ใน `PATH` fuji อัปเดตตัวเองได้ `brew upgrade` จึงข้ามมันไป
-เว้นแต่จะใส่ `--greedy` manifest ของ winget และ AUR อยู่ใน [packaging/](packaging/README.md)
+เว้นแต่จะใส่ `--greedy` ไฟล์สำหรับ package manager อื่นอยู่ใน [packaging/](packaging/README.md)
 
 **apt (Debian, Ubuntu)**
 
@@ -156,6 +156,8 @@ sudo apt update && sudo apt install fuji
 ```
 
 คำสั่งนี้เพิ่ม apt repository ของ fuji ที่ sign ไว้ `apt upgrade` จึงอัปเดต fuji ให้เอง
+
+**AUR (Arch Linux):** package `fuji-bin` ใช้ไม่ได้ชั่วคราว ระหว่างนี้ใช้ AppImage หรือ `.tar.gz` แทน
 
 ทุกไฟล์ดาวน์โหลดมี `yama` มาด้วย **Settings ▸ General ▸ Install Command Line Tools** จะใส่ launcher ของ `fuji` และ `yama`
 ไว้ใน `/usr/local/bin` (macOS) หรือ `~/.local/bin` (Linux) ส่วน Windows ใช้ตัวเลือก **Add fuji to PATH** ของ installer ได้ทั้งคู่
@@ -362,8 +364,8 @@ review, inbox รวม worktree ของทุก agent, ตอบคำถา
 และ review diff พร้อม comment รายบรรทัด, Approve และ Request changes ส่วนการ land ยังทำบนคอมพิวเตอร์
 
 เปิด **Settings ▸ Mobile ▸ Phone access** กด **Pair a Phone** แล้วสแกน QR code หรือวาง code fuji กับมือถือคุยกันตรง ๆ
-ผ่าน iroh เข้ารหัส end-to-end ไม่ต้องมี account ตอนนี้แอปยังเป็น preview: build สำหรับ Android ได้จาก `mobile/`
-ยังไม่อยู่ใน app store และยังไม่ได้ build สำหรับ iOS รายละเอียดและสถานะ: [docs/mobile.md](docs/mobile.md)
+ผ่าน iroh เข้ารหัส end-to-end ไม่ต้องมี account ตอนนี้แอปยังเป็น preview: build เองได้จาก `mobile/`
+และยังไม่อยู่ใน app store รายละเอียดและสถานะ: [docs/mobile.md](docs/mobile.md)
 
 ### git difftool และ mergetool
 

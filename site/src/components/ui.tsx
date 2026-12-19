@@ -144,20 +144,15 @@ export function Nav() {
 }
 
 /**
- * The visitor's desktop platform, guessed from the browser after the page
- * loads. null = no guess: the prerendered HTML, and phones and tablets,
- * which can't run fuji themselves.
+ * The visitor's desktop platform, as the inline script in each page's <head>
+ * guessed it before first paint (html[data-os]). null = no guess: the
+ * prerendered HTML, and phones and tablets, which can't run fuji themselves.
  */
 export function usePlatform(): PlatformId | null {
   const [p, setP] = useState<PlatformId | null>(null);
   useEffect(() => {
-    const nav = navigator as Navigator & { userAgentData?: { platform?: string; mobile?: boolean } };
-    const hint = `${nav.userAgentData?.platform ?? ""} ${navigator.platform} ${navigator.userAgent}`.toLowerCase();
-    const touchMac = hint.includes("mac") && navigator.maxTouchPoints > 1; // iPadOS says "Macintosh"
-    if (nav.userAgentData?.mobile || /android|iphone|ipad|ipod|mobile/.test(hint) || touchMac) setP(null);
-    else if (hint.includes("win")) setP("windows");
-    else if (hint.includes("mac")) setP("macos");
-    else if (hint.includes("linux") || hint.includes("x11") || hint.includes("cros")) setP("linux");
+    const os = document.documentElement.getAttribute("data-os");
+    setP(os === "macos" || os === "windows" || os === "linux" ? os : null);
   }, []);
   return p;
 }
@@ -224,31 +219,47 @@ const secondary =
 
 /**
  * The main download: one big button for the visitor's computer and a button
- * for each other platform. With no guess (phones, tablets, the prerendered
- * page) the three platforms get equal buttons.
+ * for each other platform. Every variant is in the prerendered HTML and CSS
+ * shows the one that matches html[data-os] (set before first paint), so the
+ * label is right from the first frame. With no guess (phones, tablets, no
+ * JS) the three platforms get equal buttons named only by platform.
  */
 export function DownloadButton({ big = false, center = false }: { big?: boolean; center?: boolean }) {
-  const guessed = usePlatform();
-  const others = platformOrder.filter((id) => id !== guessed);
   const size = big ? "px-5 py-3 text-[15px]" : "px-4 py-2.5 text-sm";
+  const row = `grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap ${center ? "sm:justify-center" : ""}`;
   return (
     <div className={`flex w-full max-w-xl flex-col gap-3 ${center ? "items-center" : "items-start"}`}>
-      {guessed && (
-        <a href={downloadHref(guessed)} className={`${primary} ${big ? "px-7 py-4 text-lg" : "px-6 py-3"} max-sm:w-full`}>
-          <PlatformIcon id={guessed} className={big ? "size-5" : "size-4"} />
-          Download for {site.platforms[guessed].name}
-          <span aria-hidden="true" className="transition group-hover:translate-x-0.5">
-            →
-          </span>
-        </a>
-      )}
-      <div className={`grid w-full gap-2 sm:flex sm:w-auto sm:flex-wrap ${center ? "sm:justify-center" : ""} ${guessed ? "grid-cols-2" : "grid-cols-1"}`}>
-        {others.map((id) => (
-          <a key={id} href={downloadHref(id)} className={guessed ? `${secondary} ${size}` : `${primary} ${size}`}>
-            <PlatformIcon id={id} className="size-4" />
-            {guessed ? site.platforms[id].name : `Download for ${site.platforms[id].name}`}
+      {platformOrder.map((id) => (
+        <div key={id} className={`dl-guess dl-for-${id} w-full flex-col gap-3 ${center ? "items-center" : "items-start"}`}>
+          <a href={downloadHref(id)} className={`${primary} ${big ? "px-7 py-4 text-lg" : "px-6 py-3"} max-sm:w-full`}>
+            <PlatformIcon id={id} className={big ? "size-5" : "size-4"} />
+            Download for {site.platforms[id].name}
+            <span aria-hidden="true" className="transition group-hover:translate-x-0.5">
+              →
+            </span>
           </a>
-        ))}
+          <div className={row}>
+            {platformOrder
+              .filter((o) => o !== id)
+              .map((o) => (
+                <a key={o} href={downloadHref(o)} className={`${secondary} ${size}`}>
+                  <PlatformIcon id={o} className="size-4" />
+                  {site.platforms[o].name}
+                </a>
+              ))}
+          </div>
+        </div>
+      ))}
+      <div className={`dl-none w-full flex-col gap-2 ${center ? "items-center" : "items-start"}`}>
+        <span className="pl-1 text-sm text-muted">fuji runs on your computer. Pick yours:</span>
+        <div className={`grid w-full grid-cols-1 gap-2 sm:flex sm:w-auto sm:flex-wrap ${center ? "sm:justify-center" : ""}`}>
+          {platformOrder.map((id) => (
+            <a key={id} href={downloadHref(id)} className={`${primary} ${size}`}>
+              <PlatformIcon id={id} className="size-4" />
+              {site.platforms[id].name}
+            </a>
+          ))}
+        </div>
       </div>
       <span className="pl-1 font-mono text-xs text-muted">
         {platformOrder.some(hasDownload) ? `v${site.version} · free` : "Build it from source"}

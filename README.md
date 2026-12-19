@@ -145,7 +145,7 @@ brew install --cask mizzion-work/fuji/fuji
 ```
 
 This installs `Fuji.app` and puts the `fuji` and `yama` commands on your `PATH`. fuji updates itself, so `brew upgrade`
-skips it unless you add `--greedy`. Manifests for winget and the AUR are in [packaging/](packaging/README.md).
+skips it unless you add `--greedy`. Package files for other package managers are in [packaging/](packaging/README.md).
 
 **apt (Debian, Ubuntu)**
 
@@ -156,6 +156,8 @@ sudo apt update && sudo apt install fuji
 ```
 
 This adds fuji's signed apt repository, so `apt upgrade` keeps fuji current.
+
+**AUR (Arch Linux):** the `fuji-bin` package is temporarily unavailable. Use the AppImage or `.tar.gz` for now.
 
 Every download includes `yama`. **Settings ▸ General ▸ Install Command Line Tools** puts `fuji` and `yama` launchers in
 `/usr/local/bin` (macOS) or `~/.local/bin` (Linux); on Windows, the installer's **Add fuji to PATH** option covers both.
@@ -367,8 +369,8 @@ blocked or ready for review, an inbox of every agent's worktree, answers to bloc
 tool `get_answers`), and diff review with line comments, Approve and Request changes. Landing stays on the computer.
 
 Turn on **Settings ▸ Mobile ▸ Phone access**, click **Pair a Phone**, and scan the QR code or paste the code. fuji and
-the phone talk directly over iroh, end-to-end encrypted, with no account. The app is a preview: it builds for Android
-from `mobile/`, isn't in the app stores yet, and hasn't been built for iOS. Details and status: [docs/mobile.md](docs/mobile.md).
+the phone talk directly over iroh, end-to-end encrypted, with no account. The app is a preview: build it from `mobile/`;
+it isn't in the app stores yet. Details and status: [docs/mobile.md](docs/mobile.md).
 
 ### git difftool and mergetool
 
