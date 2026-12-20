@@ -344,11 +344,23 @@ impl TerminalPanel {
             if i == self.active {
                 active = out.len();
             }
+            // An agent typed into a plain shell: keep where it runs, so the
+            // shell comes back there with the agent resumed in it.
+            let typed = if tab.launcher.is_none() {
+                view.session().foreground_agent()
+            } else {
+                None
+            };
+            let cwd = typed
+                .as_ref()
+                .and_then(|(_, cwd)| cwd.clone())
+                .unwrap_or_else(|| view.session().cwd().to_path_buf());
             out.push(crate::resume::SavedTerminal {
                 name: tab.name.clone(),
-                cwd: view.session().cwd().to_path_buf(),
+                cwd,
                 launcher: tab.launcher.clone(),
                 agent_session: view.session().agent_session_id(),
+                foreground: typed.map(|(program, _)| program.to_string()),
             });
         }
         (out, active)
@@ -360,7 +372,24 @@ impl TerminalPanel {
         self.tabs
             .iter()
             .filter(|t| t.view.read(cx).has_running_program())
-            .map(|t| self.label(t, cx))
+            .map(|t| {
+                // An agent typed into a shell is named as that agent.
+                let typed = (t.launcher.is_none())
+                    .then(|| t.view.read(cx).session().foreground_agent())
+                    .flatten();
+                match typed {
+                    Some((program, cwd)) => {
+                        let cwd =
+                            cwd.unwrap_or_else(|| t.view.read(cx).session().cwd().to_path_buf());
+                        format!(
+                            "{} · {}",
+                            super::procinfo::agent_label(program),
+                            worktree_label(&self.worktrees, &cwd)
+                        )
+                    }
+                    None => self.label(t, cx),
+                }
+            })
             .collect()
     }
 
@@ -379,9 +408,17 @@ impl TerminalPanel {
             .launcher
             .as_deref()
             .and_then(|l| super::agent_events::resume_command(l, saved.agent_session.as_deref()));
-        let resumes = resumed.is_some();
+        // An agent typed into a shell: the shell comes back and gets the
+        // agent's resume command typed in, as the user had it.
+        let typed = saved.launcher.is_none().then_some(()).and(
+            saved
+                .foreground
+                .as_deref()
+                .and_then(|p| super::agent_events::resume_command(p, None)),
+        );
+        let resumes = resumed.is_some() || typed.is_some();
         let run = resumed.or_else(|| saved.launcher.clone());
-        self.open_with(
+        let view = self.open_with(
             cwd,
             run,
             saved.launcher.clone(),
@@ -389,6 +426,11 @@ impl TerminalPanel {
             window,
             cx,
         );
+        if let (Some(view), Some(cmd)) = (view, typed) {
+            view.read(cx)
+                .session()
+                .input(format!("{cmd}\r").into_bytes());
+        }
         resumes
     }
 

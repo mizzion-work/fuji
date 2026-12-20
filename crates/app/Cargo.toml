@@ -57,6 +57,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
+# What a shell tab runs in its foreground (terminal/procinfo.rs).
+libc = "0.2"
 # Dock icon for the unbundled binary (src/app_icon.rs) and the menu bar item
 # (src/menubar, GPUI has no API for it). GPUI already pulls these in on macOS.
 objc2 = "0.6"

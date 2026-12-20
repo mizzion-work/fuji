@@ -37,11 +37,23 @@ pub struct SavedTerminal {
     pub launcher: Option<String>,
     /// The agent's conversation id, when it reported one.
     pub agent_session: Option<String>,
+    /// An agent typed into this shell (`claude`), not started from a
+    /// launcher: the shell comes back with its resume command typed in.
+    pub foreground: Option<String>,
 }
 
 impl SavedTerminal {
     pub fn is_agent(&self) -> bool {
-        self.launcher.is_some()
+        self.launcher.is_some() || self.foreground.is_some()
+    }
+
+    /// The agent's name for the resume bar: the launcher's, or the typed
+    /// agent's ("Claude Code").
+    pub fn agent_label(&self) -> String {
+        match (&self.launcher, &self.foreground) {
+            (None, Some(program)) => crate::terminal::agent_label(program).to_string(),
+            _ => self.name.clone(),
+        }
     }
 }
 
@@ -87,9 +99,10 @@ impl RepoSession {
         // Agents by name, each once with a count when it ran in several tabs.
         let mut agents: Vec<(String, usize)> = Vec::new();
         for t in self.terminals.iter().filter(|t| t.is_agent()) {
-            match agents.iter_mut().find(|(n, _)| *n == t.name) {
+            let label = t.agent_label();
+            match agents.iter_mut().find(|(n, _)| *n == label) {
                 Some((_, n)) => *n += 1,
-                None => agents.push((t.name.clone(), 1)),
+                None => agents.push((label, 1)),
             }
         }
         for (name, n) in agents {
@@ -173,6 +186,7 @@ mod tests {
             cwd: "/r".into(),
             launcher: launcher.map(str::to_string),
             agent_session: None,
+            foreground: None,
         }
     }
 
@@ -191,6 +205,10 @@ mod tests {
         assert_eq!(s.summary(), "2× Claude Code, Codex and 2 terminals");
         s.terminals.truncate(2);
         assert_eq!(s.summary(), "Claude Code and 1 terminal");
+        // An agent typed into a shell counts as that agent.
+        s.terminals[1].foreground = Some("codex".into());
+        assert_eq!(s.summary(), "Claude Code and Codex");
+        s.terminals[1].foreground = None;
         s.chat = Some(SavedChat {
             agent: "Codex".into(),
             ..Default::default()

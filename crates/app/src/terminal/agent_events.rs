@@ -238,7 +238,8 @@ const EVENT_SCRIPT: &str = "#!/bin/sh\n\
 # fuji: tells a fuji terminal tab what its agent is doing.\n\
 # Does nothing outside fuji (FUJI_AGENT_EVENTS is unset there).\n\
 [ -n \"$FUJI_AGENT_EVENTS\" ] || exit 0\n\
-sid=$(head -c 65536 | tr -d '\\n' | sed -n 's/.*\"session_id\"[[:space:]]*:[[:space:]]*\"\\([0-9A-Za-z_-]*\\)\".*/\\1/p')\n\
+sid=''\n\
+[ -t 0 ] || sid=$(head -c 65536 | tr -d '\\n' | sed -n 's/.*\"session_id\"[[:space:]]*:[[:space:]]*\"\\([0-9A-Za-z_-]*\\)\".*/\\1/p')\n\
 [ -n \"$sid\" ] && printf 'session %s\\n' \"$sid\" >> \"$FUJI_AGENT_EVENTS\"\n\
 printf '%s\\n' \"$1\" >> \"$FUJI_AGENT_EVENTS\"\n";
 
@@ -492,7 +493,10 @@ mod tests {
         std::fs::write(&events, "").unwrap();
         let run = |env: Option<&Path>, arg: &str| {
             let mut c = std::process::Command::new("sh");
-            c.arg(&script).arg(arg).env_remove("FUJI_AGENT_EVENTS");
+            c.arg(&script)
+                .arg(arg)
+                .env_remove("FUJI_AGENT_EVENTS")
+                .stdin(std::process::Stdio::null());
             if let Some(p) = env {
                 c.env("FUJI_AGENT_EVENTS", p);
             }

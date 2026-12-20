@@ -410,6 +410,28 @@ impl TerminalSession {
         self.foreground_job()
     }
 
+    /// An agent the user started by typing it into this shell (`claude`,
+    /// `codex`, `gemini`): its program and the folder it runs in.
+    #[cfg(unix)]
+    pub fn foreground_agent(&self) -> Option<(&'static str, Option<PathBuf>)> {
+        if self.exit().is_some() || self.spec.command.is_some() {
+            return None;
+        }
+        let pgid = self.master.lock().process_group_leader()?;
+        if pgid <= 0 || Some(pgid as u32) == self.pid {
+            return None;
+        }
+        let info = super::procinfo::info(pgid as u32)?;
+        let program = super::procinfo::agent_program(&info.argv)?;
+        Some((program, info.cwd))
+    }
+
+    /// Windows has no foreground process group to ask about.
+    #[cfg(not(unix))]
+    pub fn foreground_agent(&self) -> Option<(&'static str, Option<PathBuf>)> {
+        None
+    }
+
     /// Whether the shell has handed the terminal to another process group.
     #[cfg(unix)]
     fn foreground_job(&self) -> bool {
