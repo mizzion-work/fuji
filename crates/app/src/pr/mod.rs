@@ -1666,10 +1666,13 @@ impl PullRequestsPane {
                     this.set_filter(*f, cx);
                 }
             }));
+        // Room above the two-line repo name, so it doesn't sit on the
+        // pane's top edge (the Islands card border).
         let header = v_flex()
             .flex_none()
             .gap_2()
             .px(theme::PAD_X)
+            .pt_1p5()
             .pb_2()
             .border_b_1()
             .border_color(theme::hairline(cx))

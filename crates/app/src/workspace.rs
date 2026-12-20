@@ -2258,7 +2258,11 @@ impl Render for Workspace {
                         .child(crate::tour::anchor(crate::tour::Anchor::Tabs)),
                 )
                 .child(if self.welcome_active {
-                    div().flex_1().min_h_0().child(self.render_empty(cx))
+                    // Islands: a card a gap under the tabs, like a repo
+                    // tab's toolbar and panes.
+                    let empty = self.render_empty(cx).into_any_element();
+                    crate::pane_style::frame(div().flex_1().min_h_0(), cx)
+                        .child(crate::pane_style::pane(empty, cx))
                 } else {
                     div().flex_1().min_h_0().child(tab.view.clone())
                 })
