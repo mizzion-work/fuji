@@ -1,6 +1,6 @@
 pkgbase = fuji-bin
 	pkgdesc = Git client for reviewing and landing the worktrees your agents work in (GUI and terminal)
-	pkgver = 2.1.1
+	pkgver = 2.1.2
 	pkgrel = 1
 	url = https://github.com/mizzion-work/fuji
 	arch = x86_64
@@ -21,7 +21,7 @@ pkgbase = fuji-bin
 	conflicts = yama
 	options = !strip
 	options = !debug
-	source = fuji-bin-2.1.1.tar.gz::https://github.com/mizzion-work/fuji/releases/download/v2.1.1/Fuji-2.1.1-linux-x86_64.tar.gz
-	sha256sums = 347ede01618853fc467f83b6113d898828347cf97473f66bd1c336447f129820
+	source = fuji-bin-2.1.2.tar.gz::https://github.com/mizzion-work/fuji/releases/download/v2.1.2/Fuji-2.1.2-linux-x86_64.tar.gz
+	sha256sums = 581c2c5cd4c84c9cb06d1666e27960cbc06cbe0d536de3a003e143fee54aa0d4
 
 pkgname = fuji-bin
