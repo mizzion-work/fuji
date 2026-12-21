@@ -44,6 +44,14 @@ Rows are grouped by state, most urgent first:
 
 Each row also shows priority (bars, `!` for urgent), the estimate in points, who it's assigned to (a round avatar for a person, a square one for an agent), up to two labels, the branch, `⚠ n` files that would conflict with the base, `✎ n` uncommitted files, open comments, CI (`✓` passed, `✕` failed, `●` running, from GitHub checks once the branch is pushed; hover for the name), `+added −removed`, `↑ahead ↓behind`, the age of the last commit or report, and a dot when there's something you haven't seen. States use glyphs and letters, not only colour.
 
+When an agent in one of Fuji's terminal tabs or in the agent chat works in a row's worktree, the row (and its card) also shows `? needs you` while it asks a question or for a permission, and `✓ done` after its turn ends until you look. Click it to go to that agent.
+
+### Agent notifications
+
+Fuji notifies when an agent asks for something or finishes its turn and you aren't looking at it: Claude Code with Fuji's hooks, Codex and other tools that send terminal notifications (`OSC 9` / `OSC 777`), and every agent in the agent chat (a permission request, or the end of a turn). It's a toast in the window and, while Fuji is in the background, a system notification (Notification Center on macOS, the desktop's notification daemon on Linux, a toast on Windows). Clicking either one brings Fuji forward on that repository and shows the agent: its terminal tab, or the chat. The repository's tab shows `?` or `✓` too.
+
+**Settings ▸ Terminal ▸ Notifications** turns each kind on or off (an agent needs you, an agent finished), and **Also on your phone** sends them to paired phones over the phone link ([mobile.md](mobile.md)). On macOS, system notifications need Fuji.app (the first one asks for permission); `cargo run` falls back to `osascript`, which can't be clicked through.
+
 **V** switches between the list and columns (one column per state). **Space** or a click opens the side panel with the agent's last report, properties, notes, commits and the activity log.
 
 ## Plan: assignees, estimates and cycles

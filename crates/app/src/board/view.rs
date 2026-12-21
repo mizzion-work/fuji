@@ -926,6 +926,7 @@ impl WorktreeBoard {
                     .when(row.unread, |d| d.font_weight(FontWeight::SEMIBOLD))
                     .child(row.title.clone()),
             )
+            .children(self.agent_chip(row, cx))
             .children(row.labels.iter().take(2).map(|l| label_chip(l, cx)))
             .child(
                 mono(
@@ -1077,6 +1078,46 @@ impl WorktreeBoard {
             .into_any_element()
     }
 
+    /// "? needs you" / "✓ done" for an agent working in the row's
+    /// worktree (in a Fuji terminal or the agent chat); clicking shows it.
+    fn agent_chip(&self, row: &Row, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let path = &row.entry.as_ref()?.worktree.path;
+        let rv = self.repo_view.read(cx);
+        let all = rv.agent_attention();
+        if all.is_empty() {
+            return None;
+        }
+        let worktrees: Vec<&std::path::Path> =
+            rv.model().worktrees.iter().map(|w| w.path.as_path()).collect();
+        let found = crate::agent_alerts::for_worktree(all, path, &worktrees)?;
+        let (kind, target) = (found.kind, found.target);
+        let color = match kind {
+            crate::agent_alerts::AlertKind::NeedsYou => theme::modified(cx),
+            crate::agent_alerts::AlertKind::Finished => theme::accent(cx),
+        };
+        Some(
+            div()
+                .id(SharedString::from(format!("bagent-{}", row.key)))
+                .flex_none()
+                .px_1()
+                .rounded(px(3.))
+                .border_1()
+                .border_color(color.opacity(0.6))
+                .text_xs()
+                .text_color(color)
+                .child(format!("{} {}", kind.glyph(), kind.word()))
+                .tooltip(|window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("Show this agent").build(window, cx)
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.repo_view
+                        .update(cx, |rv, cx| rv.show_agent(target, window, cx));
+                }))
+                .into_any_element(),
+        )
+    }
+
     fn render_card(&self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.theme().clone();
         let selected = self.selected.as_deref() == Some(row.key.as_str());
@@ -1112,6 +1153,7 @@ impl WorktreeBoard {
                     .text_xs()
                     .text_color(t.muted_foreground)
                     .child(mono(row.key.clone(), cx).flex_1().min_w_0().truncate())
+                    .children(self.agent_chip(row, cx))
                     .child(estimate_box(row.estimate, cx))
                     .child(priority_icon(row.priority, cx))
                     .when(row.assignee.is_some(), |d| d.child(self.assignee_avatar(row, cx)))

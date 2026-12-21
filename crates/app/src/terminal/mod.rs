@@ -42,7 +42,7 @@ use gpui_kit::{Context, Div, Entity, InteractiveElement as _, KeyBinding, Window
 use crate::actions::CommandEntry;
 use crate::repo_view::RepoView;
 
-pub use panel::{TerminalPanel, worktree_label};
+pub use panel::{PanelEvent, TerminalPanel, worktree_label, worktree_root};
 pub use procinfo::agent_label;
 pub use profiles::{
     AgentProfile, CursorStylePref, FONT_SIZES, SCROLLBACK_CHOICES, TerminalConfigStore,

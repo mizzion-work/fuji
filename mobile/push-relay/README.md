@@ -7,12 +7,13 @@ Google push credentials; this Worker does.
 ## What it sees, and what it doesn't
 
 - **Sees:** your phone's push token (only inside an encrypted handle), the
-  platform (iOS or Android), and one of two kinds: `needs_input` or
-  `in_review`.
+  platform (iOS or Android), and one of three kinds: `needs_input`,
+  `in_review` or `agent_done`.
 - **Never sees:** repo names, branch or worktree names, titles, code, or
   anything else about your work. The Mac sends only `{handle, kind}`.
-- **Sends:** exactly one of two texts, titled "fuji":
-  "An agent needs your answer" or "Work is ready for review".
+- **Sends:** exactly one of three texts, titled "fuji":
+  "An agent needs your answer", "Work is ready for review" or "An agent
+  finished".
 - **Stores:** nothing. No KV, no D1. The handle is the token and platform
   sealed with AES-256-GCM under `HANDLE_KEY`, so the Worker can open it
   again without a database. Rotating `HANDLE_KEY` invalidates every handle
@@ -23,7 +24,7 @@ Google push credentials; this Worker does.
 | Request | Body | Response |
 | --- | --- | --- |
 | `POST /v1/register` | `{"platform":"ios"\|"android","token":"…"}` | `200 {"handle":"…"}` |
-| `POST /v1/ping` | `{"handle":"…","kind":"needs_input"\|"in_review"}` | `202` |
+| `POST /v1/ping` | `{"handle":"…","kind":"needs_input"\|"in_review"\|"agent_done"}` | `202` |
 | `GET /` | | `fuji push relay` |
 
 Errors: `400` bad input or bad handle, `410` the device token is dead

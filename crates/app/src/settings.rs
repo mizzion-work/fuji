@@ -1230,6 +1230,15 @@ impl SettingsView {
                 cx,
             ),
             switch_row(
+                "notify-phone",
+                "Also on your phone",
+                "Paired phones get these two as well (Settings ▸ Mobile). Clicking a \
+                 notification here shows that agent.",
+                g.notify_agents_on_phone,
+                |on, cx| update_ui_prefs(cx, |p| p.general.notify_agents_on_phone = on),
+                cx,
+            ),
+            switch_row(
                 "notify-commits",
                 "Commits and pushes in the background",
                 "Something other than Fuji committed or pushed in a repository \

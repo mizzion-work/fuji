@@ -28,6 +28,7 @@ use super::{
     ShowAgents, ToggleAgentChat, ToggleAgentSplit,
 };
 use crate::actions::ToggleTerminal;
+use crate::agent_alerts::{AgentAlert, AgentAttention, AgentTarget, AlertKind};
 use crate::icons::IconName;
 use crate::repo_view::{RepoEvent, RepoView};
 
@@ -60,6 +61,11 @@ fn owning_worktree(worktrees: &[Worktree], cwd: &Path) -> Option<PathBuf> {
         .filter(|w| cwd.starts_with(&w.path))
         .max_by_key(|w| w.path.components().count())
         .map(|w| w.path.clone())
+}
+
+/// The worktree that contains `cwd` (the deepest one), else `cwd`.
+pub fn worktree_root(worktrees: &[Worktree], cwd: &Path) -> PathBuf {
+    owning_worktree(worktrees, cwd).unwrap_or_else(|| cwd.to_path_buf())
 }
 
 /// Colour hint for a status (always shown with its glyph and word).
@@ -122,6 +128,15 @@ fn view_options(cfg: &TerminalConfig, cx: &App) -> ViewOptions {
         cursor_blink: cfg.cursor_blink,
     }
 }
+
+/// What the panel tells its repository tab.
+#[derive(Debug, Clone)]
+pub enum PanelEvent {
+    /// A tab's agent needs the user or finished, out of their sight.
+    Alert(AgentAlert),
+}
+
+impl gpui_kit::EventEmitter<PanelEvent> for TerminalPanel {}
 
 pub struct TerminalPanel {
     focus_handle: FocusHandle,
@@ -357,8 +372,8 @@ impl TerminalPanel {
         }
     }
 
-    /// Reads what each tab's agent said and tells the user about questions
-    /// and finished turns in tabs they are not looking at.
+    /// Reads what each tab's agent said and reports questions and finished
+    /// turns in tabs the user is not looking at ([`PanelEvent::Alert`]).
     fn poll_agents(&mut self, cx: &mut Context<Self>) {
         let mut notes = Vec::new();
         for tab in &self.tabs {
@@ -370,40 +385,74 @@ impl TerminalPanel {
         if notes.is_empty() {
             return;
         }
-        let general = crate::state::ui_prefs(cx).general;
-        let labels: Vec<(u64, String, FocusHandle)> = self
+        let tabs: Vec<(u64, String, PathBuf, FocusHandle)> = self
             .tabs
             .iter()
-            .map(|t| (t.id, self.label(t, cx), t.view.focus_handle(cx)))
+            .map(|t| {
+                let cwd = t.view.read(cx).session().cwd().to_path_buf();
+                (t.id, t.name.clone(), cwd, t.view.focus_handle(cx))
+            })
             .collect();
-        let _ = cx.update_window(self.window, |_, window, cx| {
+        let worktrees = self.worktrees.clone();
+        let mut alerts = Vec::new();
+        let _ = cx.update_window(self.window, |_, window, _| {
             for (id, signal) in notes {
-                let Some((_, label, focus)) = labels.iter().find(|(i, _, _)| *i == id) else {
+                let Some((_, agent, cwd, focus)) = tabs.iter().find(|(i, ..)| *i == id) else {
                     continue;
                 };
                 // Looking at it already: nothing to say.
                 if window.is_window_active() && focus.is_focused(window) {
                     continue;
                 }
-                let (wanted, title, fallback) = match &signal {
-                    AgentSignal::NeedsYou(text) => {
-                        (general.notify_agent_needs_you, "An agent needs you", text)
-                    }
-                    AgentSignal::Finished(text) => {
-                        (general.notify_agent_finished, "An agent finished", text)
-                    }
+                let (kind, text) = match signal {
+                    AgentSignal::NeedsYou(text) => (AlertKind::NeedsYou, text),
+                    AgentSignal::Finished(text) => (AlertKind::Finished, text),
                     AgentSignal::Working => continue,
                 };
-                if !wanted {
-                    continue;
-                }
-                let body = match fallback {
-                    Some(t) => format!("{label}: {t}"),
-                    None => label.clone(),
-                };
-                crate::notify::notify(title, &body, window, cx);
+                alerts.push(AgentAlert {
+                    kind,
+                    target: AgentTarget::Terminal(id),
+                    agent: agent.clone(),
+                    worktree: worktree_root(&worktrees, cwd),
+                    place: worktree_label(&worktrees, cwd),
+                    text,
+                });
             }
         });
+        for alert in alerts {
+            cx.emit(PanelEvent::Alert(alert));
+        }
+    }
+
+    /// Agents that wait for the user or finished unseen, by tab.
+    pub fn attention(&self, cx: &App) -> Vec<AgentAttention> {
+        self.tabs
+            .iter()
+            .filter_map(|t| {
+                let view = t.view.read(cx);
+                let kind = match view.status() {
+                    TabStatus::NeedsYou => AlertKind::NeedsYou,
+                    TabStatus::Done => AlertKind::Finished,
+                    _ => return None,
+                };
+                Some(AgentAttention {
+                    kind,
+                    target: AgentTarget::Terminal(t.id),
+                    worktree: view.session().cwd().to_path_buf(),
+                })
+            })
+            .collect()
+    }
+
+    /// Shows the tab with this id (and focuses it); false when it closed.
+    pub fn show_tab(&mut self, id: u64, cx: &mut Context<Self>) -> bool {
+        match self.index_of(id) {
+            Some(i) => {
+                self.activate(i, cx);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Opens a terminal tab in `cwd` running the login shell, or `command`

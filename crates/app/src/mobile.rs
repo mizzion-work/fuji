@@ -102,6 +102,32 @@ fn set_view(cx: &mut App, f: impl FnOnce(&mut View)) {
     }
 }
 
+/// Tells paired phones about an agent that needs the user or finished
+/// (while phone access is on). `repo` is the repository tab's folder,
+/// `branch` the agent's worktree branch (its board key).
+pub fn agent_alert(
+    repo: &std::path::Path,
+    branch: Option<String>,
+    alert: &crate::agent_alerts::AgentAlert,
+    cx: &App,
+) {
+    let Some(host) = host(cx) else { return };
+    let repo_name = repo
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    host.agent_event(
+        repo,
+        remote::host::AgentEvent {
+            key: branch,
+            agent: alert.agent.clone(),
+            place: alert.location(&repo_name),
+            needs_you: alert.kind == crate::agent_alerts::AlertKind::NeedsYou,
+            text: alert.short_text(),
+        },
+    );
+}
+
 /// Opens a pairing window; the Settings page shows its QR code.
 pub fn pair(cx: &mut App) {
     let Some(host) = host(cx) else { return };

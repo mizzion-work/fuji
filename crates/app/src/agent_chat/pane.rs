@@ -30,6 +30,7 @@ use super::acp::{
     Transcript,
 };
 use super::client::{AgentProcess, ProcEvent};
+use crate::agent_alerts::AlertKind;
 use crate::icons::IconName;
 use crate::repo_view::RepoView;
 use crate::terminal::{terminal_config, update_terminal_config};
@@ -43,6 +44,9 @@ pub enum ChatEvent {
     Reveal(String),
     /// Switch the split back to the terminal.
     ShowTerminal,
+    /// The agent asks for a permission, or its turn ended (with what it
+    /// asks about). The repository tab drops it when the chat has focus.
+    Alert(AlertKind, Option<String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +108,8 @@ pub struct AgentChatPane {
     /// Bumped on every new chat, so a stopped agent's last events are
     /// dropped.
     generation: u64,
+    /// A turn ended while the chat didn't have focus (cleared on focus).
+    done_unseen: bool,
     _reader: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -124,18 +130,21 @@ impl AgentChatPane {
                 .submit_on_enter(true)
                 .placeholder("Ask the agent for a change")
         });
+        let focus_handle = cx.focus_handle();
         let subs = vec![
             cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { shift: false, .. } = ev {
                     this.send(window, cx);
                 }
             }),
+            // Looking at the chat is seeing its "done".
+            cx.on_focus_in(&focus_handle, window, |this, _, cx| this.acknowledge(cx)),
         ];
         let list = cx.new(|cx| MessageScrollerState::new(0, cx));
         let agent = terminal_config(cx).chat_agent();
         Self {
             repo_view: repo_view.downgrade(),
-            focus_handle: cx.focus_handle(),
+            focus_handle,
             input,
             list,
             transcript: Transcript::new(workdir.clone()),
@@ -150,6 +159,7 @@ impl AgentChatPane {
             queued: None,
             resume_session: None,
             generation: 0,
+            done_unseen: false,
             _reader: None,
             _subs: subs,
         }
@@ -171,6 +181,26 @@ impl AgentChatPane {
     }
 
     /// The agent's name ("Claude Code").
+    /// "Needs you" while a permission waits, "done" after a turn ended
+    /// out of sight; else nothing.
+    pub fn attention(&self) -> Option<AlertKind> {
+        if self.transcript.waiting_permission() {
+            Some(AlertKind::NeedsYou)
+        } else if self.done_unseen {
+            Some(AlertKind::Finished)
+        } else {
+            None
+        }
+    }
+
+    /// The user looked at the chat: forget the unseen "done".
+    pub fn acknowledge(&mut self, cx: &mut Context<Self>) {
+        if self.done_unseen {
+            self.done_unseen = false;
+            cx.notify();
+        }
+    }
+
     pub fn agent_name(&self) -> &str {
         &self.agent_name
     }
@@ -334,6 +364,8 @@ impl AgentChatPane {
                 if method == "session/request_permission" {
                     let change = self.transcript.add_permission(id, &params);
                     self.sync_list(change, cx);
+                    let what = self.transcript.waiting_permission_title();
+                    cx.emit(ChatEvent::Alert(AlertKind::NeedsYou, what));
                 } else if let Some(proc) = &self.proc {
                     // fuji offers no file system or terminal of its own: the
                     // agent works on the worktree directly.
@@ -474,8 +506,13 @@ impl AgentChatPane {
             }
             (Pending::Prompt, Ok(result)) => {
                 self.state = State::Ready;
-                if let Some(note) = acp::stop_reason_note(&result) {
-                    self.note(note, NoticeKind::Info, cx);
+                let note = acp::stop_reason_note(&result).map(str::to_string);
+                if let Some(note) = &note {
+                    self.note(note.clone(), NoticeKind::Info, cx);
+                }
+                if self.queued.is_none() {
+                    self.done_unseen = true;
+                    cx.emit(ChatEvent::Alert(AlertKind::Finished, note));
                 }
                 if let Some(text) = self.queued.take() {
                     self.prompt(text, cx);

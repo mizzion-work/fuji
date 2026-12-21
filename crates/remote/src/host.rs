@@ -11,7 +11,7 @@
 //! starts needing the person.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -24,8 +24,8 @@ use tokio::sync::broadcast;
 use crate::backend::{self, SharedRepo};
 use crate::net::{self, Network};
 use crate::proto::{
-    ALPN, Event, Hello, Overview, PAIR_ALPN, PROTOCOL, PairRequest, PairResponse, PushTarget,
-    Request, Response, State,
+    ALPN, Event, FEATURE_AGENT_EVENTS, Hello, Overview, PAIR_ALPN, PROTOCOL, PairRequest,
+    PairResponse, PushTarget, Request, Response, State,
 };
 use crate::store::{self, Device, Devices};
 use crate::ticket;
@@ -42,6 +42,17 @@ const POLL: Duration = Duration::from_secs(2);
 const REFRESH: Duration = Duration::from_secs(30);
 /// At most one push ping per phone in this time.
 const PING_GAP: Duration = Duration::from_secs(20);
+
+/// What [`Host::agent_event`] tells phones (see [`Event::Agent`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentEvent {
+    /// The board key (branch) of the agent's worktree, if any.
+    pub key: Option<String>,
+    pub agent: String,
+    pub place: String,
+    pub needs_you: bool,
+    pub text: Option<String>,
+}
 
 #[derive(Debug, Clone)]
 pub struct HostConfig {
@@ -142,6 +153,39 @@ impl Host {
         };
         rt.spawn(poll(inner.clone()));
         Ok(Host { inner, router, rt })
+    }
+
+    /// Tells subscribed phones that an agent in one of Fuji's terminals or
+    /// its chat asks for something (`needs_you`) or finished, and pings the
+    /// phones that asked for pushes. `repo` is the repository's folder; the
+    /// phone gets its id when Fuji shares it.
+    pub fn agent_event(&self, repo: &Path, alert: AgentEvent) {
+        let inner = self.inner.clone();
+        let repo = repo.to_path_buf();
+        self.rt.spawn(async move {
+            let shared = inner.repos();
+            let id = tokio::task::spawn_blocking(move || {
+                backend::resolve(&[repo])
+                    .into_iter()
+                    .next()
+                    .map(|r| r.id)
+                    .filter(|id| shared.iter().any(|s| s.id == *id))
+            })
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+            let needs_you = alert.needs_you;
+            let _ = inner.events.send(Event::Agent {
+                repo: id,
+                key: alert.key,
+                agent: alert.agent,
+                place: alert.place,
+                needs_you,
+                text: alert.text,
+            });
+            ping_all(&inner, if needs_you { "needs_input" } else { "agent_done" }).await;
+        });
     }
 
     /// The computer's endpoint id (hex).
@@ -304,6 +348,7 @@ impl Inner {
                 protocol: PROTOCOL,
                 computer: self.cfg.computer.clone(),
                 fuji_version: self.cfg.fuji_version.clone(),
+                features: vec![FEATURE_AGENT_EVENTS.to_string()],
             }),
             Request::Overview => Response::Overview(self.overview_blocking()),
             Request::Item { repo, key } => match r(&repo).and_then(|r| backend::item(&r, &key)) {
@@ -379,7 +424,7 @@ impl Inner {
                 })
                 .map_err(|e| e.to_string()),
             ),
-            Request::Subscribe => Response::Error {
+            Request::Subscribe | Request::Events { .. } => Response::Error {
                 message: "subscribe is handled by the connection".into(),
             },
         };
@@ -454,7 +499,12 @@ async fn stream(
         conn.close(1u32.into(), b"not paired");
         return Ok(());
     };
-    if req == Request::Subscribe {
+    let agents = match req {
+        Request::Subscribe => Some(false),
+        Request::Events { agents } => Some(agents),
+        _ => None,
+    };
+    if let Some(agents) = agents {
         let mut rx = inner.events.subscribe();
         net::write_frame(&mut send, &Response::Ok).await?;
         loop {
@@ -468,6 +518,9 @@ async fn stream(
             };
             if inner.device(id).is_none() {
                 return Ok(());
+            }
+            if !agents && matches!(ev, Event::Agent { .. }) {
+                continue;
             }
             net::write_frame(&mut send, &Response::Event(ev)).await?;
         }

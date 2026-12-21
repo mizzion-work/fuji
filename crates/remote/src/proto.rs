@@ -162,8 +162,15 @@ pub enum Request {
     SetPush {
         target: Option<PushTarget>,
     },
-    /// Keep the stream open and send [`Event`]s.
+    /// Keep the stream open and send [`Event`]s (board events only: phones
+    /// from before [`Event::Agent`]).
     Subscribe,
+    /// [`Request::Subscribe`], with [`Event::Agent`] too when `agents`.
+    /// Fuji answers it when [`Hello::features`] has [`FEATURE_AGENT_EVENTS`].
+    Events {
+        #[serde(default)]
+        agents: bool,
+    },
     /// Forget this phone (it unpairs itself).
     Unpair,
 }
@@ -192,7 +199,14 @@ pub struct Hello {
     /// The computer's name, as the phone lists it.
     pub computer: String,
     pub fuji_version: String,
+    /// What this Fuji offers beyond protocol 1 (older phones ignore it).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<String>,
 }
+
+/// [`Hello::features`]: Fuji answers [`Request::Events`] and sends
+/// [`Event::Agent`].
+pub const FEATURE_AGENT_EVENTS: &str = "agent_events";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -206,6 +220,27 @@ pub enum Event {
         state: State,
         title: String,
     },
+    /// An agent in one of Fuji's terminals or its agent chat asks for
+    /// something (`needs_you`) or finished its turn. Sent only on
+    /// [`Request::Events`] with `agents`.
+    Agent {
+        /// The repository's id, when Fuji shares it.
+        repo: String,
+        /// The board key (branch) of the worktree it works in, if any.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
+        /// Its name ("Claude Code").
+        agent: String,
+        /// The repository and branch or folder, for people.
+        place: String,
+        needs_you: bool,
+        /// What it asks or said, first line.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    /// An event this build doesn't know (from a newer Fuji).
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -444,6 +479,25 @@ pub fn decode<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T, crate::Err
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn newer_and_older_messages_still_read() {
+        // A Fuji from before `features` (older phones ignore the field).
+        let h: Hello =
+            serde_json::from_str(r#"{"protocol":1,"computer":"Mac","fuji_version":"2.1.2"}"#)
+                .unwrap();
+        assert!(h.features.is_empty());
+        // An event kind this build doesn't know.
+        let e: Event = serde_json::from_str(r#"{"kind":"from_the_future","x":1}"#).unwrap();
+        assert_eq!(e, Event::Unknown);
+        let e: Event = serde_json::from_str(
+            r#"{"kind":"agent","repo":"r","agent":"Codex","place":"p","needs_you":false}"#,
+        )
+        .unwrap();
+        assert!(matches!(e, Event::Agent { needs_you: false, key: None, text: None, .. }));
+        let r: Request = serde_json::from_str(r#"{"type":"events","agents":true}"#).unwrap();
+        assert_eq!(r, Request::Events { agents: true });
+    }
 
     #[test]
     fn frames_round_trip() {

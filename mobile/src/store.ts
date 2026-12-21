@@ -93,6 +93,12 @@ export function stopEvents() {
 }
 
 function handle(e: Event) {
+  if (e.kind === "unknown") return;
+  if (e.kind === "agent") {
+    // Nothing on the board changed: only tell the person.
+    void notifyAgent(e);
+    return;
+  }
   changed.set({ repo: e.repo, n: changed().n + 1 });
   // Several changes in a row: one reload.
   if (refreshTimer !== undefined) clearTimeout(refreshTimer);
@@ -111,5 +117,18 @@ async function notify(e: Extract<Event, { kind: "attention" }>) {
     await Notifications.show({ id: `${e.repo}:${e.key}`, title: what, body: e.title || e.key });
   } catch {
     // No notifications here: the inbox shows it anyway.
+  }
+}
+
+/** An agent's question or finished turn; the glyph and words say which. */
+async function notifyAgent(e: Extract<Event, { kind: "agent" }>) {
+  try {
+    if ((await Notifications.permission()) !== "granted") return;
+    const title = e.needs_you ? `? ${e.agent} needs you` : `✓ ${e.agent} finished`;
+    const body = e.text ? `${e.place}: ${e.text}` : e.place;
+    // One notification per agent and place: a newer one replaces it.
+    await Notifications.show({ id: `agent:${e.repo}:${e.key ?? e.place}:${e.agent}`, title, body });
+  } catch {
+    // No notifications here.
   }
 }

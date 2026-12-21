@@ -333,6 +333,8 @@ impl WorktreeBoard {
                         this.reload(cx)
                     }
                     RepoEvent::LayoutChanged if became => this.reload(cx),
+                    // Cards show which agents need you.
+                    RepoEvent::AgentAttention if visible => cx.notify(),
                     _ => {}
                 }
             }),

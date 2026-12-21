@@ -62,6 +62,12 @@ pub enum RepoEvent {
     /// Commits or pushes made outside Fuji (e.g. by an agent in a terminal):
     /// one line each.
     OutsideActivity(Vec<String>),
+    /// An agent (terminal tab or chat) needs the user or finished, and they
+    /// aren't looking at it: the workspace notifies.
+    AgentAlert(crate::agent_alerts::AgentAlert),
+    /// Which agents need the user or finished unseen changed (tab badge,
+    /// board cards).
+    AgentAttention,
 }
 
 /// What the centre pane shows.
@@ -216,6 +222,8 @@ pub struct RepoView {
     /// `chat_shown`.
     chat: Entity<crate::agent_chat::AgentChatPane>,
     chat_shown: bool,
+    /// Agents that need the user or finished unseen, as last reported.
+    attention: Vec<crate::agent_alerts::AgentAttention>,
     /// The terminals and agents this repository had when it last closed,
     /// offered in a bar until resumed or dismissed (see `resume.rs`).
     resume_offer: Option<crate::resume::RepoSession>,
@@ -350,8 +358,17 @@ impl RepoView {
             if this.agent_split && !this.chat_shown {
                 this.update_live_target(cx);
             }
+            this.check_attention(cx);
         })
         .detach();
+        cx.subscribe(&terminal, |_, _, ev: &crate::terminal::PanelEvent, cx| match ev {
+            crate::terminal::PanelEvent::Alert(alert) => {
+                cx.emit(RepoEvent::AgentAlert(alert.clone()));
+            }
+        })
+        .detach();
+        cx.observe(&chat, |this: &mut Self, _, cx| this.check_attention(cx))
+            .detach();
         // ... or the chat's worktree.
         cx.subscribe_in(
             &chat,
@@ -372,6 +389,33 @@ impl RepoView {
                     let handle = this.terminal.read(cx).focus_target(cx);
                     window.focus(&handle, cx);
                     cx.notify();
+                }
+                crate::agent_chat::ChatEvent::Alert(kind, text) => {
+                    let chat = this.chat.read(cx);
+                    // Looking at it already: nothing to say.
+                    if window.is_window_active()
+                        && this.agent_chat_shown()
+                        && chat.focus_handle(cx).contains_focused(window, cx)
+                    {
+                        let kind = *kind;
+                        this.chat.update(cx, |c, cx| {
+                            if kind == crate::agent_alerts::AlertKind::Finished {
+                                c.acknowledge(cx)
+                            }
+                        });
+                        return;
+                    }
+                    let worktree = chat.workdir().clone();
+                    let worktrees = &this.model.worktrees;
+                    let alert = crate::agent_alerts::AgentAlert {
+                        kind: *kind,
+                        target: crate::agent_alerts::AgentTarget::Chat,
+                        agent: chat.agent_name().to_string(),
+                        place: crate::terminal::worktree_label(worktrees, &worktree),
+                        worktree: crate::terminal::worktree_root(worktrees, &worktree),
+                        text: text.clone(),
+                    };
+                    cx.emit(RepoEvent::AgentAlert(alert));
                 }
             },
         )
@@ -437,6 +481,7 @@ impl RepoView {
             agent_split: false,
             chat,
             chat_shown: false,
+            attention: Vec::new(),
             resume_offer: None,
             live_diff,
             split_layout: cx.new(|_| ResizableState::default()),
@@ -572,6 +617,65 @@ impl RepoView {
     /// The agent chat pane of this repository tab.
     pub fn agent_chat(&self) -> &Entity<crate::agent_chat::AgentChatPane> {
         &self.chat
+    }
+
+    /// Agents of this tab that need the user or finished unseen.
+    pub fn agent_attention(&self) -> &[crate::agent_alerts::AgentAttention] {
+        &self.attention
+    }
+
+    /// Recomputes [`Self::agent_attention`]; says so when it changed.
+    fn check_attention(&mut self, cx: &mut Context<Self>) {
+        let mut now = self.terminal.read(cx).attention(cx);
+        let chat = self.chat.read(cx);
+        if let Some(kind) = chat.attention() {
+            now.push(crate::agent_alerts::AgentAttention {
+                kind,
+                target: crate::agent_alerts::AgentTarget::Chat,
+                worktree: chat.workdir().clone(),
+            });
+        }
+        if now != self.attention {
+            self.attention = now;
+            cx.emit(RepoEvent::AgentAttention);
+            cx.notify();
+        }
+    }
+
+    /// Shows an agent (its terminal tab, or the chat) and focuses it.
+    pub fn show_agent(
+        &mut self,
+        target: crate::agent_alerts::AgentTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::agent_alerts::AgentTarget;
+        match target {
+            AgentTarget::Terminal(id) => {
+                if !self.terminal.update(cx, |p, cx| p.show_tab(id, cx)) {
+                    return;
+                }
+                if self.agent_split && self.chat_shown {
+                    self.chat_shown = false;
+                    self.update_live_target(cx);
+                }
+                if !self.agent_split {
+                    self.set_terminal_visible(true, cx);
+                }
+                let handle = self.terminal.read(cx).focus_target(cx);
+                window.focus(&handle, cx);
+                cx.notify();
+            }
+            AgentTarget::Chat => {
+                if !self.agent_chat_shown() {
+                    self.toggle_agent_chat(window, cx);
+                } else {
+                    let handle = self.chat.read(cx).input_focus(cx);
+                    window.focus(&handle, cx);
+                }
+                self.chat.update(cx, |c, cx| c.acknowledge(cx));
+            }
+        }
     }
 
     /// Whether the split shows the agent chat (else the terminal).

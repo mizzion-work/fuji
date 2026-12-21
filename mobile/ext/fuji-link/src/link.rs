@@ -134,7 +134,9 @@ impl Links {
         let req: Request =
             serde_json::from_str(json).map_err(|e| format!("The app sent a bad request: {e}"))?;
         match req {
-            Request::Subscribe => return Err("Use nextEvent() for events.".into()),
+            Request::Subscribe | Request::Events { .. } => {
+                return Err("Use nextEvent() for events.".into());
+            }
             Request::Unpair => return Err("Use forget() to unpair.".into()),
             _ => {}
         }

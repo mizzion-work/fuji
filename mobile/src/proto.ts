@@ -40,11 +40,27 @@ export interface Hello {
   protocol: number;
   computer: string;
   fuji_version: string;
+  /** What this Fuji offers beyond protocol 1, e.g. "agent_events". */
+  features?: string[];
 }
 
 export type Event =
   | { kind: "changed"; repo: string }
-  | { kind: "attention"; repo: string; key: string; state: State; title: string };
+  | { kind: "attention"; repo: string; key: string; state: State; title: string }
+  | {
+      /** An agent in a Fuji terminal or the agent chat asks for something or finished. */
+      kind: "agent";
+      /** The repository's id ("" when Fuji doesn't share it). */
+      repo: string;
+      /** The worktree's board key (branch), if any. */
+      key?: string | null;
+      agent: string;
+      /** Repository and branch, for people. */
+      place: string;
+      needs_you: boolean;
+      text?: string | null;
+    }
+  | { kind: "unknown" };
 
 export interface Overview {
   computer: string;

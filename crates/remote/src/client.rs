@@ -1,6 +1,7 @@
 //! What the phone app runs: pair with a computer from its code, then talk
 //! to it over one connection that is opened again when it drops.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use iroh::endpoint::{Connection, RecvStream};
@@ -81,6 +82,8 @@ pub struct Client {
     endpoint: Endpoint,
     computer: Computer,
     conn: Mutex<Option<Connection>>,
+    /// The computer's Fuji predates [`Request::Events`].
+    legacy_events: AtomicBool,
 }
 
 /// Events from [`Client::subscribe`].
@@ -108,6 +111,7 @@ impl Client {
             endpoint,
             computer,
             conn: Mutex::new(None),
+            legacy_events: AtomicBool::new(false),
         }
     }
 
@@ -184,18 +188,44 @@ impl Client {
         }
     }
 
-    /// Keeps a stream open for [`Event`]s.
+    /// Keeps a stream open for [`Event`]s, agent events included where
+    /// Fuji sends them (an older Fuji drops the stream on
+    /// [`Request::Events`]: then plain [`Request::Subscribe`], from then on).
     pub async fn subscribe(&self) -> Result<Subscription> {
+        if !self.legacy_events.load(Ordering::Relaxed) {
+            match self.subscribe_with(&Request::Events { agents: true }).await {
+                Err(Error::Net(_)) if self.connection_alive().await => {
+                    self.legacy_events.store(true, Ordering::Relaxed);
+                }
+                r => return r,
+            }
+        }
+        self.subscribe_with(&Request::Subscribe).await
+    }
+
+    async fn connection_alive(&self) -> bool {
+        self.conn
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|c| c.close_reason().is_none())
+    }
+
+    async fn subscribe_with(&self, req: &Request) -> Result<Subscription> {
         let conn = self.connection().await?;
         let (mut send, mut recv) = conn
             .open_bi()
             .await
             .map_err(|e| Error::Net(e.to_string()))?;
-        net::write_frame(&mut send, &Request::Subscribe).await?;
-        match net::read_frame::<Response>(&mut recv).await? {
-            Some(Response::Ok) => Ok(Subscription { recv, _conn: conn }),
-            Some(Response::Error { message }) => Err(Error::Remote(message)),
-            _ => Err(Error::Net("Fuji closed the connection.".into())),
+        net::write_frame(&mut send, req).await?;
+        // Not `Error::Net`: a slow answer isn't an older Fuji.
+        match tokio::time::timeout(REQUEST_TIMEOUT, net::read_frame::<Response>(&mut recv))
+            .await
+            .map_err(|_| Error::Other("Fuji didn't answer in time.".into()))?
+        {
+            Ok(Some(Response::Ok)) => Ok(Subscription { recv, _conn: conn }),
+            Ok(Some(Response::Error { message })) => Err(Error::Remote(message)),
+            Ok(_) | Err(_) => Err(Error::Net("Fuji closed the connection.".into())),
         }
     }
 }

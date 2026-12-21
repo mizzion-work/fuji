@@ -4,7 +4,7 @@
 // Only WebCrypto and standard web APIs; no dependencies.
 
 /** @typedef {"ios" | "android"} Platform */
-/** @typedef {"needs_input" | "in_review"} Kind */
+/** @typedef {"needs_input" | "in_review" | "agent_done"} Kind */
 /** @typedef {{ platform: Platform, token: string }} Target */
 
 export const MAX_BODY = 8 * 1024;
@@ -18,6 +18,7 @@ const HANDLE_AAD = new TextEncoder().encode("fuji-handle-v1");
 export const PING_TEXT = Object.freeze({
   needs_input: "An agent needs your answer",
   in_review: "Work is ready for review",
+  agent_done: "An agent finished",
 });
 
 const PLATFORM_CODE = { ios: 1, android: 2 };
@@ -175,8 +176,8 @@ export function validatePing(body) {
   if (typeof handle !== "string" || handle.length === 0 || handle.length > MAX_HANDLE) {
     return { ok: false, error: "bad handle" };
   }
-  if (kind !== "needs_input" && kind !== "in_review") {
-    return { ok: false, error: 'kind must be "needs_input" or "in_review"' };
+  if (kind !== "needs_input" && kind !== "in_review" && kind !== "agent_done") {
+    return { ok: false, error: 'kind must be "needs_input", "in_review" or "agent_done"' };
   }
   return { ok: true, value: { handle, kind } };
 }

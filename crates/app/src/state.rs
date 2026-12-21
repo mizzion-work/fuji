@@ -511,6 +511,8 @@ pub struct GeneralPrefs {
     pub notify_agent_finished: bool,
     /// Notify about commits and pushes fuji did not make, in a background tab.
     pub notify_agent_commits: bool,
+    /// Send the agent notifications above to paired phones too.
+    pub notify_agents_on_phone: bool,
     /// Command for "Open in Editor" (`code`, `cursor --wait`…); empty: the
     /// system text editor.
     pub editor_command: String,
@@ -548,6 +550,7 @@ impl Default for GeneralPrefs {
             notify_agent_needs_you: true,
             notify_agent_finished: true,
             notify_agent_commits: true,
+            notify_agents_on_phone: true,
             editor_command: String::new(),
             terminal_app: TERMINAL_APPS[0].to_string(),
             update_channel: updater::Channel::Stable,
@@ -787,6 +790,7 @@ mod tests {
                 notify_agent_needs_you: false,
                 notify_agent_finished: true,
                 notify_agent_commits: false,
+                notify_agents_on_phone: false,
                 editor_command: "zed".into(),
                 terminal_app: "Ghostty".into(),
                 update_channel: updater::Channel::Beta,

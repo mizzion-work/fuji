@@ -158,6 +158,7 @@ test("register validation", () => {
 test("ping validation", () => {
   assert.ok(validatePing({ handle: "abc", kind: "needs_input" }).ok);
   assert.ok(validatePing({ handle: "abc", kind: "in_review" }).ok);
+  assert.ok(validatePing({ handle: "abc", kind: "agent_done" }).ok);
   for (const bad of [
     null,
     { handle: "abc" },
@@ -322,10 +323,11 @@ test("FCM request shape", () => {
   });
 });
 
-test("ping text is exactly the two allowed lines", () => {
+test("ping text is exactly the three allowed lines", () => {
   assert.deepEqual({ ...PING_TEXT }, {
     needs_input: "An agent needs your answer",
     in_review: "Work is ready for review",
+    agent_done: "An agent finished",
   });
 });
 

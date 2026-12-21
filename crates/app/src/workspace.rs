@@ -727,6 +727,10 @@ impl Workspace {
                     this.schedule_save(cx);
                 }
                 RepoEvent::ModelChanged => cx.notify(), // tab title
+                RepoEvent::AgentAlert(alert) => {
+                    this.agent_alert(view.clone(), alert.clone(), window, cx)
+                }
+                RepoEvent::AgentAttention => cx.notify(), // tab badge
                 RepoEvent::OutsideActivity(lines) => {
                     let in_front = window.is_window_active()
                         && this.tabs.get(this.active).is_some_and(|t| t.view == *view);
@@ -910,6 +914,59 @@ impl Workspace {
         self.publish_recent(cx);
         self.schedule_save(cx);
         cx.notify();
+    }
+
+    /// Tells the user an agent needs them or finished: a toast, a system
+    /// notification while Fuji is in the background, and paired phones.
+    /// Clicking it shows that agent.
+    fn agent_alert(
+        &mut self,
+        view: Entity<RepoView>,
+        alert: crate::agent_alerts::AgentAlert,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let general = crate::state::ui_prefs(cx).general;
+        if !alert.kind.wanted(&general) {
+            return;
+        }
+        let rv = view.read(cx);
+        let repo_path = rv.repo().workdir.clone();
+        let repo_name = repo_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let branch = rv
+            .model()
+            .worktrees
+            .iter()
+            .find(|w| same_path(&w.path, &alert.worktree))
+            .and_then(|w| w.branch.clone());
+        if general.notify_agents_on_phone {
+            crate::mobile::agent_alert(&repo_path, branch, &alert, cx);
+        }
+        let workspace = cx.entity().downgrade();
+        let weak_view = view.downgrade();
+        let target = alert.target;
+        let on_click: crate::notify::OnClick = Rc::new(move |window, cx| {
+            let Some(view) = weak_view.upgrade() else {
+                return;
+            };
+            let _ = workspace.update(cx, |ws, cx| {
+                if let Some(ix) = ws.tabs.iter().position(|t| t.view == view) {
+                    ws.activate(ix, window, cx);
+                }
+            });
+            view.update(cx, |rv, cx| rv.show_agent(target, window, cx));
+        });
+        crate::notify::notify_with(
+            &alert.title(),
+            &alert.body(&repo_name),
+            Some(&alert.key(&repo_path)),
+            Some(on_click),
+            window,
+            cx,
+        );
     }
 
     pub fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -1765,6 +1822,7 @@ impl Workspace {
         let busy = !rv.running_ops().is_empty();
         let worktree = rv.model().repo.is_linked_worktree();
         let unsaved = rv.files_pane().read(cx).dirty_count();
+        let attention = crate::agent_alerts::strongest(rv.agent_attention());
         let color = tab
             .group
             .and_then(|g| self.groups.get(g))
@@ -1797,16 +1855,14 @@ impl Workspace {
                 })
         };
         let show_close = active || unsaved > 0;
-        let tip: SharedString = if unsaved > 0 {
-            format!(
-                "{}\n{}",
-                tab.path.display(),
-                unsaved::unsaved_label(unsaved)
-            )
-            .into()
-        } else {
-            tab.path.display().to_string().into()
-        };
+        let mut tip = tab.path.display().to_string();
+        if unsaved > 0 {
+            tip = format!("{tip}\n{}", unsaved::unsaved_label(unsaved));
+        }
+        if let Some(kind) = attention {
+            tip = format!("{tip}\n{}", attention_tip(kind));
+        }
+        let tip: SharedString = tip.into();
         let activate_weak = weak.clone();
         let drop_weak = weak.clone();
         let middle_weak = weak.clone();
@@ -1869,6 +1925,8 @@ impl Workspace {
                     .when(active, |d| d.font_weight(gpui_kit::FontWeight::MEDIUM))
                     .child(label.clone()),
             )
+            // An agent here needs you, or finished unseen.
+            .when_some(attention, |d, kind| d.child(attention_badge(kind, cx)))
             // A linked worktree (not the main checkout): a labelled chip.
             .when(worktree, |d| d.child(worktree_chip(cx)))
             .when_some(branch, |d, b| {
@@ -2505,6 +2563,34 @@ fn chip_menu(
     .item(
         PopupMenuItem::new("Close Group").on_click(on(|this, g, w, cx| this.close_group(g, w, cx))),
     )
+}
+
+/// The tooltip line for a repository tab whose agent needs the user.
+fn attention_tip(kind: crate::agent_alerts::AlertKind) -> &'static str {
+    match kind {
+        crate::agent_alerts::AlertKind::NeedsYou => "An agent here needs you",
+        crate::agent_alerts::AlertKind::Finished => "An agent here finished",
+    }
+}
+
+/// "?" (needs you) or "✓" (done) on a repository tab: a glyph, not colour
+/// alone.
+fn attention_badge(kind: crate::agent_alerts::AlertKind, cx: &App) -> gpui_kit::AnyElement {
+    let color = match kind {
+        crate::agent_alerts::AlertKind::NeedsYou => theme::modified(cx),
+        crate::agent_alerts::AlertKind::Finished => theme::accent(cx),
+    };
+    div()
+        .flex_none()
+        .px_1()
+        .rounded(px(3.))
+        .border_1()
+        .border_color(color.opacity(0.6))
+        .text_xs()
+        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        .text_color(color)
+        .child(kind.glyph())
+        .into_any_element()
 }
 
 /// Applies a theme preference to the app.

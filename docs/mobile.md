@@ -3,7 +3,10 @@
 The phone app (in [`mobile/`](../mobile)) is a companion to Fuji on your
 computer, for the time you're away from it while agents work:
 
-- **Notifications** when an agent is blocked on a question or ready for review.
+- **Notifications** when an agent is blocked on a question or ready for review,
+  and when an agent in one of Fuji's terminals or its agent chat asks for a
+  permission or finishes its turn (Settings ▸ Terminal ▸ Notifications ▸ Also
+  on your phone).
 - **Inbox**: every agent's worktree across the shared repositories, what needs
   you first. Built for many agents at once.
 - **Answer** an agent's `blocked` question. The agent reads it with the MCP
@@ -81,8 +84,9 @@ a Cloudflare Worker.
 
 The phone registers its device token with the relay and gets back an opaque
 handle; Fuji only ever has the handle. When a worktree starts needing you,
-Fuji sends the relay `{handle, kind}` (`needs_input` or `in_review`), at most
-once every 20 seconds per phone. The notification says only that something
+Fuji sends the relay `{handle, kind}` (`needs_input`, `in_review`, or
+`agent_done` when an agent finished its turn), at most once every 20 seconds
+per phone. The notification says only that something
 needs you; the phone fetches the rest from Fuji over iroh. No code, repository
 names or questions pass through the relay, Apple or Google.
 

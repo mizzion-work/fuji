@@ -582,6 +582,14 @@ impl Transcript {
         }))
     }
 
+    /// What the newest waiting permission asks about.
+    pub fn waiting_permission_title(&self) -> Option<String> {
+        self.entries.iter().rev().find_map(|e| match e {
+            Entry::Permission(p) if p.answer.is_none() => Some(p.title.clone()),
+            _ => None,
+        })
+    }
+
     /// Records the answer to the permission in row `index`; returns its
     /// request id when it was still waiting.
     pub fn answer_permission(&mut self, index: usize, answer: &str) -> Option<Value> {
@@ -1003,9 +1011,11 @@ mod tests {
         assert_eq!(p.options.len(), 3);
         assert!(p.options[1].kind.allows() && !p.options[2].kind.allows());
         assert!(t.waiting_permission());
+        assert_eq!(t.waiting_permission_title().as_deref(), Some("rm -rf target"));
         assert_eq!(t.answer_permission(1, "Allow"), Some(json!(9)));
         assert_eq!(t.answer_permission(1, "Allow"), None);
         assert!(!t.waiting_permission());
+        assert_eq!(t.waiting_permission_title(), None);
         t.add_permission(json!(10), &json!({"toolCall": {}, "options": []}));
         assert_eq!(t.cancel_permissions(), vec![(2, json!(10))]);
     }

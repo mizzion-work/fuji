@@ -13,6 +13,7 @@
 
 mod a11y;
 mod actions;
+mod agent_alerts;
 mod agent_chat;
 mod app_icon;
 mod askpass;
@@ -299,6 +300,7 @@ fn main() {
         .with_assets(icons::AppAssets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            notify::set_app_identity(cx);
             app_icon::install();
             theme::install(cx);
             motion::install(cx);

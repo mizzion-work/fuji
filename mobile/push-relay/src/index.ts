@@ -32,7 +32,7 @@ export interface Env {
   FCM_SERVICE_ACCOUNT?: string;
 }
 
-type Kind = "needs_input" | "in_review";
+type Kind = "needs_input" | "in_review" | "agent_done";
 
 const PING_GAP_MS = 15_000;
 const LIMITER_SIZE = 10_000;

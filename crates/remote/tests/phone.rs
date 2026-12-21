@@ -8,9 +8,9 @@ use std::time::Duration;
 use git_core::board_store::{self, AgentReport, AgentState};
 use remote::Error;
 use remote::client::{self, Client};
-use remote::host::{Host, HostConfig, Pairing};
+use remote::host::{AgentEvent, Host, HostConfig, Pairing};
 use remote::net::{self, Network};
-use remote::proto::{Event, Request, Response, Side, State, Verdict};
+use remote::proto::{FEATURE_AGENT_EVENTS, Event, Request, Response, Side, State, Verdict};
 
 fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
@@ -159,6 +159,44 @@ fn pair_answer_comment_review() {
             }
         }
         assert!(saw_attention);
+
+        // An agent in one of Fuji's terminals asks for a permission: the
+        // subscribed phone hears it, with the repository's id and branch.
+        assert!(hello.features.iter().any(|f| f == FEATURE_AGENT_EVENTS));
+        host.agent_event(
+            &main,
+            AgentEvent {
+                key: Some("agent/x".into()),
+                agent: "Claude Code".into(),
+                place: "proj · agent/x".into(),
+                needs_you: true,
+                text: Some("Allow Bash (cargo test)?".into()),
+            },
+        );
+        let mut saw_agent = false;
+        for _ in 0..10 {
+            match tokio::time::timeout(Duration::from_secs(10), sub.next()).await {
+                Ok(Some(Event::Agent {
+                    repo,
+                    key,
+                    agent,
+                    needs_you,
+                    text,
+                    ..
+                })) => {
+                    assert_eq!(repo, repo_id);
+                    assert_eq!(key.as_deref(), Some("agent/x"));
+                    assert_eq!(agent, "Claude Code");
+                    assert!(needs_you);
+                    assert_eq!(text.as_deref(), Some("Allow Bash (cargo test)?"));
+                    saw_agent = true;
+                    break;
+                }
+                Ok(Some(_)) => continue,
+                other => panic!("no agent event: {}", other.is_err()),
+            }
+        }
+        assert!(saw_agent);
 
         let d = item_of(
             c.request(&Request::Item {
