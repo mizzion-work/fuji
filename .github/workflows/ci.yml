@@ -114,7 +114,7 @@ jobs:
         run: cargo test -p sysmon --locked -- --nocapture
 
       - name: Widget data and stats tests
-        run: cargo test -p fuji --locked -- widgets:: sysstats::
+        run: cargo test -p fuji --locked -- "widgets::" "sysstats::"
 
       # A made-up team: checks the Swift compiles, the bundle and the
       # entitlements are well formed, and ad-hoc signing takes them.
