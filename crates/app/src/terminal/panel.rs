@@ -246,6 +246,47 @@ impl TerminalPanel {
         }
     }
 
+    /// Tabs in `dir` where an agent runs (started as an agent tab, or
+    /// typed into the shell and still in front): `(tab id, label)`, the
+    /// newest first. Send to Agent offers these.
+    pub fn agent_tabs_in(&self, dir: &Path, cx: &App) -> Vec<(u64, String)> {
+        self.tabs
+            .iter()
+            .rev()
+            .filter(|t| {
+                let session = t.view.read(cx).session();
+                if !session.cwd().starts_with(dir) || session.exit().is_some() {
+                    return false;
+                }
+                t.is_agent || session.foreground_agent().is_some()
+            })
+            .map(|t| (t.id, self.label(t, cx)))
+            .collect()
+    }
+
+    /// Pastes `text` into tab `id` and presses Enter a moment later (so a
+    /// TUI agent takes the paste before the submit), then shows the tab.
+    /// False when the tab is gone or has exited.
+    pub fn send_to_tab(&mut self, id: u64, text: &str, cx: &mut Context<Self>) -> bool {
+        let Some(index) = self.tabs.iter().position(|t| t.id == id) else {
+            return false;
+        };
+        let session = self.tabs[index].view.read(cx).session().clone();
+        if session.exit().is_some() {
+            return false;
+        }
+        session.paste(text);
+        cx.spawn(async move |_, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(250))
+                .await;
+            session.input(b"\r".to_vec());
+        })
+        .detach();
+        self.activate(index, cx);
+        true
+    }
+
     /// Number of open terminal tabs.
     #[allow(dead_code)] // shared API for other panes
     pub fn tab_count(&self) -> usize {

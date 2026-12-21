@@ -76,7 +76,7 @@ review the diff line by line and land it, from the desktop, the terminal or your
 | **AI commit messages** | **Generate** writes the summary and description with the agent CLI you already use (no API key). It never commits for you. |
 | **Conflicts and rebase** | Take ours, theirs or both per conflict and see the result before you mark it resolved. Reorder, squash, fixup and reword commits by dragging. |
 | **Undo and redo** | Commit, checkout, merge or delete by mistake? `⌘Z` puts it back. |
-| **Pull requests** | List, review, comment, merge and check out pull requests on GitHub, GitLab, Bitbucket Cloud and Azure DevOps. |
+| **Pull requests** | List, review, comment, merge and check out pull requests on GitHub, GitLab, Bitbucket Cloud and Azure DevOps. Tick review threads and send them to a coding agent on the PR branch, one already running or a new one in its own worktree. |
 | **Containers** | Docker or Podman containers, images and volumes per worktree, repository or group, with logs and a shell in fuji's terminal. |
 | **More** | Blame and file history, file browser and editor, built-in terminal, Git LFS, signed-commit badges (GPG, SSH, X.509), tab groups, background fetch, command palette, `git difftool` and `git mergetool`. |
 

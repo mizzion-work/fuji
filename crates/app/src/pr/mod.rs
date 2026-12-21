@@ -14,7 +14,8 @@
 //! Conversation (description, reviewers, checks, comments, checkout,
 //! merge, open in browser) and Files changed (the PR diff in a `DiffView`
 //! with review threads marked on their lines, a pending review, replies,
-//! resolve/unresolve, submit). "Create Pull Request…" opens a form for the
+//! resolve/unresolve, submit; picked threads go to a coding agent with
+//! Send to Agent, see [`to_agent`]). "Create Pull Request…" opens a form for the
 //! current branch. Every forge call runs on the background executor; git
 //! work goes through `RepoView::run_git_op*`.
 //!
@@ -23,6 +24,7 @@
 
 pub mod git_ops;
 pub mod logic;
+pub mod to_agent;
 pub mod token_store;
 
 use std::cell::Cell;
@@ -42,6 +44,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::text::TextView;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, WindowExt as _,
     h_flex, v_flex,
@@ -244,6 +247,8 @@ pub struct PullRequestsPane {
     placement: ThreadPlacement,
     draft: ReviewDraft,
     replying_to: Option<String>,
+    /// Review threads ticked for Send to Agent (by id).
+    picked: HashSet<String>,
     show_outdated: bool,
     create: Option<CreateForm>,
     busy: Option<SharedString>,
@@ -335,6 +340,7 @@ impl PullRequestsPane {
             placement: ThreadPlacement::default(),
             draft: ReviewDraft::default(),
             replying_to: None,
+            picked: HashSet::new(),
             show_outdated: false,
             create: None,
             busy: None,
@@ -651,6 +657,7 @@ impl PullRequestsPane {
         if self.selected != Some(number) {
             self.draft.clear();
             self.replying_to = None;
+            self.picked.clear();
             self.set_files(Files::Idle, cx);
             self.tab = Tab::Conversation;
         }
@@ -1929,6 +1936,7 @@ impl PullRequestsPane {
             .into_any_element();
         };
         let header = self.render_detail_header(&detail, cx);
+        let checks = forge::summarize_checks(detail.checks.iter().map(|c| &c.state));
         let tab = self.tab;
         let muted = cx.theme().muted_foreground;
         let tabs = h_flex()
@@ -1967,6 +1975,33 @@ impl PullRequestsPane {
                         }
                     })),
             )
+            .when_some(checks, |el, state| {
+                let (glyph, _) = logic::checks_badge(state);
+                let color = checks_color(state, cx);
+                el.child(
+                    h_flex()
+                        .id("pr-checks-chip")
+                        .flex_none()
+                        .h(px(22.))
+                        .px_2()
+                        .gap_1()
+                        .items_center()
+                        .rounded(px(11.))
+                        .border_1()
+                        .border_color(color.opacity(0.6))
+                        .text_xs()
+                        .cursor_pointer()
+                        .child(div().text_color(color).child(glyph))
+                        .child(format!("Checks: {}", logic::checks_summary(&detail.checks)))
+                        .tooltip(|window, cx| {
+                            Tooltip::new("Show the checks in Conversation").build(window, cx)
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.tab = Tab::Conversation;
+                            cx.notify();
+                        })),
+                )
+            })
             .when(d.loading, |el| {
                 el.child(div().text_xs().text_color(muted).child("Updating…"))
             })
@@ -2408,8 +2443,9 @@ impl PullRequestsPane {
             .line
             .filter(|_| !thread.outdated)
             .map(|l| logic::line_ref(&thread.path, thread.side, l));
-        let (rid, uid, sid) = (id.clone(), id.clone(), id.clone());
+        let (rid, uid, sid, pid) = (id.clone(), id.clone(), id.clone(), id.clone());
         let resolved = thread.resolved;
+        let picked = self.picked.contains(&thread.id);
         v_flex()
             .gap_1()
             .px_3()
@@ -2423,6 +2459,20 @@ impl PullRequestsPane {
                     .gap_2()
                     .items_center()
                     .text_xs()
+                    .child(
+                        Checkbox::new(("pr-thread-pick", ix))
+                            .checked(picked)
+                            .tooltip("Pick for Send to Agent")
+                            .accessibility_label("Pick this thread for Send to Agent")
+                            .on_click(cx.listener(move |this, on: &bool, _, cx| {
+                                if *on {
+                                    this.picked.insert(pid.clone());
+                                } else {
+                                    this.picked.remove(&pid);
+                                }
+                                cx.notify();
+                            })),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -2624,10 +2674,70 @@ impl PullRequestsPane {
                     })),
             );
         let show_outdated = self.show_outdated;
+        let n_picked = self.picked.len();
+        let unresolved: Vec<String> = threads
+            .iter()
+            .filter(|t| !t.resolved)
+            .map(|t| t.id.clone())
+            .collect();
+        let to_agent = h_flex()
+            .gap_1()
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(t.muted_foreground)
+                    .child(if threads.is_empty() {
+                        "No review threads yet.".to_string()
+                    } else if n_picked == 0 {
+                        "Tick threads to hand them to a coding agent.".to_string()
+                    } else {
+                        format!("{n_picked} of {} threads picked.", threads.len())
+                    }),
+            )
+            .when(!threads.is_empty(), |d| {
+                d.child(
+                    Button::new("pr-pick-unresolved")
+                        .xsmall()
+                        .ghost()
+                        .label(if n_picked > 0 {
+                            "Clear".to_string()
+                        } else {
+                            format!("Pick Unresolved ({})", unresolved.len())
+                        })
+                        .disabled(n_picked == 0 && unresolved.is_empty())
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.picked.is_empty() {
+                                this.picked = unresolved.iter().cloned().collect();
+                            } else {
+                                this.picked.clear();
+                            }
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
+                Button::new("pr-send-to-agent")
+                    .xsmall()
+                    .outline()
+                    .icon(IconName::Bot)
+                    .label(if n_picked > 0 {
+                        format!("Send to Agent… ({n_picked})")
+                    } else {
+                        "Send to Agent…".into()
+                    })
+                    .disabled(n_picked == 0)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_send_to_agent(window, cx)),
+                    ),
+            );
         v_flex()
             .gap_1p5()
             .px(theme::PAD_X)
             .py_2()
+            .child(to_agent)
             .child(composer)
             .child(section(format!("Threads in this diff ({})", inline.len())))
             .children(

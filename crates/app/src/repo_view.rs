@@ -551,6 +551,11 @@ impl RepoView {
         }
     }
 
+    /// The agent chat pane of this repository tab.
+    pub fn agent_chat(&self) -> &Entity<crate::agent_chat::AgentChatPane> {
+        &self.chat
+    }
+
     /// Whether the split shows the agent chat (else the terminal).
     pub fn agent_chat_shown(&self) -> bool {
         self.agent_split && self.chat_shown

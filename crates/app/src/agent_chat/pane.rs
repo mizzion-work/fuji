@@ -541,6 +541,17 @@ impl AgentChatPane {
             return;
         }
         self.input.update(cx, |i, cx| i.set_value("", window, cx));
+        self.send_message(text, cx);
+    }
+
+    /// Sends `text` as the user's message from another pane (Send to Agent
+    /// in a pull request): shown in the chat, started or queued until the
+    /// agent is ready. False while a turn runs or a message already waits.
+    pub fn send_message(&mut self, text: String, cx: &mut Context<Self>) -> bool {
+        let text = text.trim().to_string();
+        if text.is_empty() || self.state == State::Working || self.queued.is_some() {
+            return false;
+        }
         let change = self.transcript.push(Entry::User(text.clone()));
         self.sync_list(change, cx);
         self.list.update(cx, |l, cx| l.scroll_to_end(cx));
@@ -553,6 +564,7 @@ impl AgentChatPane {
             }
         }
         cx.notify();
+        true
     }
 
     fn prompt(&mut self, text: String, cx: &mut Context<Self>) {
