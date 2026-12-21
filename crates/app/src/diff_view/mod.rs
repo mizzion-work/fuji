@@ -40,6 +40,7 @@
 //! loading); all are unit-tested.
 
 pub mod comment;
+mod edit;
 pub mod lines;
 pub mod load;
 pub mod rows;
@@ -745,6 +746,80 @@ impl DiffView {
         }
     }
 
+    // ------------------------------------------------------------- edit
+
+    /// The working-copy file and line (1-based) that Edit opens: the
+    /// selected row's, else the current or first hunk's.
+    fn edit_target(&self, cx: &App) -> Option<(std::path::PathBuf, u32)> {
+        let c = self.content.as_ref()?;
+        let workdir = match self.source.as_ref()? {
+            DiffSource::Live { workdir, .. } => workdir.clone(),
+            DiffSource::Paths(_) => return None,
+            _ => self.repo.as_ref()?.read(cx).repo().workdir.clone(),
+        };
+        let (file, line) = edit::target(
+            &c.files,
+            &c.rows,
+            self.selection.as_ref().map(|s| s.head),
+            self.hunk_cursor,
+            c.hunk_rows.first().copied(),
+        )?;
+        let path = workdir.join(&c.files.get(file)?.new_path);
+        path.is_file().then_some((path, line))
+    }
+
+    /// Opens the file in Fuji's editor (Files) at the line.
+    fn edit_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(repo), Some((path, line))) = (self.repo.clone(), self.edit_target(cx)) {
+            // After this update: leaving the agent split updates the live
+            // diff, which holds this view.
+            window.defer(cx, move |window, cx| {
+                crate::editor::open_path(&repo, path, Some(line), window, cx);
+            });
+        }
+    }
+
+    /// Opens the file in the external editor (Settings ▸ Integrations) at
+    /// the line.
+    fn edit_outside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((path, line)) = self.edit_target(cx) {
+            crate::integrations::open_in_editor_at(path, Some(line), window, cx);
+        }
+    }
+
+    /// Edit (in Fuji) and Open in the external editor, for the header.
+    fn render_edit_buttons(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (_, line) = self.edit_target(cx)?;
+        let editor = crate::integrations::editor_name(cx);
+        Some(
+            h_flex()
+                .flex_none()
+                .gap_0p5()
+                .when(self.repo.is_some(), |d| {
+                    d.child(
+                        Button::new("diff-edit")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Pencil)
+                            .tooltip(format!("Edit at line {line}   E  or double-click a line"))
+                            .on_click(cx.listener(|this, _, window, cx| this.edit_here(window, cx))),
+                    )
+                })
+                .child(
+                    Button::new("diff-open-editor")
+                        .xsmall()
+                        .ghost()
+                        .icon(IconName::ExternalLink)
+                        .tooltip(format!("Open in {editor} at line {line}   ⇧E"))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.edit_outside(window, cx)),
+                        ),
+                )
+                .child(separator(cx))
+                .into_any_element(),
+        )
+    }
+
     fn goto_hunk(&mut self, forward: bool, cx: &mut Context<Self>) {
         let Some(c) = &self.content else { return };
         let top = self.top_row();
@@ -777,6 +852,15 @@ impl DiffView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus_handle, cx);
+        let m = ev.modifiers;
+        if ev.click_count == 2 && !m.shift && !m.platform && !m.control {
+            // Double-click: edit the file at this line.
+            self.selection = Some(RowSelection::single(ix, side));
+            self.dragging = false;
+            self.edit_here(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         match &mut self.selection {
             Some(sel) if ev.modifiers.shift => sel.extend_to(ix),
             Some(sel) if ev.modifiers.platform || ev.modifiers.control => sel.toggle(ix),
@@ -830,7 +914,7 @@ impl DiffView {
         }
     }
 
-    fn on_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &ev.keystroke;
         let m = k.modifiers;
         let plain = !m.platform && !m.control && !m.alt && !m.shift;
@@ -842,6 +926,8 @@ impl DiffView {
             "c" if m.platform && !m.shift && !m.alt => self.copy(cx),
             "a" if m.platform && !m.shift && !m.alt => self.select_all(cx),
             "enter" if plain && self.start_comment(cx) => {}
+            "e" if plain => self.edit_here(window, cx),
+            "e" if m.shift && !m.platform && !m.control && !m.alt => self.edit_outside(window, cx),
             "escape" if self.selection.is_some() => {
                 self.selection = None;
                 cx.notify();
@@ -1433,6 +1519,7 @@ impl DiffView {
             .is_some_and(|c| !c.hunk_rows.is_empty());
         title_row = title_row
             .when_some(stats, |d, (a, r)| d.child(stats_element(a, r, &col)))
+            .children(self.render_edit_buttons(cx))
             .child(
                 h_flex()
                     .flex_none()
@@ -2150,7 +2237,9 @@ impl Render for DiffView {
             .min_h_0()
             .relative()
             .bg(cx.theme().background)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| this.on_key(ev, cx)))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                this.on_key(ev, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &input::Copy, _, cx| this.copy(cx)))
             .on_action(cx.listener(|this, _: &input::SelectAll, _, cx| this.select_all(cx)))
             .on_mouse_down(

@@ -483,6 +483,8 @@ impl FilesPane {
             EditorState::new(window, cx)
                 .language(language)
                 .line_number(true)
+                // ⌘F find, ⌘⇧F (Ctrl+H) find and replace.
+                .searchable(true)
                 .default_value(initial)
         });
         let sub = cx.subscribe_in(&state, window, move |this, _, ev: &InputEvent, _, cx| {
@@ -1514,7 +1516,59 @@ impl FilesPane {
                     })),
             )
             .when_some(mode, |d, mode| d.child(self.render_md_switch(ix, mode, cx)))
+            .when(tab.doc().is_some(), |d| d.child(self.render_doc_buttons(cx)))
             .into_any_element()
+    }
+
+    /// Find / replace and Open in the external editor at the cursor's line.
+    fn render_doc_buttons(&self, cx: &mut Context<Self>) -> AnyElement {
+        let editor = crate::integrations::editor_name(cx);
+        h_flex()
+            .flex_none()
+            .gap_0p5()
+            .child(
+                Button::new("editor-find")
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::Search)
+                    .tooltip(crate::ui::keys("Find and replace   ⌘F  ⇧⌘F"))
+                    .on_click(cx.listener(|this, _, window, cx| this.find_in_active(window, cx))),
+            )
+            .child(
+                Button::new("editor-open-outside")
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::ExternalLink)
+                    .tooltip(format!("Open in {editor} at this line"))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_active_outside(window, cx))),
+            )
+            .into_any_element()
+    }
+
+    /// Opens the editor's search bar.
+    fn find_in_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self
+            .active
+            .and_then(|ix| self.tabs.get(ix))
+            .and_then(|t| t.doc())
+            .map(|d| d.state.clone())
+        else {
+            return;
+        };
+        state.update(cx, |s, cx| s.focus(window, cx));
+        window.dispatch_action(Box::new(gpui_kit::component::input::Search), cx);
+    }
+
+    /// Opens the active file in the external editor at the cursor's line.
+    fn open_active_outside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.active.and_then(|ix| self.tabs.get(ix)) else {
+            return;
+        };
+        let line = tab
+            .doc()
+            .map(|d| d.state.read(cx).cursor_position().line + 1);
+        let abs = self.workdir(cx).join(&tab.path);
+        crate::integrations::open_in_editor_at(abs, line, window, cx);
     }
 
     fn render_md_switch(&self, ix: usize, mode: MdMode, cx: &mut Context<Self>) -> AnyElement {

@@ -56,6 +56,111 @@ pub fn editor_invocation(
     )
 }
 
+/// How an editor's command line takes a line number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LineStyle {
+    /// `code -g file:12` (VS Code, Cursor, Windsurf, VSCodium).
+    Goto,
+    /// `zed file:12` (Zed, Sublime Text, Helix, Kate…).
+    Colon,
+    /// `idea --line 12 file` (JetBrains IDEs).
+    Flag,
+    /// `vim +12 file`.
+    Plus,
+}
+
+fn line_style(editor: &str) -> Option<LineStyle> {
+    let program = editor.split_whitespace().next()?;
+    let name = Path::new(program)
+        .file_stem()?
+        .to_string_lossy()
+        .to_ascii_lowercase();
+    Some(match name.as_str() {
+        "code" | "code-insiders" | "cursor" | "windsurf" | "codium" | "vscodium" | "positron" => {
+            LineStyle::Goto
+        }
+        "zed" | "zeditor" | "zed-preview" | "subl" | "sublime_text" | "hx" | "helix" | "kate"
+        | "lapce" | "fleet" => LineStyle::Colon,
+        "idea" | "idea64" | "webstorm" | "goland" | "rustrover" | "clion" | "pycharm"
+        | "phpstorm" | "rubymine" | "rider" => LineStyle::Flag,
+        "vim" | "nvim" | "gvim" | "mvim" | "vi" | "nano" | "emacs" | "emacsclient" | "micro" => {
+            LineStyle::Plus
+        }
+        _ => return None,
+    })
+}
+
+/// [`editor_invocation`] that also puts the cursor on `line` (1-based) in
+/// editors whose command line takes one; others just open the file.
+pub fn editor_invocation_at(
+    editor: &str,
+    path: &Path,
+    line: Option<u32>,
+    os: &str,
+    shell: Option<&str>,
+) -> (String, Vec<OsString>) {
+    let trimmed = editor.trim();
+    let (Some(line), Some(style)) = (line.filter(|l| *l > 0), line_style(trimmed)) else {
+        return editor_invocation(editor, path, os, shell);
+    };
+    let at = |p: &Path| PathBuf::from(format!("{}:{line}", p.display()));
+    match style {
+        LineStyle::Goto => editor_invocation(&format!("{trimmed} -g"), &at(path), os, shell),
+        LineStyle::Colon => editor_invocation(trimmed, &at(path), os, shell),
+        LineStyle::Flag => {
+            editor_invocation(&format!("{trimmed} --line {line}"), path, os, shell)
+        }
+        LineStyle::Plus => editor_invocation(&format!("{trimmed} +{line}"), path, os, shell),
+    }
+}
+
+/// The editor's name for buttons: "Zed", "VS Code", or "Editor".
+pub fn editor_name(cx: &App) -> String {
+    let cmd = ui_prefs(cx).general.editor_command;
+    let program = cmd.split_whitespace().next().unwrap_or("");
+    let stem = Path::new(program)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    match stem.as_str() {
+        "" => "Editor".into(),
+        "code" | "code-insiders" => "VS Code".into(),
+        "cursor" => "Cursor".into(),
+        "zed" | "zeditor" | "zed-preview" => "Zed".into(),
+        "subl" | "sublime_text" => "Sublime Text".into(),
+        "windsurf" => "Windsurf".into(),
+        other => {
+            let mut c = other.chars();
+            c.next()
+                .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                .unwrap_or_default()
+        }
+    }
+}
+
+/// Opens `path` in the editor from Settings ▸ Integrations, at `line` where
+/// the editor takes one.
+pub fn open_in_editor_at(path: PathBuf, line: Option<u32>, window: &mut Window, cx: &mut App) {
+    let editor = ui_prefs(cx).general.editor_command.clone();
+    let shell = std::env::var("SHELL").ok();
+    let (program, args) =
+        editor_invocation_at(&editor, &path, line, std::env::consts::OS, shell.as_deref());
+    let what = if editor.trim().is_empty() {
+        "the default editor".to_string()
+    } else {
+        format!("`{}`", editor.trim())
+    };
+    spawn(
+        program,
+        args,
+        None,
+        &format!("Open in {what}"),
+        &path,
+        window,
+        cx,
+    );
+}
+
 /// Program and arguments that open a terminal window in `dir`. Off macOS
 /// the program also runs with `dir` as its working directory.
 pub fn terminal_invocation(app: &str, dir: &Path, os: &str) -> (String, Vec<OsString>) {
@@ -251,6 +356,35 @@ mod tests {
         assert_eq!(prog, "/bin/sh");
         let (prog, args) = editor_invocation("  ", p, "macos", Some("/bin/zsh"));
         assert_eq!((prog.as_str(), args[0].to_str()), ("open", Some("-t")));
+    }
+
+    #[test]
+    fn editors_get_the_line_their_way() {
+        let p = Path::new("/w/src/main.rs");
+        let args = |editor: &str| -> Vec<String> {
+            let (_, a) = editor_invocation_at(editor, p, Some(12), "linux", Some("/bin/bash"));
+            a.iter().map(|s| s.to_string_lossy().into_owned()).collect()
+        };
+        assert_eq!(args("code")[2], "code -g \"$1\"");
+        assert_eq!(args("code")[4], "/w/src/main.rs:12");
+        assert_eq!(args("zed")[2], "zed \"$1\"");
+        assert_eq!(args("zed")[4], "/w/src/main.rs:12");
+        assert_eq!(args("rustrover")[2], "rustrover --line 12 \"$1\"");
+        assert_eq!(args("nvim")[2], "nvim +12 \"$1\"");
+        // Unknown editors and the system default just open the file.
+        assert_eq!(args("myedit")[4], "/w/src/main.rs");
+        let (prog, a) = editor_invocation_at("", p, Some(3), "macos", None);
+        assert_eq!(prog, "open");
+        assert_eq!(a[1], p.as_os_str());
+        // No line: as before.
+        assert_eq!(
+            editor_invocation_at("code", p, None, "linux", None),
+            editor_invocation("code", p, "linux", None)
+        );
+        // Windows: the words go to cmd one by one.
+        let (_, a) = editor_invocation_at("code", p, Some(5), "windows", None);
+        let a: Vec<_> = a.iter().map(|s| s.to_string_lossy().into_owned()).collect();
+        assert_eq!(a, vec!["/C", "code", "-g", "/w/src/main.rs:5"]);
     }
 
     #[test]

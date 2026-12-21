@@ -135,37 +135,66 @@ pub fn open_file(
     pane.update(cx, |p, cx| p.open(rel, line, window, cx));
 }
 
+/// Opens the file at absolute `path` in the Files pane of `repo_view`, at
+/// `line` (1-based): repo-relative when it is inside the tab's worktree,
+/// else by its full path (a file of another worktree, from the live diff).
+pub fn open_path(
+    repo_view: &Entity<RepoView>,
+    path: PathBuf,
+    line: Option<u32>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let workdir = repo_view.read(cx).repo().workdir.clone();
+    let rel = match path.strip_prefix(&workdir) {
+        Ok(rel) => rel.to_string_lossy().replace('\\', "/"),
+        Err(_) => path.to_string_lossy().into_owned(),
+    };
+    let pane = repo_view.read(cx).files_pane().clone();
+    repo_view.update(cx, |rv, cx| {
+        // The agent split covers the centre pane; leave it (⌘⇧D brings
+        // it back, with the saved change in its diff).
+        if rv.agent_split() {
+            rv.set_agent_split(false, window, cx);
+        }
+        rv.set_center_mode(CenterMode::Files, cx)
+    });
+    pane.update(cx, |p, cx| p.open(rel, line, window, cx));
+}
+
 /// Adds this module's action handlers to `RepoView`'s root element, so the
 /// palette and the menu reach them whatever is focused in the tab.
 pub fn register_repo_actions(el: Div, cx: &mut Context<RepoView>) -> Div {
-    fn files(rv: &RepoView) -> Entity<FilesPane> {
-        rv.files_pane().clone()
+    /// Runs `f` on the Files pane once this `RepoView` update is over: the
+    /// pane reads the repository tab (its worktree) while it works.
+    fn on_pane(
+        rv: &RepoView,
+        window: &mut Window,
+        cx: &mut Context<RepoView>,
+        f: impl FnOnce(&mut FilesPane, &mut Window, &mut Context<FilesPane>) + 'static,
+    ) {
+        let pane = rv.files_pane().clone();
+        window.defer(cx, move |window, cx| pane.update(cx, |p, cx| f(p, window, cx)));
     }
     el.on_action(cx.listener(|rv, _: &QuickOpen, window, cx| {
-        let pane = files(rv);
-        pane.update(cx, |p, cx| p.quick_open(window, cx));
+        on_pane(rv, window, cx, |p, window, cx| p.quick_open(window, cx));
     }))
     .on_action(cx.listener(|rv, _: &SaveFile, window, cx| {
-        let pane = files(rv);
-        pane.update(cx, |p, cx| p.save_active(window, cx));
+        on_pane(rv, window, cx, |p, window, cx| p.save_active(window, cx));
     }))
     .on_action(cx.listener(|rv, _: &SaveAllFiles, window, cx| {
-        let pane = files(rv);
-        pane.update(cx, |p, cx| p.save_all_and_report(window, cx));
+        on_pane(rv, window, cx, |p, window, cx| p.save_all_and_report(window, cx));
     }))
     .on_action(cx.listener(|rv, _: &CloseEditorTab, window, cx| {
         if rv.center_mode() == CenterMode::Files {
-            let pane = files(rv);
-            pane.update(cx, |p, cx| p.close_active(window, cx));
+            on_pane(rv, window, cx, |p, window, cx| p.close_active(window, cx));
         }
     }))
-    .on_action(cx.listener(|rv, _: &ToggleMarkdownPreview, _, cx| {
-        let pane = files(rv);
+    .on_action(cx.listener(|rv, _: &ToggleMarkdownPreview, window, cx| {
         rv.set_center_mode(CenterMode::Files, cx);
-        pane.update(cx, |p, cx| p.toggle_markdown(cx));
+        on_pane(rv, window, cx, |p, _, cx| p.toggle_markdown(cx));
     }))
     .on_action(cx.listener(|rv, _: &RevealInFinder, window, cx| {
-        let pane = files(rv);
-        pane.update(cx, |p, cx| p.reveal_active(window, cx));
+        on_pane(rv, window, cx, |p, window, cx| p.reveal_active(window, cx));
     }))
 }
