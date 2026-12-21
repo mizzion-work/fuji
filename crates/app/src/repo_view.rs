@@ -218,6 +218,11 @@ pub struct RepoView {
     /// active tab runs in, in place of the usual panes.
     agent_split: bool,
     live_diff: Entity<crate::live_diff::LiveDiffPane>,
+    /// The worktree's dev server beside the live diff (`crate::preview`),
+    /// shown in the split when `preview_shown`.
+    preview: Entity<crate::preview::PreviewPane>,
+    preview_shown: bool,
+    preview_layout: Entity<ResizableState>,
     /// The agent chat, shown in the split in place of the terminal when
     /// `chat_shown`.
     chat: Entity<crate::agent_chat::AgentChatPane>,
@@ -350,6 +355,7 @@ impl RepoView {
         });
         let terminal = cx.new(|cx| TerminalPanel::new(this.clone(), window, cx));
         let live_diff = cx.new(|cx| crate::live_diff::LiveDiffPane::new(this.clone(), window, cx));
+        let preview = cx.new(|cx| crate::preview::PreviewPane::new(this.clone(), cx));
         let workdir = repo.workdir.clone();
         let chat =
             cx.new(|cx| crate::agent_chat::AgentChatPane::new(this.clone(), workdir, window, cx));
@@ -486,6 +492,9 @@ impl RepoView {
             attention: Vec::new(),
             resume_offer: None,
             live_diff,
+            preview,
+            preview_shown: false,
+            preview_layout: cx.new(|_| ResizableState::default()),
             split_layout: cx.new(|_| ResizableState::default()),
             center: CenterMode::Graph,
             diff_expanded: false,
@@ -594,6 +603,7 @@ impl RepoView {
             window.focus(&handle, cx);
         } else {
             self.live_diff.update(cx, |p, cx| p.stop(cx));
+            self.preview.update(cx, |p, cx| p.stop(cx));
         }
         cx.emit(RepoEvent::LayoutChanged);
         cx.notify();
@@ -735,7 +745,31 @@ impl RepoView {
             self.terminal_root(cx)
         };
         let label = crate::terminal::worktree_label(&self.model.worktrees, &root);
+        if self.preview_shown {
+            let port = crate::run::port(self, &root, cx);
+            let (r, l) = (root.clone(), label.clone());
+            self.preview.update(cx, |p, cx| p.watch(r, l, port, cx));
+        }
         self.live_diff.update(cx, |p, cx| p.watch(root, label, cx));
+    }
+
+    /// Shows or hides the preview of the live diff's worktree (opening the
+    /// agent split when it is closed).
+    pub fn toggle_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on = !(self.agent_split && self.preview_shown);
+        self.preview_shown = on;
+        self.live_diff
+            .update(cx, |p, cx| p.set_preview_shown(on, cx));
+        if on {
+            if self.agent_split {
+                self.update_live_target(cx);
+            } else {
+                self.set_agent_split(true, window, cx);
+            }
+        } else {
+            self.preview.update(cx, |p, cx| p.stop(cx));
+        }
+        cx.notify();
     }
 
     /// Gives `text` to the agent working in `worktree`: the agent chat
@@ -1873,8 +1907,14 @@ impl RepoView {
         rings: [Option<gpui_kit::Hsla>; 4],
         cx: &mut Context<Self>,
     ) -> gpui_kit::AnyElement {
-        pane_style::group(h_resizable("agent-split"), cx)
-            .with_state(&self.split_layout)
+        // With the preview: its own layout state (three panes, not two).
+        let (id, state) = if self.preview_shown {
+            ("agent-split-preview", &self.preview_layout)
+        } else {
+            ("agent-split", &self.split_layout)
+        };
+        pane_style::group(h_resizable(id), cx)
+            .with_state(state)
             .child(
                 resizable_panel()
                     .size_range(px(responsive::SPLIT_MIN)..gpui_kit::Pixels::MAX)
@@ -1905,6 +1945,13 @@ impl RepoView {
                         cx,
                     )),
             )
+            .when(self.preview_shown, |group| {
+                group.child(
+                    resizable_panel()
+                        .size_range(px(responsive::SPLIT_MIN)..gpui_kit::Pixels::MAX)
+                        .child(pane_style::pane(self.preview.clone(), cx)),
+                )
+            })
             .into_any_element()
     }
 }
@@ -2257,6 +2304,7 @@ impl Render for RepoView {
             .map(|el| crate::editor::register_repo_actions(el, cx))
             .map(|el| crate::lfs::bind_actions(el, cx))
             .map(|el| crate::run::bind_actions(el, cx))
+            .map(|el| crate::preview::bind_actions(el, cx))
             .bg(cx.theme().background)
             .child(crate::toolbar::render(self, window, cx))
             .when_some(self.render_resume_bar(cx), |el, bar| el.child(bar))

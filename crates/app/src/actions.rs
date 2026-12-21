@@ -476,6 +476,7 @@ pub fn all_commands() -> Vec<CommandEntry> {
     list.extend(crate::lfs::commands());
     list.extend(crate::containers::commands());
     list.extend(crate::run::commands());
+    list.extend(crate::preview::commands());
     list
 }
 

@@ -66,6 +66,8 @@ impl EventEmitter<LiveDiffEvent> for LiveDiffPane {}
 
 pub struct LiveDiffPane {
     focus_handle: FocusHandle,
+    /// The preview shows beside it (for its Preview button).
+    preview_shown: bool,
     diff: Entity<DiffView>,
     /// The lines a comment is being written about.
     composing: Option<CommentTarget>,
@@ -145,6 +147,7 @@ impl LiveDiffPane {
             workdir: None,
             label: String::new(),
             follow: true,
+            preview_shown: false,
             seen: HashMap::new(),
             seeded: false,
             recent: HashMap::new(),
@@ -457,6 +460,12 @@ impl LiveDiffPane {
         cx.notify();
     }
 
+    /// Marks the Preview button as on or off.
+    pub fn set_preview_shown(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.preview_shown = on;
+        cx.notify();
+    }
+
     fn toggle_follow(&mut self, cx: &mut Context<Self>) {
         self.follow = !self.follow;
         if self.follow {
@@ -545,6 +554,18 @@ impl LiveDiffPane {
                         })),
                 )
             })
+            .child(
+                Button::new("live-diff-preview")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Globe))
+                    .label("Preview")
+                    .selected(self.preview_shown)
+                    .tooltip("This worktree's dev server beside the diff")
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(Box::new(crate::preview::TogglePreview), cx);
+                    }),
+            )
             .child(
                 Button::new("live-diff-follow")
                     .ghost()

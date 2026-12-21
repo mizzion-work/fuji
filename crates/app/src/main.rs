@@ -55,6 +55,7 @@ mod picker_list;
 mod pickers;
 mod pixel;
 mod pr;
+mod preview;
 mod rebase_view;
 mod repo_view;
 mod responsive;

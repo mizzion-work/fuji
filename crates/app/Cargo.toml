@@ -53,10 +53,14 @@ keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "ve
 
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
+# Preview pane: WebView2 laid over Fuji's window (src/preview.rs).
+wry = { version = "0.58", default-features = false }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_WindowsAndMessaging", "Win32_System_Power"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
+# Preview pane: WKWebView laid over Fuji's window (src/preview.rs).
+wry = { version = "0.58", default-features = false }
 # What a shell tab runs in its foreground (terminal/procinfo.rs).
 libc = "0.2"
 # Dock icon for the unbundled binary (src/app_icon.rs) and the menu bar item

@@ -2290,6 +2290,8 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Native web views (the preview) not drawn in this frame hide.
+        crate::preview::begin_frame(window, cx);
         let title = match self.tabs.get(self.active).filter(|_| !self.welcome_active) {
             Some(tab) => {
                 let model = tab.view.read(cx).model();
