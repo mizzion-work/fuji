@@ -308,7 +308,7 @@ fn stop(host: Arc<Host>, cx: &mut App) {
 }
 
 /// Open tabs first, then recent repositories, without repeats.
-fn shared_repos(cx: &App) -> Vec<PathBuf> {
+pub(crate) fn shared_repos(cx: &App) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     let open = crate::workspace::open_repos(cx).into_iter().map(|r| r.path);
     let recent = cx
@@ -327,7 +327,7 @@ fn shared_repos(cx: &App) -> Vec<PathBuf> {
 }
 
 /// The computer's name, as phones list it.
-fn computer_name() -> String {
+pub(crate) fn computer_name() -> String {
     let named = |s: String| {
         let s = s.trim().trim_end_matches(".local").trim().to_string();
         (!s.is_empty()).then_some(s)

@@ -11,6 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 git-core.workspace = true
+# CPU, GPU, memory, temperature, disk and network in the header.
+sysmon.workspace = true
 anyhow.workspace = true
 ratatui = "0.30"
 unicode-width = "0.2"

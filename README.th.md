@@ -66,6 +66,7 @@
 | **MCP server** | `fuji mcp` ให้ agent รายงานสถานะ ถามคำถาม และอ่าน review comment ของคุณ รันผ่าน stdio ไม่เปิด port และ merge, rebase หรือลบอะไรไม่ได้ |
 | **ปิดแล้วกลับมาทำต่อ** | fuji เตือนก่อนปิด tab, หน้าต่าง หรือแอป ขณะที่ agent ยังรันอยู่ และเสนอให้ resume session เหล่านั้นตอนเปิดครั้งถัดไป |
 | **แอปคู่หูบนมือถือ** | pair มือถือด้วย QR code เพื่อรับแจ้งเตือนเมื่อ agent ติดคำถามหรือพร้อมให้ review ตอบคำถามของมัน และ review diff ตอนไม่อยู่หน้าเครื่อง |
+| **Widget และ system stats** | widget บน desktop และ Notification Center ของ macOS บอกว่า agent ตัวไหนรอคุณ ทำเสร็จแล้ว หรือกำลังทำงาน พร้อมการ์ดบน board กดแล้วเปิด agent ตัวนั้น และมี CPU, GPU, memory, อุณหภูมิ, disk และ network ใน status bar, header ของ yama และใน widget |
 
 ### Git ประจำวัน
 
@@ -411,7 +412,7 @@ Tab: `1` Log, `2` Status (stage ทั้งไฟล์, hunk หรือบ�
 และสัญลักษณ์ (`M A D ?`, `+ -`, `↑↓`) ไม่ใช่แค่สี และ `NO_COLOR=1` ปิดสีได้
 
 yama ใช้ theme ตาม fuji เป็นค่าเริ่มต้น กด `T` เลือก theme อื่นพร้อม preview สด และ `--theme Nord` ใช้ theme นั้นเฉพาะรอบนั้น
-จนถึง 1.2 ชื่อเดิมคือ `fuji-tui`
+header แสดง CPU, GPU, memory, อุณหภูมิ, disk และ network เท่าที่มีที่ว่าง `--no-stats` ซ่อนได้ จนถึง 1.2 ชื่อเดิมคือ `fuji-tui`
 
 ## เอกสาร
 
@@ -420,6 +421,7 @@ yama ใช้ theme ตาม fuji เป็นค่าเริ่มต้�
 | [docs/worktree-board.md](docs/worktree-board.md) | Board, Start agent, ปุ่มลัด และ MCP tool |
 | [docs/mobile.md](docs/mobile.md) | การเข้าถึงจากมือถือ, pairing และ push notification |
 | [docs/containers.md](docs/containers.md) | หน้า Containers และวิธีผูก container |
+| [docs/widgets.md](docs/widgets.md) | System stats, ค่าที่แต่ละ OS ให้ได้ และ widget บน macOS |
 | [docs/app-architecture.md](docs/app-architecture.md) | โครงสร้างของแอป desktop |
 | [docs/releasing.md](docs/releasing.md) | วิธีออก release และ secret ที่ต้องใช้ |
 

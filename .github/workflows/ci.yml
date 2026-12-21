@@ -1,5 +1,7 @@
 # Builds Fuji and runs the tests on Linux and Windows on every push to main
-# and on pull requests. (macOS is built by the release workflow.)
+# and on pull requests. The macOS job builds the app (with the Swift shim
+# that reloads widgets), the widget extension, and runs the system stats
+# and widget tests; the release workflow builds the signed app.
 name: CI
 
 on:
@@ -76,3 +78,55 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --locked --no-fail-fast
+
+  macos:
+    name: macOS
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: |
+          rustup update stable
+          rustup default stable
+          rustc --version
+
+      - name: Metal toolchain
+        run: |
+          xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+          xcrun -sdk macosx metal --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Git identity for tests
+        run: |
+          git config --global user.name "Fuji CI"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+
+      - name: Build
+        run: cargo build -p fuji -p yama --locked
+
+      - name: System stats on this Mac
+        run: cargo test -p sysmon --locked -- --nocapture
+
+      - name: Widget data and stats tests
+        run: cargo test -p fuji --locked -- widgets:: sysstats::
+
+      # A made-up team: checks the Swift compiles, the bundle and the
+      # entitlements are well formed, and ad-hoc signing takes them.
+      - name: Widget extension
+        run: |
+          app="$RUNNER_TEMP/Fuji.app"
+          mkdir -p "$app/Contents/MacOS"
+          sh tools/build-widgets.sh "$app" ABCDE12345
+          appex="$app/Contents/PlugIns/FujiWidgets.appex"
+          codesign --force --sign - --options runtime \
+            --entitlements target/widgets/FujiWidgets.entitlements "$appex"
+          codesign --verify --strict --verbose=2 "$appex"
+          codesign -d --entitlements - "$appex"
+          plutil -p "$appex/Contents/Info.plist"
+          file "$appex/Contents/MacOS/FujiWidgets"

@@ -67,6 +67,7 @@ mod settings;
 mod sidebar;
 mod signatures;
 mod state;
+mod sysstats;
 mod status_bar;
 mod tab_groups;
 mod terminal;
@@ -80,6 +81,7 @@ mod tour;
 mod ui;
 mod updates;
 mod watcher;
+mod widgets;
 mod workspace;
 mod zoom;
 
@@ -298,9 +300,15 @@ fn main() {
         .ok()
     });
 
-    gpui_kit::application()
-        .with_assets(icons::AppAssets)
-        .run(move |cx: &mut App| {
+    // Widget links (`fuji://…`) arrive before or after the app starts.
+    let (url_tx, mut url_rx) = futures::channel::mpsc::unbounded::<String>();
+    let application = gpui_kit::application().with_assets(icons::AppAssets);
+    application.on_open_urls(move |urls| {
+        for url in urls {
+            let _ = url_tx.unbounded_send(url);
+        }
+    });
+    application.run(move |cx: &mut App| {
             gpui_kit::init(cx);
             notify::set_app_identity(cx);
             app_icon::install();
@@ -353,6 +361,14 @@ fn main() {
             menubar::init(cx);
             updates::init(cx);
             mobile::init(cx);
+            sysstats::init(cx);
+            widgets::init(cx);
+            cx.spawn(async move |cx| {
+                while let Some(url) = url_rx.next().await {
+                    cx.update(|cx| widgets::open_url(&url, cx));
+                }
+            })
+            .detach();
             cx.activate(true);
         });
 }

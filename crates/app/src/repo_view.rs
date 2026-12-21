@@ -229,6 +229,8 @@ pub struct RepoView {
     chat_shown: bool,
     /// Agents that need the user or finished unseen, as last reported.
     attention: Vec<crate::agent_alerts::AgentAttention>,
+    /// The status bar's system stats (CPU, memory, …).
+    pub(crate) stats_item: Entity<crate::sysstats::StatsItem>,
     /// The terminals and agents this repository had when it last closed,
     /// offered in a bar until resumed or dismissed (see `resume.rs`).
     resume_offer: Option<crate::resume::RepoSession>,
@@ -490,6 +492,7 @@ impl RepoView {
             chat,
             chat_shown: false,
             attention: Vec::new(),
+            stats_item: cx.new(crate::sysstats::StatsItem::new),
             resume_offer: None,
             live_diff,
             preview,
@@ -652,6 +655,12 @@ impl RepoView {
             cx.emit(RepoEvent::AgentAttention);
             cx.notify();
         }
+    }
+
+    /// Shows the Worktrees board with the card of `key` selected.
+    pub fn show_board_item(&mut self, key: String, cx: &mut Context<Self>) {
+        self.set_center_mode(CenterMode::Worktrees, cx);
+        self.board.update(cx, |b, cx| b.select(key, cx));
     }
 
     /// Shows an agent (its terminal tab, or the chat) and focuses it.

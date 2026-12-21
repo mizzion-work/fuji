@@ -879,7 +879,30 @@ impl SettingsView {
                 |on, cx| update_ui_prefs(cx, |p| p.general.keep_running_on_close = on),
                 cx,
             ),
-            // The menu bar icon exists on macOS only.
+            switch_row(
+                "system-stats",
+                "Show system stats",
+                "CPU, GPU, memory and temperature in the status bar; click them for \
+                 disk, network and the last two minutes.",
+                g.system_stats,
+                |on, cx| update_ui_prefs(cx, |p| p.general.system_stats = on),
+                cx,
+            ),
+            // Widgets and the menu bar icon exist on macOS only.
+            if cfg!(target_os = "macos") {
+                switch_row(
+                    "widgets",
+                    "Keep widgets up to date",
+                    "Fuji's desktop and Notification Center widgets show agents that need \
+                     you or finished, board cards and system stats. Add them from the \
+                     desktop's Edit Widgets.",
+                    g.widgets,
+                    |on, cx| update_ui_prefs(cx, |p| p.general.widgets = on),
+                    cx,
+                )
+            } else {
+                div().into_any_element()
+            },
             if cfg!(target_os = "macos") {
                 switch_row(
                     "menu-bar-icon",

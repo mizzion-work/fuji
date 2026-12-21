@@ -438,6 +438,22 @@ impl TerminalPanel {
         }
     }
 
+    /// Every tab where an agent runs: `(tab id, name, working folder,
+    /// status)`, oldest first. The macOS widgets list these.
+    pub fn agents(&self, cx: &App) -> Vec<(u64, String, std::path::PathBuf, TabStatus)> {
+        self.tabs
+            .iter()
+            .filter_map(|t| {
+                let view = t.view.read(cx);
+                let session = view.session();
+                if session.exit().is_some() || !(t.is_agent || session.foreground_agent().is_some()) {
+                    return None;
+                }
+                Some((t.id, t.name.clone(), session.cwd().to_path_buf(), view.status()))
+            })
+            .collect()
+    }
+
     /// Agents that wait for the user or finished unseen, by tab.
     pub fn attention(&self, cx: &App) -> Vec<AgentAttention> {
         self.tabs

@@ -98,7 +98,11 @@ app="$here/target/release/Fuji.app"
 # 2. Sign with the hardened runtime (required for notarization). Nested
 #    code first: signing the app seals yama's signature into it.
 sign "$app/Contents/MacOS/yama" --identifier com.mizzion-work.yama
-sign "$app"
+# The widget extension: sandboxed, reads the app group Fuji writes.
+appex="$app/Contents/PlugIns/FujiWidgets.appex"
+[ -d "$appex" ] || { echo "no widget extension in $app" >&2; exit 1; }
+sign "$appex" --entitlements "$here/target/widgets/FujiWidgets.entitlements"
+sign "$app" --entitlements "$here/target/widgets/Fuji.entitlements"
 codesign --verify --deep --strict --verbose=2 "$app"
 signed_team=$(codesign -dv --verbose=2 "$app" 2>&1 | sed -n 's/^TeamIdentifier=//p')
 [ "$signed_team" = "$TEAM_ID" ] || { echo "signed by team '$signed_team', not $TEAM_ID" >&2; exit 1; }

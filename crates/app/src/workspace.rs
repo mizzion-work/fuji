@@ -2660,6 +2660,36 @@ pub struct OpenRepo {
     pub front: bool,
 }
 
+/// Brings the tab of `path` forward, opening it in the primary window when
+/// no window has it, then runs `then` on its view (a widget's link).
+pub fn show_repo_at(
+    path: PathBuf,
+    then: impl FnOnce(&mut RepoView, &mut Window, &mut Context<RepoView>) + 'static,
+    cx: &mut App,
+) {
+    let find = |cx: &App| {
+        open_repos(cx)
+            .into_iter()
+            .find(|r| same_path(&r.path, &path))
+    };
+    if find(cx).is_none() && !open_in_primary(vec![path.clone()], cx) {
+        return;
+    }
+    let Some(r) = find(cx) else { return };
+    let _ = r.window.update(cx, |_, window, cx| {
+        if let Some(ws) = r.workspace.upgrade() {
+            ws.update(cx, |ws, cx| {
+                if let Some(ix) = ws.tabs.iter().position(|t| t.view == r.view) {
+                    ws.activate(ix, window, cx);
+                }
+            });
+        }
+        r.view.update(cx, |rv, cx| then(rv, window, cx));
+        window.activate_window();
+    });
+    cx.activate(true);
+}
+
 /// Every open repository tab: the primary window's first, in tab order.
 pub fn open_repos(cx: &App) -> Vec<OpenRepo> {
     let primary = cx

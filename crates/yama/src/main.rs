@@ -40,13 +40,15 @@ use crate::jobs::Msg;
 const USAGE: &str = "\
 yama: Fuji in the terminal, a git client
 
-usage: yama [--theme NAME] [path]
+usage: yama [--theme NAME] [--no-stats] [path]
        yama mcp
 
   path          a folder inside the repository (default: the current folder)
   --theme NAME  colours for this run: a Fuji theme (e.g. Nord), fuji (follow
                 the Fuji app, the default) or terminal (the terminal's own);
                 press T inside to pick one and keep it
+  --no-stats    leave CPU, GPU, memory, temperature, disk and network out
+                of the header
   mcp           serve the worktree board to coding agents over stdio (MCP),
                 like `fuji mcp`; the board's Start agent connects agents to it
 
@@ -84,6 +86,7 @@ fn run() -> Result<()> {
     }
     let mut path: Option<PathBuf> = None;
     let mut theme: Option<String> = None;
+    let mut no_stats = false;
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -92,6 +95,7 @@ fn run() -> Result<()> {
                 None => anyhow::bail!("--theme needs a name\n\n{USAGE}"),
             },
             Some(s) if s.starts_with("--theme=") => theme = Some(s["--theme=".len()..].to_string()),
+            Some("--no-stats") => no_stats = true,
             Some("-h" | "--help") => {
                 println!("{USAGE}");
                 return Ok(());
@@ -140,7 +144,11 @@ fn run() -> Result<()> {
         EnableMouseCapture,
         EnableFocusChange
     );
-    let result = event_loop(&mut terminal, App::new(repo, net, tx), &rx);
+    let mut app = App::new(repo, net, tx);
+    if !no_stats {
+        app.stats = Some(sysmon::Sampler::start(ui::STATS_EVERY));
+    }
+    let result = event_loop(&mut terminal, app, &rx);
     let _ = execute!(
         std::io::stdout(),
         DisableBracketedPaste,

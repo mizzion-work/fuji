@@ -537,6 +537,10 @@ pub struct GeneralPrefs {
     pub pane_style: PaneStylePref,
     /// Dithered pixel art (and square corners); off by default.
     pub pixel_style: PixelStylePref,
+    /// CPU, GPU, memory and temperature in the status bar.
+    pub system_stats: bool,
+    /// Keep the macOS widgets' data up to date.
+    pub widgets: bool,
 }
 
 impl Default for GeneralPrefs {
@@ -561,6 +565,8 @@ impl Default for GeneralPrefs {
             dark_theme: String::new(),
             pane_style: PaneStylePref::Attached,
             pixel_style: PixelStylePref::Off,
+            system_stats: true,
+            widgets: true,
         }
     }
 }
@@ -801,6 +807,8 @@ mod tests {
                 dark_theme: "Ocean Dark".into(),
                 pane_style: PaneStylePref::Islands,
                 pixel_style: PixelStylePref::Full,
+                system_stats: false,
+                widgets: false,
             },
             ..Default::default()
         };

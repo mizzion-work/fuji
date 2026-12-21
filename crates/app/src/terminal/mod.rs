@@ -44,6 +44,7 @@ use crate::repo_view::RepoView;
 
 pub use panel::{PanelEvent, TabExtras, TerminalPanel, worktree_label, worktree_root};
 pub use procinfo::agent_label;
+pub use status::TabStatus;
 pub use profiles::{
     AgentProfile, CursorStylePref, FONT_SIZES, SCROLLBACK_CHOICES, TerminalConfigStore,
     init_terminal_config, terminal_config, update_terminal_config,

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/git-core", "crates/forge", "crates/updater", "crates/remote", "crates/app", "crates/yama"]
+members = ["crates/git-core", "crates/forge", "crates/updater", "crates/remote", "crates/sysmon", "crates/app", "crates/yama"]
 # The phone app (Native Shell) builds its own Rust in mobile/ext.
 exclude = ["mobile"]
 
@@ -14,6 +14,7 @@ git-core = { path = "crates/git-core" }
 forge = { path = "crates/forge" }
 updater = { path = "crates/updater" }
 remote = { path = "crates/remote" }
+sysmon = { path = "crates/sysmon" }
 gpui-kit = "=1.0.0"
 gpui_platform = "=0.3.0"
 anyhow = "1"

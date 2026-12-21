@@ -2577,6 +2577,7 @@ dependencies = [
  "remote",
  "serde",
  "serde_json",
+ "sysmon",
  "tempfile",
  "updater",
  "windows-sys 0.61.2",
@@ -9222,6 +9223,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sysmon"
+version = "2.2.0"
+dependencies = [
+ "core-foundation-sys",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "system-configuration"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11802,6 +11814,7 @@ dependencies = [
  "git-core",
  "ratatui",
  "serde_json",
+ "sysmon",
  "tempfile",
  "unicode-segmentation",
  "unicode-width",

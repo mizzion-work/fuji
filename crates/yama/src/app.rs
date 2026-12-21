@@ -185,6 +185,8 @@ pub struct LogState {
 
 pub struct App {
     pub repo: Repo,
+    /// System stats for the header (off with `--no-stats`, and in tests).
+    pub stats: Option<sysmon::Sampler>,
     pub net: Arc<NetOptions>,
     pub tx: Sender<Msg>,
     /// Bumped when another worktree is opened; older snapshots are dropped.
@@ -243,6 +245,7 @@ impl App {
     pub fn new(repo: Repo, net: Arc<NetOptions>, tx: Sender<Msg>) -> Self {
         let mut app = Self {
             repo,
+            stats: None,
             net,
             tx,
             epoch: 0,

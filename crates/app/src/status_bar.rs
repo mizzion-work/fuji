@@ -361,6 +361,9 @@ pub fn render(
                 ),
         );
     }
+    view.stats_item
+        .update(cx, |item, cx| item.set_tight(tight, cx));
+    bar = bar.child(view.stats_item.clone());
     let zoomed = crate::zoom::current(cx) != 100;
     bar.when(zoomed || !tight, |b| b.child(zoom_item(cx)))
         .when(!compact, |b| b.child(versions_item(muted)))

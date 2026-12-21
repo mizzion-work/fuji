@@ -181,3 +181,7 @@ pwsh tools/release-windows.ps1   # dist\<version>\
 ## Testing the updater against another repo
 
 `FUJI_UPDATE_REPO=owner/repo` and `FUJI_UPDATE_API=https://...` change where the updater checks.
+
+The widget extension (`Fuji.app/Contents/PlugIns/FujiWidgets.appex`, see [widgets.md](widgets.md)) needs no other
+secret: `tools/release.sh` signs it with the same certificate, sandboxed and with the app group
+`<APPLE_TEAM_ID>.com.mizzion-work.fuji`, and signs Fuji with that app group too.

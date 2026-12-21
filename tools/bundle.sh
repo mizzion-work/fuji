@@ -6,7 +6,7 @@
 #   sh tools/bundle.sh --features runtime_shaders
 # Then: open target/release/Fuji.app, or copy it to /Applications.
 # FUJI_TEAM_ID=<Apple team ID> bakes the team the updater accepts updates
-# from (tools/release.sh sets it).
+# from and builds the widgets for it (tools/release.sh sets it).
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
@@ -37,9 +37,22 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>$short_version</string>
   <key>LSMinimumSystemVersion</key><string>12.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>com.mizzion-work.fuji</string>
+      <key>CFBundleURLSchemes</key><array><string>fuji</string></array>
+    </dict>
+  </array>
 </dict>
 </plist>
 PLIST
+# Widgets (macOS 14+) read what Fuji writes into an app group named after
+# the team, so they come with a team: release builds, or FUJI_TEAM_ID set
+# by hand (they only load once signed by that team).
+if [ -n "${FUJI_TEAM_ID:-}" ]; then
+  sh "$here/tools/build-widgets.sh" "$app" "$FUJI_TEAM_ID"
+fi
 # Make Finder and the Dock pick up a changed icon.
 touch "$app"
 echo "built $app"

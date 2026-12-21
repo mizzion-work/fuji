@@ -98,7 +98,54 @@ fn draw_header(f: &mut Frame, app: &App, area: Rect) {
     if let Some(e) = &app.load_error {
         spans.push(Span::styled(format!("  ✗ {e}"), theme::error()));
     }
-    f.render_widget(Paragraph::new(Line::from(spans)), area);
+    let left = Line::from(spans);
+    let left_width = left.width();
+    f.render_widget(Paragraph::new(left), area);
+    // System stats on the right, as many as fit after the repository's own.
+    let room = (area.width as usize).saturating_sub(left_width + 2);
+    if let Some(text) = app
+        .stats
+        .as_ref()
+        .and_then(|s| s.latest())
+        .and_then(|s| stats_text(&s, room))
+    {
+        let w = unicode_width::UnicodeWidthStr::width(text.as_str()) as u16 + 1;
+        let right = Rect {
+            x: area.x + area.width.saturating_sub(w),
+            width: w.min(area.width),
+            ..area
+        };
+        f.render_widget(Paragraph::new(Span::styled(text, theme::dim())), right);
+    }
+}
+
+/// How often the header's system stats refresh.
+pub const STATS_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// The longest stats line that fits in `room` columns: CPU, GPU, memory,
+/// temperature, disk, then network; values the computer doesn't give are
+/// left out.
+pub fn stats_text(s: &sysmon::Snapshot, room: usize) -> Option<String> {
+    use sysmon::{fmt_percent, fmt_rate, fmt_temp};
+    let cpu = format!("CPU {}", fmt_percent(s.cpu));
+    let gpu = s.gpu.map(|g| format!("GPU {}", fmt_percent(g)));
+    let ram = format!("RAM {}", fmt_percent(s.mem_percent()));
+    let temp = s.hottest().map(|t| fmt_temp(Some(t)));
+    let disk = format!("disk {}", fmt_percent(s.disk_percent()));
+    let net = format!("↓{} ↑{}", fmt_rate(s.net_rx), fmt_rate(s.net_tx));
+    let join = |parts: Vec<Option<&String>>| -> String {
+        parts.into_iter().flatten().cloned().collect::<Vec<_>>().join(" · ")
+    };
+    let candidates = [
+        join(vec![Some(&cpu), gpu.as_ref(), Some(&ram), temp.as_ref(), Some(&disk), Some(&net)]),
+        join(vec![Some(&cpu), gpu.as_ref(), Some(&ram), temp.as_ref(), Some(&disk)]),
+        join(vec![Some(&cpu), gpu.as_ref(), Some(&ram), temp.as_ref()]),
+        join(vec![Some(&cpu), Some(&ram), temp.as_ref()]),
+        join(vec![Some(&cpu), Some(&ram)]),
+    ];
+    candidates
+        .into_iter()
+        .find(|c| unicode_width::UnicodeWidthStr::width(c.as_str()) <= room)
 }
 
 pub fn op_name(op: &OpState) -> &'static str {
@@ -1298,5 +1345,41 @@ mod tests {
     fn initials_of_names() {
         assert_eq!(initials("Ada Lovelace"), "AL");
         assert_eq!(initials(""), "?");
+    }
+}
+
+#[cfg(test)]
+mod stats_tests {
+    use super::stats_text;
+
+    #[test]
+    fn stats_shrink_to_fit() {
+        let s = sysmon::Snapshot {
+            cpu: 23.0,
+            gpu: Some(4.0),
+            mem_used: 61,
+            mem_total: 100,
+            cpu_temp: Some(54.0),
+            disk_used: 83,
+            disk_total: 100,
+            net_rx: 2048,
+            net_tx: 0,
+            ..Default::default()
+        };
+        assert_eq!(
+            stats_text(&s, 200).as_deref(),
+            Some("CPU 23% · GPU 4% · RAM 61% · 54°C · disk 83% · ↓2.0 KB/s ↑0 B/s")
+        );
+        assert_eq!(
+            stats_text(&s, 50).as_deref(),
+            Some("CPU 23% · GPU 4% · RAM 61% · 54°C · disk 83%")
+        );
+        assert_eq!(stats_text(&s, 20).as_deref(), Some("CPU 23% · RAM 61%"));
+        assert_eq!(stats_text(&s, 5), None);
+        let bare = sysmon::Snapshot {
+            mem_total: 1,
+            ..Default::default()
+        };
+        assert_eq!(stats_text(&bare, 30).as_deref(), Some("CPU 0% · RAM 0% · disk 0%"));
     }
 }

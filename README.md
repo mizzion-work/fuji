@@ -66,6 +66,7 @@ review the diff line by line and land it, from the desktop, the terminal or your
 | **MCP server** | `fuji mcp` lets agents report their status, ask questions and read your review comments. It runs over stdio, opens no port, and can't merge, rebase or delete. |
 | **Close and resume** | fuji warns before you close a tab, a window or the app while agents still run, and offers to resume those sessions the next time you open it. |
 | **Phone companion** | Pair a phone by QR code to get notified when an agent is blocked or ready, answer its questions, and review diffs while you're away. |
+| **Widgets and system stats** | macOS desktop and Notification Center widgets show which agents need you, finished or work, and your board cards; a click opens that agent. CPU, GPU, memory, temperature, disk and network in the status bar, in yama's header and in a widget. |
 
 ### Everyday Git
 
@@ -416,7 +417,8 @@ Tabs: `1` Log, `2` Status (stage files, hunks or lines; commit and amend), `3` B
 and symbols (`M A D ?`, `+ -`, `↑↓`), not colour alone, and `NO_COLOR=1` turns colour off.
 
 yama follows fuji's theme by default; `T` picks another with a live preview, and `--theme Nord` sets one for a single
-run. Up to 1.2 it was called `fuji-tui`.
+run. The header shows CPU, GPU, memory, temperature, disk and network as room allows; `--no-stats` hides them. Up to
+1.2 it was called `fuji-tui`.
 
 ## Documentation
 
@@ -425,6 +427,7 @@ run. Up to 1.2 it was called `fuji-tui`.
 | [docs/worktree-board.md](docs/worktree-board.md) | The board, Start agent, keys and MCP tools |
 | [docs/mobile.md](docs/mobile.md) | Phone access, pairing and push notifications |
 | [docs/containers.md](docs/containers.md) | The Containers view and how containers are linked |
+| [docs/widgets.md](docs/widgets.md) | System stats, what each OS gives, and the macOS widgets |
 | [docs/app-architecture.md](docs/app-architecture.md) | How the desktop app is put together |
 | [docs/releasing.md](docs/releasing.md) | Cutting a release and the secrets it needs |
 
