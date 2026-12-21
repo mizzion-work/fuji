@@ -42,7 +42,7 @@ use gpui_kit::{Context, Div, Entity, InteractiveElement as _, KeyBinding, Window
 use crate::actions::CommandEntry;
 use crate::repo_view::RepoView;
 
-pub use panel::{PanelEvent, TerminalPanel, worktree_label, worktree_root};
+pub use panel::{PanelEvent, TabExtras, TerminalPanel, worktree_label, worktree_root};
 pub use procinfo::agent_label;
 pub use profiles::{
     AgentProfile, CursorStylePref, FONT_SIZES, SCROLLBACK_CHOICES, TerminalConfigStore,
@@ -214,8 +214,26 @@ fn open_terminal_named(
     });
 }
 
-/// Opens a terminal tab named `name` in `cwd` running `command` (the
-/// board's Start agent).
+/// [`open_terminal_in`] with a name, environment, a prelude or a Run key
+/// (see [`TabExtras`]).
+pub fn open_terminal_extra(
+    rv: &mut RepoView,
+    cwd: PathBuf,
+    command: Option<String>,
+    name: Option<String>,
+    extras: TabExtras,
+    window: &mut Window,
+    cx: &mut Context<RepoView>,
+) {
+    rv.set_terminal_visible(true, cx);
+    let panel = rv.terminal_panel().clone();
+    panel.update(cx, |p, cx| {
+        p.open_extra(cwd, command, name, extras, window, cx);
+    });
+}
+
+/// Opens a terminal tab named `name` in `cwd` running `command` (an
+/// agent).
 pub fn open_agent_tab(
     rv: &mut RepoView,
     cwd: PathBuf,

@@ -537,11 +537,14 @@ impl WorktreeBoard {
                     if launcher == Launcher::Terminal {
                         for s in &started {
                             if s.outcome.is_ok() && !s.command.is_empty() {
-                                crate::terminal::open_agent_tab(
+                                // Setup (npm install…) runs before the agent.
+                                let extras = crate::run::new_worktree_extras(rv, &s.path, cx);
+                                crate::terminal::open_terminal_extra(
                                     rv,
                                     s.path.clone(),
-                                    s.command.clone(),
-                                    s.agent.clone(),
+                                    Some(s.command.clone()),
+                                    Some(s.agent.clone()),
+                                    extras,
                                     window,
                                     cx,
                                 );

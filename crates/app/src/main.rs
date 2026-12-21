@@ -58,6 +58,7 @@ mod pr;
 mod rebase_view;
 mod repo_view;
 mod responsive;
+mod run;
 mod resume;
 mod running;
 mod sample_repo;

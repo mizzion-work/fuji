@@ -1595,7 +1595,7 @@ impl WorktreeBoard {
 
     // ----------------------------------------------------- open elsewhere
 
-    fn selected_path(&self) -> Option<PathBuf> {
+    pub(crate) fn selected_path(&self) -> Option<PathBuf> {
         let k = self.selected.as_deref()?;
         Some(self.entry(k)?.worktree.path.clone())
     }

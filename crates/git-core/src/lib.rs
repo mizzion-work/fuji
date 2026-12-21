@@ -42,6 +42,7 @@ pub mod askpass;
 pub mod lfs;
 pub mod local_ipc;
 pub mod remote;
+pub mod run_config;
 pub mod undo;
 pub mod worktree;
 

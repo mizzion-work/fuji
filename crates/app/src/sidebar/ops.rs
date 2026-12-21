@@ -785,7 +785,10 @@ pub fn add_worktree(
                 rv.run_git_op_then(
                     GitOp::new(format!("Add worktree {}", path.display())),
                     move |ctx| Ok(git_core::worktree::add_worktree(&ctx.repo, &path, target)?),
-                    |rv, wt, _, cx| rv.open_repository(wt.path, cx),
+                    |rv, wt, window, cx| {
+                        crate::run::after_worktree_created(rv, wt.path.clone(), window, cx);
+                        rv.open_repository(wt.path, cx)
+                    },
                     window,
                     cx,
                 )

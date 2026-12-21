@@ -380,7 +380,9 @@ fn start_agent(
                     Ok(git_core::worktree::add_worktree(&ctx.repo, &path, target)?)
                 },
                 move |rv, wt, window, cx| {
-                    super::open_terminal_named(rv, wt.path, command, Some(name), window, cx)
+                    // Setup (npm install…) runs before the agent.
+                    let extras = crate::run::new_worktree_extras(rv, &wt.path, cx);
+                    super::open_terminal_extra(rv, wt.path, command, Some(name), extras, window, cx)
                 },
                 window,
                 cx,

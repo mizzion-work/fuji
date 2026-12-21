@@ -155,14 +155,16 @@ pub enum Section {
     Integrations,
     Git,
     Mobile,
+    Run,
 }
 
 impl Section {
-    pub const ALL: [Section; 7] = [
+    pub const ALL: [Section; 8] = [
         Self::General,
         Self::Graph,
         Self::Diff,
         Self::Terminal,
+        Self::Run,
         Self::Integrations,
         Self::Git,
         Self::Mobile,
@@ -177,6 +179,7 @@ impl Section {
             Self::Integrations => "Integrations",
             Self::Git => "Git",
             Self::Mobile => "Mobile",
+            Self::Run => "Run",
         }
     }
 
@@ -189,6 +192,7 @@ impl Section {
             Self::Integrations => IconName::Blocks,
             Self::Git => IconName::GitBranch,
             Self::Mobile => IconName::Smartphone,
+            Self::Run => IconName::Play,
         }
     }
 }
@@ -198,6 +202,18 @@ impl Section {
 /// cycle, when the workspace can be read.
 pub fn open(workspace: Entity<Workspace>, window: &mut Window, cx: &mut App) {
     window.defer(cx, move |window, cx| show(workspace, window, cx));
+}
+
+/// The section the next Settings window opens at.
+struct NextSection(Section);
+
+impl gpui_kit::Global for NextSection {}
+
+/// Opens Settings at `section` (from anywhere: dispatches the usual
+/// Settings action).
+pub fn open_at(section: Section, window: &mut Window, cx: &mut App) {
+    cx.set_global(NextSection(section));
+    window.dispatch_action(Box::new(crate::actions::OpenSettings), cx);
 }
 
 fn show(workspace: Entity<Workspace>, window: &mut Window, cx: &mut App) {
@@ -251,6 +267,8 @@ pub struct SettingsView {
     git_version: Option<String>,
     /// gpg / ssh-keygen / gpgsm as git would find them (`None`: loading).
     sig_helpers: Option<git_core::signature::Helpers>,
+    /// Settings ▸ Run for the front tab's repository.
+    run: Entity<crate::run::RunSettings>,
     _subs: Vec<Subscription>,
 }
 
@@ -378,9 +396,24 @@ impl SettingsView {
             subs.push(cx.observe(&ws, |_, _, cx| cx.notify()));
         }
 
+        let front = workspace
+            .upgrade()
+            .and_then(|ws| ws.read(cx).active_view().cloned());
+        let (repo, main) = front
+            .map(|v| {
+                let v = v.read(cx);
+                (Some(v.repo().clone()), Some(crate::run::main_workdir(v)))
+            })
+            .unwrap_or((None, None));
+        let run = cx.new(|cx| crate::run::RunSettings::new(repo.as_ref(), main, window, cx));
+        let section = if cx.has_global::<NextSection>() {
+            cx.remove_global::<NextSection>().0
+        } else {
+            Section::General
+        };
         let this = Self {
             workspace,
-            section: Section::General,
+            section,
             size: Default::default(),
             fetch_input,
             clone_input,
@@ -395,6 +428,7 @@ impl SettingsView {
             identity: IdentityState::Loading,
             git_version: None,
             sig_helpers: None,
+            run,
             _subs: subs,
         };
         this.load_git(window, cx);
@@ -1588,6 +1622,7 @@ impl Render for SettingsView {
             Section::Integrations => self.integrations(cx),
             Section::Git => self.git(cx),
             Section::Mobile => crate::mobile::settings_rows(cx),
+            Section::Run => vec![self.run.clone().into_any_element()],
         };
         let body = div()
             .id(SharedString::from(format!(

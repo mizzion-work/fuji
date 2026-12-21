@@ -13,6 +13,7 @@ use git_core::board::LandMethod;
 use git_core::board_store::{self, Actor, LineComment, Priority, Status, Verdict};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
@@ -1381,6 +1382,20 @@ impl WorktreeBoard {
                                     cx.listener(|this, _, window, cx| this.watch_live(window, cx)),
                                 ),
                         )
+                        .when_some(self.selected_path(), |row, path| {
+                            let rv = self.repo_view.downgrade();
+                            row.child(
+                                Button::new("bp-run")
+                                    .xsmall()
+                                    .ghost()
+                                    .icon(IconName::Play)
+                                    .label("Run")
+                                    .tooltip("Run, set up or open this worktree's dev server")
+                                    .dropdown_menu(move |m, _, cx| {
+                                        crate::run::menu(m, rv.clone(), path.clone(), cx)
+                                    }),
+                            )
+                        })
                         .child(
                             Button::new("bp-remove")
                                 .xsmall()

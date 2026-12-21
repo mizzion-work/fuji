@@ -603,6 +603,8 @@ pub fn render(
     let right = h_flex()
         .gap_0p5()
         .items_center()
+        .child(crate::run::toolbar_button(view, fit.labels_sync(), cx))
+        .child(divider(cx))
         .child(panel_toggle(
             "tb-sidebar",
             IconName::PanelLeft,

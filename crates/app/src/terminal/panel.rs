@@ -88,8 +88,22 @@ struct Tab {
     /// The launcher command it was started from (what a resume starts
     /// from; a resumed tab runs another command).
     launcher: Option<String>,
+    /// The Run command this tab runs (`crate::run`): not an agent, not
+    /// resumed, replaced when the same command runs again.
+    run: Option<String>,
     view: Entity<TerminalView>,
     _sub: Subscription,
+}
+
+/// What else a new tab gets: environment, a command that runs before its
+/// own, and the Run command it belongs to.
+#[derive(Debug, Clone, Default)]
+pub struct TabExtras {
+    pub env: Vec<(String, String)>,
+    /// Runs first (a new worktree's setup); the tab's command runs after it
+    /// either way.
+    pub prelude: Option<String>,
+    pub run: Option<String>,
 }
 
 /// The cursor a new or open tab starts with.
@@ -466,7 +480,51 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) -> Option<Entity<TerminalView>> {
         let launcher = command.clone();
-        self.open_with(cwd, command, launcher, name, window, cx)
+        self.open_with(cwd, command, launcher, name, TabExtras::default(), window, cx)
+    }
+
+    /// [`open`](Self::open) with environment, a prelude or a Run key. A tab
+    /// already running the same Run key closes first.
+    pub fn open_extra(
+        &mut self,
+        cwd: PathBuf,
+        command: Option<String>,
+        name: Option<String>,
+        extras: TabExtras,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<TerminalView>> {
+        if let Some(key) = extras.run.clone() {
+            self.stop_run(&key, cx);
+        }
+        let launcher = command.clone();
+        self.open_with(cwd, command, launcher, name, extras, window, cx)
+    }
+
+    /// Whether the tab of Run key `key` is open and still running.
+    pub fn run_state(&self, key: &str, cx: &App) -> Option<bool> {
+        self.tabs
+            .iter()
+            .find(|t| t.run.as_deref() == Some(key))
+            .map(|t| t.view.read(cx).session().exit().is_none())
+    }
+
+    /// Closes the tab of Run key `key` (stopping what it runs).
+    pub fn stop_run(&mut self, key: &str, cx: &mut Context<Self>) {
+        if let Some(i) = self.tabs.iter().position(|t| t.run.as_deref() == Some(key)) {
+            self.close_now(i, cx);
+        }
+    }
+
+    /// Shows the tab of Run key `key`; false when there is none.
+    pub fn show_run(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        match self.tabs.iter().position(|t| t.run.as_deref() == Some(key)) {
+            Some(i) => {
+                self.activate(i, cx);
+                true
+            }
+            None => false,
+        }
     }
 
     /// The open terminal tabs as they would be resumed (exited ones left
@@ -476,7 +534,8 @@ impl TerminalPanel {
         let mut active = 0;
         for (i, tab) in self.tabs.iter().enumerate() {
             let view = tab.view.read(cx);
-            if view.session().exit().is_some() {
+            // Exited tabs and Run commands (dev servers…) don't come back.
+            if view.session().exit().is_some() || tab.run.is_some() {
                 continue;
             }
             if i == self.active {
@@ -561,6 +620,7 @@ impl TerminalPanel {
             run,
             saved.launcher.clone(),
             Some(saved.name.clone()),
+            TabExtras::default(),
             window,
             cx,
         );
@@ -578,6 +638,7 @@ impl TerminalPanel {
         command: Option<String>,
         launcher: Option<String>,
         name: Option<String>,
+        extras: TabExtras,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<TerminalView>> {
@@ -599,8 +660,16 @@ impl TerminalPanel {
                 }
             }
         }
+        if let Some(prelude) = extras.prelude.as_deref().filter(|p| !p.trim().is_empty()) {
+            let shell = git_core::board_agent::ShellKind::of(&super::login_shell());
+            run = Some(match run {
+                Some(r) => git_core::run_config::then(shell, prelude, &r),
+                None => prelude.to_string(),
+            });
+        }
         let mut spec = SessionSpec::shell(cwd, run);
         spec.command = command.clone();
+        spec.env = extras.env;
         spec.scrollback = cfg.scrollback;
         spec.cursor = cursor_style(&cfg);
         spec.agent_events = events;
@@ -626,8 +695,9 @@ impl TerminalPanel {
         self.tabs.push(Tab {
             id,
             name,
-            is_agent: command.is_some(),
+            is_agent: command.is_some() && extras.run.is_none(),
             launcher,
+            run: extras.run,
             view: view.clone(),
             _sub: sub,
         });

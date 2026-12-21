@@ -751,6 +751,11 @@ pub fn start(req: &Request) -> Result<Vec<Started>> {
     let plans = plans(&main, &branch, req.count, &req.profile.command);
     check_plans(&repo, &plans)?;
     let title = task_title(&req.task);
+    // The repository's setup step (npm install…) runs before the agent in
+    // launchers outside Fuji; Fuji's own terminal adds it itself.
+    let setup = crate::run_config::load(&repo.common_dir, &main)
+        .setup_command()
+        .map(str::to_string);
     let mut out = Vec::new();
     for p in plans {
         if let Err(e) = worktree::add_worktree(
@@ -803,7 +808,13 @@ pub fn start(req: &Request) -> Result<Vec<Started>> {
         record_started(&repo.common_dir, &p.branch, started)?;
         let outcome = match req.launcher {
             Launcher::Terminal => Ok(String::new()),
-            l => launch(l, &req.custom, &p.path, &p.branch, &p.agent, &command),
+            l => {
+                let line = match &setup {
+                    Some(setup) => crate::run_config::then(req.shell, setup, &command),
+                    None => command.clone(),
+                };
+                launch(l, &req.custom, &p.path, &p.branch, &p.agent, &line)
+            }
         };
         if let Err(e) = &outcome {
             let key = p.branch.clone();

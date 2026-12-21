@@ -359,6 +359,8 @@ impl RepoView {
                 this.update_live_target(cx);
             }
             this.check_attention(cx);
+            // The toolbar's Run button shows what runs.
+            cx.notify();
         })
         .detach();
         cx.subscribe(&terminal, |_, _, ev: &crate::terminal::PanelEvent, cx| match ev {
@@ -710,7 +712,7 @@ impl RepoView {
 
     /// The worktree the active terminal tab runs in (the repository's own
     /// when no tab is open).
-    fn terminal_root(&self, cx: &App) -> PathBuf {
+    pub(crate) fn terminal_root(&self, cx: &App) -> PathBuf {
         let cwd = self.terminal.read(cx).active_cwd(cx);
         cwd.as_deref()
             .and_then(|cwd| {
@@ -2254,6 +2256,7 @@ impl Render for RepoView {
             .map(|d| crate::terminal::repo_view_actions(d, cx))
             .map(|el| crate::editor::register_repo_actions(el, cx))
             .map(|el| crate::lfs::bind_actions(el, cx))
+            .map(|el| crate::run::bind_actions(el, cx))
             .bg(cx.theme().background)
             .child(crate::toolbar::render(self, window, cx))
             .when_some(self.render_resume_bar(cx), |el, bar| el.child(bar))

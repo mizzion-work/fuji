@@ -189,8 +189,13 @@ pub fn add_worktree(repo: &Repo, path: &Path, target: WorktreeTarget) -> Result<
         }
     }
     g.run()?;
-    list_worktrees(&repo.workdir)?
-        .into_iter()
+    let all = list_worktrees(&repo.workdir)?;
+    // Files git doesn't carry (.env…), from the main worktree; a failed
+    // copy doesn't undo the worktree.
+    if let Some(main) = all.iter().find(|w| w.is_main) {
+        let _ = crate::run_config::prepare_worktree(&repo.common_dir, &main.path, path);
+    }
+    all.into_iter()
         .find(|wt| same_path(&wt.path, path))
         .ok_or_else(|| Error::Other(format!("worktree {} not listed after add", path.display())))
 }
@@ -362,6 +367,16 @@ mod tests {
         assert_eq!(wts[0].head, None);
         assert_eq!(wts[0].branch.as_deref(), Some("main"));
         assert_eq!(wts[0].ahead_behind, None);
+    }
+
+    #[test]
+    fn new_worktrees_get_the_env_files_of_the_main_one() {
+        let t = TestRepo::new();
+        t.commit("one", &[("a.txt", "1"), (".gitignore", ".env*\n")]);
+        std::fs::write(t.repo.workdir.join(".env"), "SECRET=1").unwrap();
+        let path = t.dir.path().join("wt-env");
+        add_worktree(&t.repo, &path, WorktreeTarget::Detached("HEAD".into())).unwrap();
+        assert_eq!(std::fs::read_to_string(path.join(".env")).unwrap(), "SECRET=1");
     }
 
     #[test]
