@@ -2,11 +2,11 @@ Origin: Fuji
 Label: Fuji
 Suite: stable
 Codename: stable
-Version: 2.1.2
-Date: Sun, 20 Dec 2026 23:15:39 UTC
+Version: 2.2.0
+Date: Mon, 21 Dec 2026 05:39:16 UTC
 Architectures: amd64
 Components: main
 Description: Fuji, a Git client (https://gitfuji.dev)
 SHA256:
- 7c1725429a74133b81143c928a60550dc297e964aeeb883f16df954108eafd3b 780 main/binary-amd64/Packages
- a7cab60a2662dd5c3f7a4446fa32f1d0bd82e6bea1b04eba92f6fbd82da27cd1 530 main/binary-amd64/Packages.gz
+ 4adfe1fbe0f301290dc9b132895810475bab053814ca7789b5f462461f6b78e3 780 main/binary-amd64/Packages
+ 982410a0f6336dbd1680a3b91d9f069c092062fde71cf2f987a6c5e0fc22f927 533 main/binary-amd64/Packages.gz

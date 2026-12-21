@@ -1,9 +1,9 @@
 Package: fuji
-Version: 2.1.2
+Version: 2.2.0
 Section: devel
 Priority: optional
 Architecture: amd64
-Installed-Size: 86596
+Installed-Size: 87488
 Depends: git, libc6 (>= 2.35), libxkbcommon0, libxkbcommon-x11-0, libxcb1, libwayland-client0, libvulkan1, libfontconfig1, libfreetype6
 Recommends: mesa-vulkan-drivers, xdg-utils, gnome-keyring | kwalletmanager
 Maintainer: mizzion-work
@@ -11,9 +11,9 @@ Homepage: https://github.com/mizzion-work/fuji
 Description: Git client for worktrees, diffs and agents
  Fuji shows branches, worktrees and diffs side by side, with a built-in
  terminal for running coding agents.
-Filename: pool/v2.1.2/Fuji-2.1.2-linux-x86_64.deb
-Size: 24783282
-MD5sum: d14e18842655956b94ff14fd91cfe4c9
-SHA1: d3a1869e18ee356fb06e92ab8c70b849f8bcd49f
-SHA256: fbff688c7ac39c671e888dadb82e9e33e5a747b2d4e29b58812a166d54772934
+Filename: pool/v2.2.0/Fuji-2.2.0-linux-x86_64.deb
+Size: 25041056
+MD5sum: e15b73f3f86782433527d898ecad3eea
+SHA1: aa530690611ed3faf6d881003948360eac6b5279
+SHA256: 0de32aa9799a70245c9ca363068b11f70fb13d31a7f50bb0283cd6fec3abdd7d
 
