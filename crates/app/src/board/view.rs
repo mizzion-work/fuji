@@ -635,6 +635,17 @@ impl WorktreeBoard {
                     .label("Mark read / unread")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_read(cx))),
             )
+            .when(n == 2, |d| {
+                d.child(
+                    Button::new("bulk-compare")
+                        .xsmall()
+                        .outline()
+                        .icon(IconName::GitCompare)
+                        .label("Compare")
+                        .tooltip("Diff the two branches (=)")
+                        .on_click(cx.listener(|this, _, _, cx| this.compare(cx))),
+                )
+            })
             .child(
                 Button::new("bulk-land")
                     .xsmall()
@@ -1267,6 +1278,17 @@ impl WorktreeBoard {
                         .gap_1()
                         .flex_wrap()
                         .child(
+                            Button::new("bp-send")
+                                .xsmall()
+                                .ghost()
+                                .icon(IconName::Send)
+                                .label("Send review to agent")
+                                .tooltip("S: to the agent running in this worktree")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.send_review(window, cx)
+                                })),
+                        )
+                        .child(
                             Button::new("bp-copy")
                                 .xsmall()
                                 .ghost()
@@ -1892,6 +1914,14 @@ impl WorktreeBoard {
                     .icon(IconName::Bot)
                     .tooltip("Copy review for agent (C)")
                     .on_click(cx.listener(|this, _, _, cx| this.copy_review(cx))),
+            )
+            .child(
+                Button::new("br-send")
+                    .xsmall()
+                    .ghost()
+                    .icon(IconName::Send)
+                    .tooltip("Send review to the agent (S)")
+                    .on_click(cx.listener(|this, _, window, cx| this.send_review(window, cx))),
             )
             .child(
                 Button::new("br-land")

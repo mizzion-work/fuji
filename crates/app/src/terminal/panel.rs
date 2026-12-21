@@ -52,6 +52,16 @@ pub fn worktree_label(worktrees: &[Worktree], cwd: &Path) -> String {
     }
 }
 
+/// The worktree (of `worktrees`) whose folder holds `cwd`: the deepest
+/// one, as worktrees can live inside the main one.
+fn owning_worktree(worktrees: &[Worktree], cwd: &Path) -> Option<PathBuf> {
+    worktrees
+        .iter()
+        .filter(|w| cwd.starts_with(&w.path))
+        .max_by_key(|w| w.path.components().count())
+        .map(|w| w.path.clone())
+}
+
 /// Colour hint for a status (always shown with its glyph and word).
 fn status_color(status: &TabStatus, cx: &App) -> Hsla {
     match status {
@@ -285,6 +295,44 @@ impl TerminalPanel {
         .detach();
         self.activate(index, cx);
         true
+    }
+
+    /// Gives `text` to the agent running in a tab of `worktree` (the
+    /// active tab first, then the newest; a tab of a worktree nested inside
+    /// `worktree` doesn't count) with [`Self::send_to_tab`]. Returns the
+    /// agent's name, or `None` when no tab there runs an agent (a plain
+    /// shell would run the text as commands).
+    pub fn send_to_agent_in(
+        &mut self,
+        worktree: &Path,
+        text: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let canon = |p: &Path| git_core::cli::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let target = canon(worktree);
+        let mut order: Vec<usize> = (0..self.tabs.len()).rev().collect();
+        if let Some(pos) = order.iter().position(|&i| i == self.active) {
+            order.remove(pos);
+            order.insert(0, self.active);
+        }
+        let (id, name) = order.into_iter().find_map(|i| {
+            let tab = &self.tabs[i];
+            let view = tab.view.read(cx);
+            let session = view.session();
+            let home = owning_worktree(&self.worktrees, session.cwd())
+                .unwrap_or_else(|| session.cwd().to_path_buf());
+            if canon(&home) != target {
+                return None;
+            }
+            let name = if tab.is_agent && view.has_running_program() {
+                tab.name.clone()
+            } else {
+                let (program, _) = session.foreground_agent()?;
+                super::agent_label(program).to_string()
+            };
+            Some((tab.id, name))
+        })?;
+        self.send_to_tab(id, text, cx).then_some(name)
     }
 
     /// Number of open terminal tabs.
@@ -1022,6 +1070,21 @@ mod tests {
             changed_files: None,
             ahead_behind: None,
         }
+    }
+
+    #[test]
+    fn the_deepest_worktree_owns_a_folder() {
+        let wts = vec![
+            wt("/src/fuji", Some("main"), false),
+            wt("/src/fuji/.worktrees/a", Some("a"), false),
+        ];
+        let own = |p: &str| owning_worktree(&wts, Path::new(p));
+        assert_eq!(own("/src/fuji/crates"), Some(PathBuf::from("/src/fuji")));
+        assert_eq!(
+            own("/src/fuji/.worktrees/a/src"),
+            Some(PathBuf::from("/src/fuji/.worktrees/a"))
+        );
+        assert_eq!(own("/elsewhere"), None);
     }
 
     #[test]

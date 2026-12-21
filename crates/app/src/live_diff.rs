@@ -8,6 +8,11 @@
 //! worktree itself, compares each reload with the last one to mark the
 //! files that just changed, and, with Follow on, scrolls to the newest.
 //!
+//! Review: select lines and press Comment (or Enter) to write a comment
+//! that goes straight to the agent working in that worktree
+//! ([`LiveDiffEvent::SendComment`]; `RepoView::send_to_agent` picks the
+//! chat or the terminal tab). Land… opens the board's land dialog for it.
+//!
 //! Pure bits ([`changed_paths`], [`ago_label`]) are unit-tested.
 
 use std::collections::HashMap;
@@ -18,14 +23,16 @@ use futures::StreamExt as _;
 use futures::channel::mpsc;
 use git_core::diff::{ChangeKind, FileDiff};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, Icon, Selectable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, px,
 };
 
+use crate::diff_view::comment::{self, CommentTarget};
 use crate::diff_view::{DiffSource, DiffView, DiffViewEvent};
 use crate::icons::IconName;
 use crate::model::RefreshScope;
@@ -46,9 +53,25 @@ struct FileRow {
     removed: usize,
 }
 
+/// What the live diff asks its owner to do.
+#[derive(Debug, Clone)]
+pub enum LiveDiffEvent {
+    /// Give `text` (a review comment) to the agent working in `workdir`.
+    SendComment { workdir: PathBuf, text: String },
+    /// Open the land dialog for the worktree at `workdir`.
+    Land(PathBuf),
+}
+
+impl EventEmitter<LiveDiffEvent> for LiveDiffPane {}
+
 pub struct LiveDiffPane {
     focus_handle: FocusHandle,
     diff: Entity<DiffView>,
+    /// The lines a comment is being written about.
+    composing: Option<CommentTarget>,
+    input: Entity<TextareaState>,
+    /// Where the last comment went ("Sent to Claude Code in the terminal").
+    last_sent: Option<SharedString>,
     /// The worktree being watched.
     workdir: Option<PathBuf>,
     /// Its branch (or folder) for the header.
@@ -72,12 +95,31 @@ pub struct LiveDiffPane {
 
 impl LiveDiffPane {
     pub fn new(repo_view: Entity<RepoView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let diff = cx.new(|cx| DiffView::new(repo_view, window, cx));
-        let subs = vec![cx.subscribe(&diff, |this, _, ev: &DiffViewEvent, cx| {
-            if matches!(ev, DiffViewEvent::Loaded) {
-                this.on_loaded(cx);
-            }
-        })];
+        let diff = cx.new(|cx| {
+            let mut d = DiffView::new(repo_view, window, cx);
+            d.set_comments(true, cx);
+            d
+        });
+        let input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 6)
+                .submit_on_enter(true)
+                .placeholder("What should the agent change here?")
+        });
+        let subs = vec![
+            cx.subscribe_in(&diff, window, |this, _, ev: &DiffViewEvent, window, cx| {
+                match ev {
+                    DiffViewEvent::Loaded => this.on_loaded(cx),
+                    DiffViewEvent::Comment(t) => this.compose(t.clone(), window, cx),
+                    DiffViewEvent::LinesAction { .. } => {}
+                }
+            }),
+            cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { shift: false, .. } = ev {
+                    this.send_comment(window, cx);
+                }
+            }),
+        ];
         // Fades the "just changed" marks.
         let tick = cx.spawn(async move |this, cx| {
             loop {
@@ -97,6 +139,9 @@ impl LiveDiffPane {
         Self {
             focus_handle: cx.focus_handle(),
             diff,
+            composing: None,
+            input,
+            last_sent: None,
             workdir: None,
             label: String::new(),
             follow: true,
@@ -129,6 +174,8 @@ impl LiveDiffPane {
             return;
         }
         self.workdir = Some(workdir.clone());
+        self.composing = None;
+        self.last_sent = None;
         self.seen.clear();
         self.seeded = false;
         self.recent.clear();
@@ -178,6 +225,7 @@ impl LiveDiffPane {
 
     /// Stops watching (the split closed).
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.composing = None;
         self._watcher = None;
         self._watch_task = None;
         self.workdir = None;
@@ -187,6 +235,172 @@ impl LiveDiffPane {
         self.recent.clear();
         self.rows.clear();
         cx.notify();
+    }
+
+    // ---------------------------------------------------------- comments
+
+    /// Opens the comment box for `target`.
+    fn compose(&mut self, target: CommentTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if self.workdir.is_none() {
+            return;
+        }
+        // Reading and commenting: don't jump away.
+        self.follow = false;
+        self.composing = Some(target);
+        self.last_sent = None;
+        self.input.update(cx, |i, cx| i.focus(window, cx));
+        cx.notify();
+    }
+
+    fn cancel_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.composing = None;
+        let handle = self.diff.focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn send_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let body = self.input.read(cx).value().trim().to_string();
+        let (Some(target), Some(workdir)) = (self.composing.clone(), self.workdir.clone()) else {
+            return;
+        };
+        if body.is_empty() {
+            return;
+        }
+        self.input.update(cx, |i, cx| i.set_value("", window, cx));
+        self.composing = None;
+        let text = comment::message(&target, &body);
+        cx.emit(LiveDiffEvent::SendComment { workdir, text });
+        let handle = self.diff.focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// Shows where the last comment went, under the diff.
+    pub fn set_sent(&mut self, note: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.last_sent = Some(note.into());
+        cx.notify();
+    }
+
+    fn render_composer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme();
+        let muted = theme.muted_foreground;
+        let shell = || {
+            v_flex()
+                .flex_none()
+                .px(crate::theme::PAD_X)
+                .py_2()
+                .gap_1p5()
+                .bg(crate::theme::surface_side(cx))
+                .border_t_1()
+                .border_color(crate::theme::hairline(cx))
+                .text_xs()
+        };
+        let Some(t) = &self.composing else {
+            let note = self.last_sent.clone()?;
+            return Some(
+                shell()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_color(muted)
+                            .child(Icon::new(IconName::Check).size(px(13.)))
+                            .child(div().flex_1().min_w_0().truncate().child(note)),
+                    )
+                    .into_any_element(),
+            );
+        };
+        let n = t.line_count();
+        let quoted: Vec<AnyElement> = t
+            .quoted
+            .iter()
+            .take(3)
+            .map(|q| {
+                div()
+                    .truncate()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_color(muted)
+                    .child(q.clone())
+                    .into_any_element()
+            })
+            .collect();
+        Some(
+            shell()
+                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                    if ev.keystroke.key == "escape" {
+                        this.cancel_comment(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            Icon::new(IconName::MessageSquare)
+                                .size(px(13.))
+                                .text_color(crate::theme::accent(cx)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                .child(format!(
+                                    "Comment on {} ({n} line{})",
+                                    t.location(),
+                                    if n == 1 { "" } else { "s" }
+                                )),
+                        )
+                        .child(div().flex_none().text_color(muted).child(format!(
+                            "for the agent in {}",
+                            if self.label.is_empty() {
+                                "this worktree"
+                            } else {
+                                &self.label
+                            }
+                        ))),
+                )
+                .children(quoted)
+                .when(n > 3, |d| {
+                    d.child(
+                        div()
+                            .text_color(muted)
+                            .child(format!("… {} more", n - 3)),
+                    )
+                })
+                .child(Textarea::new(&self.input).aria_label("Comment for the agent").small())
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_color(muted)
+                                .child("Enter sends · Shift+Enter new line · Esc cancels"),
+                        )
+                        .child(
+                            Button::new("live-comment-cancel")
+                                .xsmall()
+                                .ghost()
+                                .label("Cancel")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.cancel_comment(window, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new("live-comment-send")
+                                .xsmall()
+                                .primary()
+                                .icon(IconName::Send)
+                                .label("Send to agent")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.send_comment(window, cx)
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// A reload landed: mark what changed and follow it.
@@ -317,6 +531,19 @@ impl LiveDiffPane {
                             .text_color(crate::theme::removed(cx))
                             .child(format!("−{removed}")),
                     )
+            })
+            .when_some(self.workdir.clone(), |d, dir| {
+                d.child(
+                    Button::new("live-diff-land")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::GitMerge))
+                        .label("Land…")
+                        .tooltip("Land this worktree's commits on the base branch")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(LiveDiffEvent::Land(dir.clone()))
+                        })),
+                )
             })
             .child(
                 Button::new("live-diff-follow")
@@ -526,6 +753,7 @@ impl Render for LiveDiffPane {
             .bg(cx.theme().background)
             .child(header)
             .child(div().flex_1().min_h_0().child(body))
+            .children(self.render_composer(cx))
     }
 }
 

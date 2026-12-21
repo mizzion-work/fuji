@@ -19,6 +19,7 @@
 //! CI comes from the forge (`Forge::commit_checks`) when one is set up for
 //! the Pull Requests pane.
 
+mod agent_work;
 pub mod logic;
 mod start;
 mod view;
@@ -74,6 +75,8 @@ gpui_kit::actions!(
         ShowMyWorktrees,
         ShowCurrentCycle,
         StartAgentFromBoard,
+        CompareWorktrees,
+        SendReviewToAgent,
     ]
 );
 
@@ -104,6 +107,12 @@ pub fn commands() -> Vec<CommandEntry> {
         e("Worktrees: Remove Worktree…", || Box::new(RemoveWorktree)),
         e("Worktrees: Copy Review for Agent", || {
             Box::new(CopyReviewForAgent)
+        }),
+        e("Worktrees: Send Review to Agent", || {
+            Box::new(SendReviewToAgent)
+        }),
+        e("Worktrees: Compare Two Worktrees", || {
+            Box::new(CompareWorktrees)
         }),
         e("Worktrees: Toggle List / Board", || {
             Box::new(ToggleBoardLayout)
@@ -157,6 +166,8 @@ pub fn bind_actions(el: Div, pane: &Entity<WorktreeBoard>) -> Div {
     let el = on::<LandWorktree>(el, pane, |p, w, cx| p.open_land(w, cx));
     let el = on::<RemoveWorktree>(el, pane, |p, w, cx| p.open_remove(w, cx));
     let el = on::<CopyReviewForAgent>(el, pane, |p, _, cx| p.copy_review(cx));
+    let el = on::<SendReviewToAgent>(el, pane, |p, w, cx| p.send_review(w, cx));
+    let el = on::<CompareWorktrees>(el, pane, |p, _, cx| p.compare(cx));
     let el = on::<ToggleBoardLayout>(el, pane, |p, _, cx| p.toggle_layout(cx));
     let el = on::<SaveBoardView>(el, pane, |p, w, cx| p.open_save_view(w, cx));
     let el = on::<ShowBoardInbox>(el, pane, |p, _, cx| p.set_view(ViewSel::Inbox, cx));
@@ -269,6 +280,9 @@ pub struct WorktreeBoard {
     replying_to: Option<u64>,
     show_resolved: bool,
     busy: Option<SharedString>,
+    /// The worktree whose land dialog opens after the next load (the live
+    /// diff's Land…).
+    pending_land: Option<PathBuf>,
     visible: bool,
     tick: u64,
     _subs: Vec<Subscription>,
@@ -361,6 +375,7 @@ impl WorktreeBoard {
             replying_to: None,
             show_resolved: false,
             busy: None,
+            pending_land: None,
             visible: false,
             tick: 0,
             _subs: subs,
@@ -576,6 +591,7 @@ impl WorktreeBoard {
             self.selected = logic::order(&rows, &groups).into_iter().next();
         }
         self.sync_diff(cx);
+        self.open_pending_land(cx);
         if matches!(self.forge, ForgeLink::Idle) {
             self.connect_forge(cx);
         } else {
@@ -850,6 +866,8 @@ impl WorktreeBoard {
             "l" => self.open_labels(window, cx),
             "u" => self.toggle_read(cx),
             "c" => self.copy_review(cx),
+            "s" => self.send_review(window, cx),
+            "=" => self.compare(cx),
             "v" => self.toggle_layout(cx),
             "i" => self.set_view(ViewSel::Inbox, cx),
             "w" => self.open_assign(window, cx),
@@ -1613,6 +1631,16 @@ impl WorktreeBoard {
     /// changes until its button is pressed.
     pub(crate) fn open_land(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let targets = self.targets();
+        self.open_land_rows(targets, window, cx);
+    }
+
+    /// The land dialog for `targets`.
+    pub(crate) fn open_land_rows(
+        &mut self,
+        targets: Vec<Row>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if targets.is_empty() {
             return;
         }
@@ -1654,7 +1682,7 @@ impl WorktreeBoard {
             );
             if let Some(paths) = e.conflicts.as_ref().filter(|p| !p.is_empty()) {
                 line += &format!(
-                    ". ⚠ Conflicts with {base} in {}: landing will stop; ask the agent to rebase on {base} first",
+                    ". ⚠ Conflicts with {base} in {}: landing will stop and offer to resolve them",
                     paths.join(", ")
                 );
             }
@@ -1756,15 +1784,7 @@ impl WorktreeBoard {
                     done.push(s);
                 }
                 Landed::Conflicts { key, paths } => {
-                    self.notify_error(
-                        &format!("{key} conflicts with {base}"),
-                        format!(
-                            "Nothing changed. Conflicts in {}. Ask the agent to rebase on {base} \
-                             (Copy Review for Agent), then land again.",
-                            paths.join(", ")
-                        ),
-                        cx,
-                    );
+                    self.offer_conflict_fix(key, paths, cx);
                 }
                 Landed::Failed { key, error } => {
                     self.notify_error(&format!("Couldn't land {key}"), error, cx);

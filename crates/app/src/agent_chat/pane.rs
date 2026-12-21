@@ -534,6 +534,31 @@ impl AgentChatPane {
         cx.notify();
     }
 
+    /// Sends `text` as if it was typed (a review comment from the live
+    /// diff). While a turn runs it waits in the message box instead, after
+    /// anything already typed there; returns whether it went now.
+    pub fn send_text(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let typed = self.input.read(cx).value().to_string();
+        if self.state == State::Working || self.queued.is_some() {
+            let joined = if typed.trim().is_empty() {
+                text.to_string()
+            } else {
+                format!("{}\n\n{text}", typed.trim_end())
+            };
+            self.input
+                .update(cx, |i, cx| i.set_value(joined, window, cx));
+            cx.notify();
+            return false;
+        }
+        self.input.update(cx, |i, cx| i.set_value(text, window, cx));
+        self.send(window, cx);
+        // Whatever was typed before stays for the next message.
+        if !typed.trim().is_empty() {
+            self.input.update(cx, |i, cx| i.set_value(typed, window, cx));
+        }
+        true
+    }
+
     /// Sends what was typed.
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value().trim().to_string();

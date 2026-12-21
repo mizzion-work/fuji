@@ -7,7 +7,7 @@
 //! * running git: `RepoView::run_git_op` (and `_outcome` / `_then`);
 //! * reacting: `cx.subscribe(&repo_view, |this, rv, ev: &RepoEvent, cx| ..)`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -377,6 +377,24 @@ impl RepoView {
         )
         .detach();
 
+        // Review comments and Land… from the live diff.
+        cx.subscribe_in(
+            &live_diff,
+            window,
+            |this: &mut Self, pane, ev: &crate::live_diff::LiveDiffEvent, window, cx| match ev {
+                crate::live_diff::LiveDiffEvent::SendComment { workdir, text } => {
+                    let note = this.send_to_agent(workdir, text, window, cx);
+                    pane.update(cx, |p, cx| p.set_sent(note, cx));
+                }
+                crate::live_diff::LiveDiffEvent::Land(workdir) => {
+                    // The board reads this view: not while it is being updated.
+                    let (dir, board) = (workdir.clone(), this.board.clone());
+                    cx.defer(move |cx| board.update(cx, |b, cx| b.land_at(dir, cx)));
+                }
+            },
+        )
+        .detach();
+
         // File watching, debounced.
         let (tx, mut rx) = mpsc::unbounded::<RefreshScope>();
         let watcher = RepoWatcher::start(WatchRoots::from_repo(&repo), tx).ok();
@@ -612,6 +630,54 @@ impl RepoView {
         };
         let label = crate::terminal::worktree_label(&self.model.worktrees, &root);
         self.live_diff.update(cx, |p, cx| p.watch(root, label, cx));
+    }
+
+    /// Gives `text` to the agent working in `worktree`: the agent chat
+    /// when it runs there (shown first), else a terminal tab running an
+    /// agent there, else the clipboard. Returns what happened, in words.
+    pub fn send_to_agent(
+        &mut self,
+        worktree: &Path,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> String {
+        let canon = |p: &Path| git_core::cli::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let chat_here = {
+            let chat = self.chat.read(cx);
+            !chat.is_idle() && canon(chat.workdir()) == canon(worktree)
+        };
+        let to_chat = |this: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+            let name = this.chat.read(cx).agent_name().to_string();
+            let now = this.chat.update(cx, |c, cx| c.send_text(text, window, cx));
+            if now {
+                format!("Sent to {name} in the agent chat.")
+            } else {
+                format!("{name} is busy: the comment waits in the chat box. Send it when the turn ends.")
+            }
+        };
+        if chat_here && self.chat_shown {
+            return to_chat(self, window, cx);
+        }
+        let sent = self
+            .terminal
+            .update(cx, |p, cx| p.send_to_agent_in(worktree, text, cx));
+        if let Some(name) = sent {
+            if self.agent_split && self.chat_shown {
+                self.chat_shown = false;
+                self.update_live_target(cx);
+                cx.notify();
+            }
+            return format!("Sent to {name} in its terminal tab.");
+        }
+        if chat_here {
+            return to_chat(self, window, cx);
+        }
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text.to_string()));
+        let label = crate::terminal::worktree_label(&self.model.worktrees, worktree);
+        format!(
+            "No agent runs in {label} inside Fuji, so the comment was copied. Paste it where the agent runs."
+        )
     }
 
     // ------------------------------------------- closing and resuming

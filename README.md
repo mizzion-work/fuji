@@ -59,9 +59,9 @@ review the diff line by line and land it, from the desktop, the terminal or your
 
 | | |
 |---|---|
-| **Worktree board** | Every worktree with its state, diff against main, CI and last activity. Comment on lines, approve or request changes, then land it with rebase, merge or squash. Assignees, estimates and cycles for many agents and people at once. |
+| **Worktree board** | Every worktree with its state, diff against main, CI and last activity. Comment on lines, approve or request changes, send the review straight to the agent, compare two agents' branches, then land it with rebase, merge or squash (conflicts: resolve in Fuji or hand back to the agent). Assignees, estimates and cycles for many agents and people at once. |
 | **Start agent** | Type a task, pick the agent and how many. fuji makes a branch and worktree for each and runs it in its own terminal, herdr, tmux or a command of yours. |
-| **Live diff** | The agent's terminal on one side and its changes against HEAD on the other, updating as it saves, with **Follow** to track the latest edit. |
+| **Live diff** | The agent's terminal on one side and its changes against HEAD on the other, updating as it saves, with **Follow** to track the latest edit. Select lines and comment: the agent gets it in its terminal or chat. **Land…** right from there. |
 | **Agent chat** | Talk to Claude Code, Codex, Gemini CLI, OpenCode, goose, Cursor, GitHub Copilot and 29 more agents over the [Agent Client Protocol](https://agentclientprotocol.com): permission prompts, the agent's plan and tool calls, and edited files that open in the diff. |
 | **MCP server** | `fuji mcp` lets agents report their status, ask questions and read your review comments. It runs over stdio, opens no port, and can't merge, rebase or delete. |
 | **Close and resume** | fuji warns before you close a tab, a window or the app while agents still run, and offers to resume those sessions the next time you open it. |

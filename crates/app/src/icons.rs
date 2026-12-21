@@ -104,6 +104,8 @@ gpui_kit::assets::icon_assets!(
         RotateCw,
         Link,
         Unlink,
+        // Review comments for agents
+        Send,
     ]
 );
 

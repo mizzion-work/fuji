@@ -39,6 +39,7 @@
 //! hunk navigation), `lines` (line references) and `load` (background
 //! loading); all are unit-tested.
 
+pub mod comment;
 pub mod lines;
 pub mod load;
 pub mod rows;
@@ -134,6 +135,9 @@ pub enum DiffViewEvent {
     /// A load finished and its content differs from what was shown (the
     /// live diff marks the files that changed).
     Loaded,
+    /// Comment on these lines for the agent (the comment bar's button; see
+    /// [`DiffView::set_comments`]).
+    Comment(comment::CommentTarget),
 }
 
 /// Row height (and line height) of the diff body.
@@ -265,6 +269,9 @@ pub struct DiffView {
     narrow: bool,
     /// Expand / Pop out buttons in the header (the details panels' diffs).
     host_controls: bool,
+    /// The comment bar under the diff (the live diff: comments go to the
+    /// worktree's agent).
+    comments: bool,
     content: Option<Content>,
     state: LoadState,
     generation: u64,
@@ -331,6 +338,7 @@ impl DiffView {
             size: Default::default(),
             narrow: false,
             host_controls: false,
+            comments: false,
             content: None,
             state: LoadState::Idle,
             generation: 0,
@@ -371,6 +379,32 @@ impl DiffView {
         self.hunk_cursor = None;
         self.reload(true, cx);
         cx.notify();
+    }
+
+    /// Shows the comment bar: select lines, then Comment (or Enter) emits
+    /// [`DiffViewEvent::Comment`]. Off while staging controls are on.
+    pub fn set_comments(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.comments != on {
+            self.comments = on;
+            cx.notify();
+        }
+    }
+
+    /// The lines the selection covers, for a comment.
+    pub fn comment_target(&self) -> Option<comment::CommentTarget> {
+        let (c, sel) = (self.content.as_ref()?, self.selection.as_ref()?);
+        comment::target(&c.files, &c.rows, sel)
+    }
+
+    fn start_comment(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.comments || self.staging.is_some() {
+            return false;
+        }
+        let Some(t) = self.comment_target() else {
+            return false;
+        };
+        cx.emit(DiffViewEvent::Comment(t));
+        true
     }
 
     /// Turns the staging controls on (`Some`) or off.
@@ -807,6 +841,7 @@ impl DiffView {
             "up" if m.alt && !m.platform => self.goto_hunk(false, cx),
             "c" if m.platform && !m.shift && !m.alt => self.copy(cx),
             "a" if m.platform && !m.shift && !m.alt => self.select_all(cx),
+            "enter" if plain && self.start_comment(cx) => {}
             "escape" if self.selection.is_some() => {
                 self.selection = None;
                 cx.notify();
@@ -1710,6 +1745,74 @@ impl DiffView {
         Some(bar.into_any_element())
     }
 
+    /// The muted strip under a commentable diff: how to start a comment,
+    /// or the Comment button for the selected lines.
+    fn render_comment_bar(&self, col: &Colors, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.comments || self.staging.is_some() || self.content.is_none() {
+            return None;
+        }
+        let bar = h_flex()
+            .h(px(32.))
+            .flex_none()
+            .px(theme::PAD_X)
+            .gap_2()
+            .text_xs()
+            .text_color(col.muted)
+            .bg(theme::surface_side(cx))
+            .border_t_1()
+            .border_color(theme::hairline(cx));
+        let Some(t) = self.comment_target() else {
+            return Some(
+                bar.child(
+                    Icon::new(IconName::MessageSquare)
+                        .size(px(13.))
+                        .text_color(col.muted)
+                        .flex_none(),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child("Select lines, then comment: the agent working here gets it."),
+                )
+                .into_any_element(),
+            );
+        };
+        let n = t.line_count();
+        Some(
+            bar.child(
+                div()
+                    .w(px(3.))
+                    .h(px(14.))
+                    .flex_none()
+                    .rounded_sm()
+                    .bg(col.marker),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(cx.theme().foreground)
+                    .child(format!("{n} line{} · {}", plural(n), t.location())),
+            )
+            .child(div().flex_none().child("Esc clears"))
+            .child(
+                Button::new("comment-lines")
+                    .xsmall()
+                    .primary()
+                    .icon(IconName::MessageSquare)
+                    .label("Comment…")
+                    .tooltip("Comment on these lines for the agent (Enter)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.start_comment(cx);
+                    })),
+            )
+            .into_any_element(),
+        )
+    }
+
     /// True when the single file is shown as a notice (binary, too large…)
     /// rather than as lines.
     fn render_single_notice_applies(&self) -> bool {
@@ -2036,7 +2139,9 @@ impl Render for DiffView {
         let header = self.source.is_some().then(|| self.render_header(cx));
         let body = self.render_body(cx);
         let col = Colors::new(cx);
-        let footer = self.render_staging_bar(&col, cx);
+        let footer = self
+            .render_staging_bar(&col, cx)
+            .or_else(|| self.render_comment_bar(&col, cx));
         v_flex()
             .id("diff-view")
             .key_context("DiffView")
