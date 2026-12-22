@@ -20,9 +20,13 @@ group="$team.com.mizzion-work.fuji"
 appex="$app/Contents/PlugIns/FujiWidgets.appex"
 rm -rf "$appex"
 mkdir -p "$appex/Contents/MacOS"
+# -e _NSExtensionMain: the entry point Xcode gives every app extension.
+# Starting at Swift's `main` instead, ExtensionFoundation traps at launch
+# (2.3.0: the widgets never showed in the gallery).
 xcrun --sdk macosx swiftc \
   -target "$arch-apple-macos14.0" -sdk "$sdk" \
   -parse-as-library -application-extension -O \
+  -Xlinker -e -Xlinker _NSExtensionMain \
   -module-name FujiWidgets \
   "$here"/crates/app/macos/widgets/*.swift \
   -o "$appex/Contents/MacOS/FujiWidgets"

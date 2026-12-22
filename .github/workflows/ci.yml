@@ -130,3 +130,11 @@ jobs:
           codesign -d --entitlements - "$appex"
           plutil -p "$appex/Contents/Info.plist"
           file "$appex/Contents/MacOS/FujiWidgets"
+          printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>' \
+            '<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.mizzion-work.fuji</string>' \
+            '<key>CFBundleExecutable</key><string>fuji</string><key>CFBundleName</key><string>Fuji</string>' \
+            '<key>CFBundlePackageType</key><string>APPL</string><key>CFBundleVersion</key><string>1</string>' \
+            '<key>CFBundleShortVersionString</key><string>1</string></dict></plist>' > "$app/Contents/Info.plist"
+          cp target/debug/fuji "$app/Contents/MacOS/fuji"
+          codesign --force --sign - "$app"
+          sh tools/check-widgets.sh "$app"
