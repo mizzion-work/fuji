@@ -52,6 +52,7 @@ pub mod board_agent;
 pub mod board_mcp;
 pub mod board_store;
 pub mod board_view;
+pub mod cleanup;
 
 #[cfg(test)]
 pub mod testutil;

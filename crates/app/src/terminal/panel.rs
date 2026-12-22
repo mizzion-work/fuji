@@ -582,9 +582,35 @@ impl TerminalPanel {
     /// Labels of the tabs that still run something besides an idle shell
     /// (`Claude Code · main`): what closing the repository would stop.
     pub fn running_labels(&self, cx: &App) -> Vec<String> {
+        self.running_labels_where(cx, false, |_| true)
+    }
+
+    /// Like [`Self::running_labels`], for tabs whose shell started inside
+    /// `dir` (a worktree about to be removed). Run commands read
+    /// `Run · <command>`.
+    pub fn running_labels_in(&self, dir: &Path, cx: &App) -> Vec<String> {
+        let canon = |p: &Path| git_core::cli::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let dir = canon(dir);
+        self.running_labels_where(cx, true, |t| {
+            let session = t.view.read(cx).session();
+            // A shell started elsewhere that runs an agent here counts too.
+            let agent_here = session
+                .foreground_agent()
+                .and_then(|(_, cwd)| cwd)
+                .is_some_and(|cwd| canon(&cwd).starts_with(&dir));
+            agent_here || canon(session.cwd()).starts_with(&dir)
+        })
+    }
+
+    fn running_labels_where(
+        &self,
+        cx: &App,
+        name_runs: bool,
+        keep: impl Fn(&Tab) -> bool,
+    ) -> Vec<String> {
         self.tabs
             .iter()
-            .filter(|t| t.view.read(cx).has_running_program())
+            .filter(|t| keep(t) && t.view.read(cx).has_running_program())
             .map(|t| {
                 // An agent typed into a shell is named as that agent.
                 let typed = (t.launcher.is_none())
@@ -600,7 +626,10 @@ impl TerminalPanel {
                             worktree_label(&self.worktrees, &cwd)
                         )
                     }
-                    None => self.label(t, cx),
+                    None => match &t.run {
+                        Some(run) if name_runs => format!("Run · {run}"),
+                        _ => self.label(t, cx),
+                    },
                 }
             })
             .collect()

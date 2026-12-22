@@ -323,7 +323,9 @@ source is `crates/app/assets/icon/fuji.svg`; `sh tools/make-icon.sh` (needs `car
 Open **Worktrees** from the toolbar (`⌘⌥4`, Ctrl+Alt+4 on Linux and Windows). Enter opens a worktree's diff to comment
 on lines, **A** and **R** approve or request changes, and **M** lands the branch (rebase, merge or squash) and removes
 the worktree and branch after you confirm. **Start agent** (**N**) creates a branch and worktree per agent and connects
-it to the board.
+it to the board. **Clean up…** lists worktrees that are merged, idle for a week or large on disk, and removes the ones
+you tick together with their branches, after warning about uncommitted changes, unpushed commits and agents still
+running there.
 
 Agents you start yourself can join the board through fuji's MCP server:
 

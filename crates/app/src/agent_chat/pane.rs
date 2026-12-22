@@ -175,6 +175,11 @@ impl AgentChatPane {
         self.state == State::Idle
     }
 
+    /// An agent process is up (starting, waiting or in a turn).
+    pub fn is_running(&self) -> bool {
+        matches!(self.state, State::Starting | State::Ready | State::Working)
+    }
+
     /// A turn is running.
     pub fn is_working(&self) -> bool {
         self.state == State::Working

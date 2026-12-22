@@ -322,6 +322,8 @@ cargo test -p fuji
 เปิด **Worktrees** จาก toolbar (`⌘⌥4`, Ctrl+Alt+4 บน Linux และ Windows) Enter เปิด diff ของ worktree เพื่อ comment
 รายบรรทัด **A** และ **R** approve หรือขอให้แก้ และ **M** land branch (rebase, merge หรือ squash) แล้วลบ worktree กับ
 branch หลังกดยืนยัน **Start agent** (**N**) สร้าง branch และ worktree ให้ agent ละชุดแล้วต่อเข้ากับ board
+**Clean up…** แสดง worktree ที่ merge แล้ว ไม่ได้แตะมาเกินสัปดาห์ หรือกินดิสก์เยอะ แล้วลบอันที่ติ๊กพร้อม branch ทีเดียว
+โดยเตือนก่อนถ้ามี change ที่ยังไม่ commit, commit ที่ยังไม่ push หรือ agent ที่ยังรันอยู่ในนั้น
 
 agent ที่คุณเริ่มเองเข้าร่วม board ได้ผ่าน MCP server ของ fuji:
 

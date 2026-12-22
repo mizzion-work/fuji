@@ -20,6 +20,7 @@
 //! the Pull Requests pane.
 
 mod agent_work;
+mod cleanup;
 pub mod logic;
 mod start;
 mod view;
@@ -59,6 +60,7 @@ gpui_kit::actions!(
         RequestWorktreeChanges,
         LandWorktree,
         RemoveWorktree,
+        CleanUpWorktrees,
         CopyReviewForAgent,
         ToggleBoardLayout,
         SaveBoardView,
@@ -105,6 +107,9 @@ pub fn commands() -> Vec<CommandEntry> {
         }),
         e("Worktrees: Land on Base…", || Box::new(LandWorktree)),
         e("Worktrees: Remove Worktree…", || Box::new(RemoveWorktree)),
+        e("Worktrees: Clean Up Merged and Stale…", || {
+            Box::new(CleanUpWorktrees)
+        }),
         e("Worktrees: Copy Review for Agent", || {
             Box::new(CopyReviewForAgent)
         }),
@@ -165,6 +170,7 @@ pub fn bind_actions(el: Div, pane: &Entity<WorktreeBoard>) -> Div {
     });
     let el = on::<LandWorktree>(el, pane, |p, w, cx| p.open_land(w, cx));
     let el = on::<RemoveWorktree>(el, pane, |p, w, cx| p.open_remove(w, cx));
+    let el = on::<CleanUpWorktrees>(el, pane, |p, w, cx| p.open_cleanup(w, cx));
     let el = on::<CopyReviewForAgent>(el, pane, |p, _, cx| p.copy_review(cx));
     let el = on::<SendReviewToAgent>(el, pane, |p, w, cx| p.send_review(w, cx));
     let el = on::<CompareWorktrees>(el, pane, |p, _, cx| p.compare(cx));

@@ -84,6 +84,18 @@ With **Remove the worktree and delete its branch afterwards** ticked, the worktr
 
 Select several rows with **X** (or the checkboxes) to approve, label, land or remove them together.
 
+### Clean up
+
+**Clean up…** in the board's header (palette: *Worktrees: Clean Up Merged and Stale…*) lists every linked worktree, those worth removing first:
+
+- **Merged into main**: every commit of the branch is on the base. **No commits**: nothing was ever committed on it.
+- **Remote branch deleted**: it tracked a remote branch that's gone, often a pull request merged and deleted on the forge.
+- **Idle 12d**: no commit, checkout or edited file for 7 days or more.
+- **▲ 1.4 GB**: the folder takes 1 GB or more on disk (sizes fill in while the dialog is open).
+- **Folder missing**: the folder was deleted outside git; removing it clears git's record.
+
+Under each one, `⚠` lines say what removing it would lose or disturb: uncommitted changes, commits that are neither on the base nor on any remote, a lock (lifted when you remove it), agents, Run commands or an agent chat still running there in any fuji tab, and the worktree being open in another tab. Merged, missing or long-idle unused worktrees that lose nothing and run nothing come ticked. **Remove N…** shows the full list once more, then removes each worktree and deletes its local branch (remote branches stay). A branch that got new commits after the list was shown, or a worktree with changes that weren't shown, is left alone and reported.
+
 ## Triage
 
 - **Inbox** (**I**): items with something you haven't seen. **U** marks one read or unread.

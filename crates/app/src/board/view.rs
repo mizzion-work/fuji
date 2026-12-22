@@ -505,6 +505,17 @@ impl WorktreeBoard {
                             ),
                     )
                     .child(
+                        Button::new("bv-cleanup")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Trash)
+                            .label("Clean up…")
+                            .tooltip("Remove merged, idle or large worktrees with their branches")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_cleanup(window, cx)),
+                            ),
+                    )
+                    .child(
                         Button::new("bv-save-view")
                             .xsmall()
                             .ghost()
