@@ -1296,6 +1296,49 @@ impl SettingsView {
                 cx,
             ),
             switch_row(
+                "notify-stuck",
+                "An agent may be stuck",
+                "It has worked for the time below with nothing new in its session log \
+                 or hooks. Long builds and tests can look the same.",
+                g.notify_agent_stuck,
+                |on, cx| update_ui_prefs(cx, |p| p.general.notify_agent_stuck = on),
+                cx,
+            ),
+            row(
+                "Stuck after",
+                "Working this long without progress. The status bar's agents item and \
+                 the Agents overview mark it too.",
+                segments(
+                    "stuck-after",
+                    [0u32, 5, 10, 20, 30]
+                        .into_iter()
+                        .map(|m| {
+                            (
+                                m,
+                                if m == 0 {
+                                    "Never".into()
+                                } else {
+                                    format!("{m} min")
+                                },
+                            )
+                        })
+                        .collect(),
+                    g.agent_stuck_minutes,
+                    |m, cx| update_ui_prefs(cx, |p| p.general.agent_stuck_minutes = m),
+                    cx,
+                ),
+                cx,
+            ),
+            switch_row(
+                "agent-usage-bar",
+                "Agents in the status bar",
+                "While agents run: how many, their tokens, and which may be stuck. \
+                 Click it for each agent's time, tokens and last step.",
+                g.agent_usage_in_status_bar,
+                |on, cx| update_ui_prefs(cx, |p| p.general.agent_usage_in_status_bar = on),
+                cx,
+            ),
+            switch_row(
                 "notify-commits",
                 "Commits and pushes in the background",
                 "Something other than Fuji committed or pushed in a repository \

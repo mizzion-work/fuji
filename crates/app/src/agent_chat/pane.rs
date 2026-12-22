@@ -31,6 +31,7 @@ use super::acp::{
 };
 use super::client::{AgentProcess, ProcEvent};
 use crate::agent_alerts::AlertKind;
+use crate::agent_usage::{AcpUsage, AgentClock, Phase};
 use crate::icons::IconName;
 use crate::repo_view::RepoView;
 use crate::terminal::{terminal_config, update_terminal_config};
@@ -85,6 +86,18 @@ enum Pending {
     SetMode(String),
 }
 
+/// The chat's agent, for its usage.
+#[derive(Debug, Clone)]
+pub struct ChatAgent {
+    pub name: String,
+    pub command: String,
+    pub workdir: PathBuf,
+    pub clock: AgentClock,
+    /// The ACP session id.
+    pub session: Option<String>,
+    pub acp: Option<AcpUsage>,
+}
+
 pub struct AgentChatPane {
     repo_view: WeakEntity<RepoView>,
     focus_handle: FocusHandle,
@@ -110,6 +123,10 @@ pub struct AgentChatPane {
     generation: u64,
     /// A turn ended while the chat didn't have focus (cleared on focus).
     done_unseen: bool,
+    /// Running and working time since the agent started.
+    clock: Option<AgentClock>,
+    /// The context and cost the agent last reported.
+    acp_usage: Option<AcpUsage>,
     _reader: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -160,6 +177,8 @@ impl AgentChatPane {
             resume_session: None,
             generation: 0,
             done_unseen: false,
+            clock: None,
+            acp_usage: None,
             _reader: None,
             _subs: subs,
         }
@@ -208,6 +227,36 @@ impl AgentChatPane {
 
     pub fn agent_name(&self) -> &str {
         &self.agent_name
+    }
+
+    /// Moves the clock to what the chat does now.
+    fn sync_clock(&mut self) {
+        let phase = if self.transcript.waiting_permission() {
+            Phase::NeedsYou
+        } else if self.state == State::Working {
+            Phase::Working
+        } else {
+            Phase::Idle
+        };
+        if let Some(clock) = self.clock.as_mut() {
+            clock.set_phase(phase, std::time::Instant::now());
+        }
+    }
+
+    /// The running agent, for its usage (`crate::agent_usage`); `None`
+    /// before it starts and after it stops.
+    pub fn usage_details(&self) -> Option<ChatAgent> {
+        if matches!(self.state, State::Idle | State::Stopped) {
+            return None;
+        }
+        Some(ChatAgent {
+            name: self.agent_name.clone(),
+            command: self.agent_command.clone(),
+            workdir: self.workdir.clone(),
+            clock: self.clock.clone()?,
+            session: self.session.clone(),
+            acp: self.acp_usage.clone(),
+        })
     }
 
     /// The chat as it would be resumed: only once a conversation exists.
@@ -308,6 +357,8 @@ impl AgentChatPane {
         self.resume_session = None;
         self.transcript = Transcript::new(self.workdir.clone());
         self.state = State::Idle;
+        self.clock = None;
+        self.acp_usage = None;
         self.list.update(cx, |l, cx| l.reset(0, cx));
         cx.notify();
     }
@@ -341,6 +392,8 @@ impl AgentChatPane {
         self.pending.insert(id, Pending::Initialize);
         self.proc = Some(proc);
         self.state = State::Starting;
+        self.clock = Some(AgentClock::new(std::time::Instant::now()));
+        self.acp_usage = None;
         let generation = self.generation;
         self._reader = Some(cx.spawn(async move |this, cx| {
             while let Some(event) = rx.next().await {
@@ -390,6 +443,12 @@ impl AgentChatPane {
                     return;
                 }
                 if let Some(update) = params.get("update") {
+                    if let Some(usage) = AcpUsage::from_update(update) {
+                        self.acp_usage = Some(usage);
+                    }
+                    if let Some(clock) = self.clock.as_mut() {
+                        clock.progressed(std::time::Instant::now());
+                    }
                     let change = self.transcript.apply_update(update);
                     self.sync_list(change, cx);
                 }
@@ -411,6 +470,7 @@ impl AgentChatPane {
                 }
             }
         }
+        self.sync_clock();
         cx.notify();
     }
 
@@ -641,6 +701,11 @@ impl AgentChatPane {
         let id = proc.request("session/prompt", acp::prompt_params(session, &text));
         self.pending.insert(id, Pending::Prompt);
         self.state = State::Working;
+        if let Some(clock) = self.clock.as_mut() {
+            // A new turn counts its quiet time from here.
+            clock.progressed(std::time::Instant::now());
+        }
+        self.sync_clock();
         cx.notify();
     }
 
@@ -928,6 +993,22 @@ impl AgentChatPane {
                             .text_color(muted)
                             .child(hint),
                     )
+                    .when_some(self.usage_text(cx), |d, text| {
+                        d.child(
+                            div()
+                                .id("chat-usage")
+                                .flex_none()
+                                .text_color(muted)
+                                .child(text)
+                                .tooltip(|window, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(
+                                        "This chat's context window, the cost the agent reported, \
+                                         and the tokens in its session log",
+                                    )
+                                    .build(window, cx)
+                                }),
+                        )
+                    })
                     .child(if working {
                         Button::new("chat-stop")
                             .outline()
@@ -946,6 +1027,34 @@ impl AgentChatPane {
                     }),
             )
             .into_any_element()
+    }
+}
+
+impl AgentChatPane {
+    /// `ctx 53k/200k · $0.05 · 1.2M tok`, from what the agent reported and
+    /// its session log; `None` when nothing is known.
+    fn usage_text(&self, cx: &App) -> Option<String> {
+        use crate::agent_usage::{fmt_cost, fmt_tokens};
+        let mut parts = Vec::new();
+        if let Some(u) = &self.acp_usage {
+            if u.size > 0 {
+                parts.push(format!("ctx {}/{}", fmt_tokens(u.used), fmt_tokens(u.size)));
+            }
+            if let Some((amount, currency)) = &u.cost {
+                parts.push(fmt_cost(*amount, currency));
+            }
+        }
+        let repo = self.repo_view.upgrade()?;
+        let key = crate::agent_usage::key(
+            &repo.read(cx).repo().workdir,
+            crate::agent_alerts::AgentTarget::Chat,
+        );
+        if let Some(row) = crate::agent_usage::row(cx, &key)
+            && let Some(usage) = row.usage()
+        {
+            parts.push(format!("{} tok", fmt_tokens(usage.total())));
+        }
+        (!parts.is_empty()).then(|| parts.join(" · "))
     }
 }
 
@@ -1237,6 +1346,7 @@ impl Focusable for AgentChatPane {
 
 impl Render for AgentChatPane {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_clock();
         let header = self.render_header(cx);
         let body = if self.transcript.entries.is_empty() {
             let (title, hint) = match self.state {

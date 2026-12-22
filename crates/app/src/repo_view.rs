@@ -231,6 +231,7 @@ pub struct RepoView {
     attention: Vec<crate::agent_alerts::AgentAttention>,
     /// The status bar's system stats (CPU, memory, …).
     pub(crate) stats_item: Entity<crate::sysstats::StatsItem>,
+    pub(crate) usage_item: Entity<crate::agent_usage::UsageItem>,
     /// The terminals and agents this repository had when it last closed,
     /// offered in a bar until resumed or dismissed (see `resume.rs`).
     resume_offer: Option<crate::resume::RepoSession>,
@@ -493,6 +494,7 @@ impl RepoView {
             chat_shown: false,
             attention: Vec::new(),
             stats_item: cx.new(crate::sysstats::StatsItem::new),
+            usage_item: cx.new(crate::agent_usage::UsageItem::new),
             resume_offer: None,
             live_diff,
             preview,

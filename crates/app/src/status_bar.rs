@@ -361,6 +361,9 @@ pub fn render(
                 ),
         );
     }
+    view.usage_item
+        .update(cx, |item, cx| item.set_tight(tight, cx));
+    bar = bar.child(view.usage_item.clone());
     view.stats_item
         .update(cx, |item, cx| item.set_tight(tight, cx));
     bar = bar.child(view.stats_item.clone());

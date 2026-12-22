@@ -513,6 +513,13 @@ pub struct GeneralPrefs {
     pub notify_agent_commits: bool,
     /// Send the agent notifications above to paired phones too.
     pub notify_agents_on_phone: bool,
+    /// Notify when an agent starts to look stuck.
+    pub notify_agent_stuck: bool,
+    /// Minutes an agent may work with no progress before it looks stuck;
+    /// 0: never.
+    pub agent_stuck_minutes: u32,
+    /// The agents item (time, tokens, stuck) in the status bar.
+    pub agent_usage_in_status_bar: bool,
     /// Command for "Open in Editor" (`code`, `cursor --wait`…); empty: the
     /// system text editor.
     pub editor_command: String,
@@ -555,6 +562,9 @@ impl Default for GeneralPrefs {
             notify_agent_finished: true,
             notify_agent_commits: true,
             notify_agents_on_phone: true,
+            notify_agent_stuck: true,
+            agent_stuck_minutes: 10,
+            agent_usage_in_status_bar: true,
             editor_command: String::new(),
             terminal_app: TERMINAL_APPS[0].to_string(),
             update_channel: updater::Channel::Stable,
@@ -797,6 +807,9 @@ mod tests {
                 notify_agent_finished: true,
                 notify_agent_commits: false,
                 notify_agents_on_phone: false,
+                notify_agent_stuck: false,
+                agent_stuck_minutes: 30,
+                agent_usage_in_status_bar: false,
                 editor_command: "zed".into(),
                 terminal_app: "Ghostty".into(),
                 update_channel: updater::Channel::Beta,

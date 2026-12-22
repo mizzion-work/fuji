@@ -14,6 +14,7 @@
 mod a11y;
 mod actions;
 mod agent_alerts;
+mod agent_usage;
 mod agent_chat;
 mod app_icon;
 mod askpass;
@@ -362,6 +363,7 @@ fn main() {
             updates::init(cx);
             mobile::init(cx);
             sysstats::init(cx);
+            agent_usage::init(cx);
             widgets::init(cx);
             cx.spawn(async move |cx| {
                 while let Some(url) = url_rx.next().await {

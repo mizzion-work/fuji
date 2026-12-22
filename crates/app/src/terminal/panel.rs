@@ -29,6 +29,7 @@ use super::{
 };
 use crate::actions::ToggleTerminal;
 use crate::agent_alerts::{AgentAlert, AgentAttention, AgentTarget, AlertKind};
+use crate::agent_usage::{AgentClock, Phase};
 use crate::icons::IconName;
 use crate::repo_view::{RepoEvent, RepoView};
 
@@ -92,8 +93,32 @@ struct Tab {
     /// resumed, replaced when the same command runs again.
     run: Option<String>,
     view: Entity<TerminalView>,
+    /// Running and working time of the agent in it (`None`: no agent now).
+    clock: Option<AgentClock>,
+    /// What the agent's hooks or notifications last said, and when.
+    said: Option<(Phase, Instant)>,
+    /// The program of an agent typed into the shell, checked every few
+    /// ticks.
+    typed: Option<&'static str>,
     _sub: Subscription,
 }
+
+/// One tab where an agent runs, for its usage (`crate::agent_usage`).
+#[derive(Debug, Clone)]
+pub struct TerminalAgent {
+    pub id: u64,
+    pub name: String,
+    /// What it runs: the launcher command or the typed program.
+    pub program: String,
+    pub cwd: PathBuf,
+    pub clock: AgentClock,
+    /// Claude Code's session id and log, from its hooks.
+    pub session: Option<String>,
+    pub log: Option<PathBuf>,
+}
+
+/// Output this recent means a TUI agent is drawing (its spinner).
+const DRAWING: Duration = Duration::from_secs(3);
 
 /// What else a new tab gets: environment, a command that runs before its
 /// own, and the Run command it belongs to.
@@ -169,6 +194,8 @@ pub struct TerminalPanel {
     was_visible: bool,
     pending_focus: bool,
     last_statuses: Vec<TabStatus>,
+    /// Ticks so far (some checks run every few).
+    ticks: u64,
     _subs: Vec<Subscription>,
     _tick: Task<()>,
 }
@@ -237,6 +264,7 @@ impl TerminalPanel {
             was_visible: false,
             pending_focus: false,
             last_statuses: Vec::new(),
+            ticks: 0,
             _subs: subs,
             _tick: tick,
         }
@@ -390,8 +418,12 @@ impl TerminalPanel {
     /// turns in tabs the user is not looking at ([`PanelEvent::Alert`]).
     fn poll_agents(&mut self, cx: &mut Context<Self>) {
         let mut notes = Vec::new();
-        for tab in &self.tabs {
+        self.ticks = self.ticks.wrapping_add(1);
+        let check_typed = self.ticks.is_multiple_of(4);
+        let now = Instant::now();
+        for tab in &mut self.tabs {
             let signals = tab.view.update(cx, |v, cx| v.poll_agent(cx));
+            track_agent(tab, &signals, check_typed, now, cx);
             for signal in signals {
                 notes.push((tab.id, signal));
             }
@@ -450,6 +482,39 @@ impl TerminalPanel {
                     return None;
                 }
                 Some((t.id, t.name.clone(), session.cwd().to_path_buf(), view.status()))
+            })
+            .collect()
+    }
+
+    /// Every tab where an agent runs, with its clock and what its hooks
+    /// said about its session, oldest first.
+    pub fn agent_details(&self, cx: &App) -> Vec<TerminalAgent> {
+        self.tabs
+            .iter()
+            .filter_map(|t| {
+                let clock = t.clock.clone()?;
+                let session = t.view.read(cx).session();
+                if session.exit().is_some() {
+                    return None;
+                }
+                let program = match (t.typed, &t.launcher) {
+                    (Some(p), _) => p.to_string(),
+                    (None, Some(cmd)) => cmd.clone(),
+                    (None, None) => t.name.clone(),
+                };
+                let name = match t.typed {
+                    Some(p) if !t.is_agent => super::agent_label(p).to_string(),
+                    _ => t.name.clone(),
+                };
+                Some(TerminalAgent {
+                    id: t.id,
+                    name,
+                    program,
+                    cwd: session.cwd().to_path_buf(),
+                    clock,
+                    session: session.agent_session_id(),
+                    log: session.agent_transcript(),
+                })
             })
             .collect()
     }
@@ -742,8 +807,12 @@ impl TerminalPanel {
             name,
             is_agent: command.is_some() && extras.run.is_none(),
             launcher,
+            clock: (command.is_some() && extras.run.is_none())
+                .then(|| AgentClock::new(Instant::now())),
             run: extras.run,
             view: view.clone(),
+            said: None,
+            typed: None,
             _sub: sub,
         });
         self.active = self.tabs.len() - 1;
@@ -959,6 +1028,26 @@ impl TerminalPanel {
             let title = session.title().unwrap_or_default();
             let last = ago(now, session.last_output());
             let id = tab.id;
+            // Time and tokens of the agent in it (`crate::agent_usage`).
+            let usage = self.repo_root.as_deref().and_then(|root| {
+                crate::agent_usage::row(
+                    cx,
+                    &crate::agent_usage::key(root, AgentTarget::Terminal(id)),
+                )
+            });
+            let worked = usage
+                .as_ref()
+                .map(|r| crate::agent_usage::fmt_duration(r.live.clock.working(now)))
+                .unwrap_or_default();
+            let tokens = usage.as_ref().map(|r| r.tokens_text()).unwrap_or_default();
+            let stuck = usage.as_ref().and_then(|r| r.stuck);
+            let (status_text, color) = match stuck {
+                Some(q) => (
+                    format!("⚠ stuck? {}", crate::agent_usage::fmt_duration(q)),
+                    crate::theme::modified(cx),
+                ),
+                None => (status.label(), color),
+            };
             rows.push(
                 h_flex()
                     .id(("agent-row", id))
@@ -980,7 +1069,7 @@ impl TerminalPanel {
                             .w(px(110.))
                             .flex_none()
                             .text_color(color)
-                            .child(status.label()),
+                            .child(status_text),
                     )
                     .child(
                         div()
@@ -1001,6 +1090,8 @@ impl TerminalPanel {
                             .child(worktree),
                     )
                     .child(div().w(px(90.)).flex_none().text_color(muted).child(last))
+                    .child(div().w(px(70.)).flex_none().text_color(muted).child(worked))
+                    .child(div().w(px(80.)).flex_none().text_color(muted).child(tokens))
                     .child(
                         div()
                             .flex_1()
@@ -1029,6 +1120,8 @@ impl TerminalPanel {
                     .child(div().w(px(140.)).flex_none().child("TAB"))
                     .child(div().w(px(180.)).flex_none().child("WORKTREE"))
                     .child(div().w(px(90.)).flex_none().child("LAST OUTPUT"))
+                    .child(div().w(px(70.)).flex_none().child("WORKED"))
+                    .child(div().w(px(80.)).flex_none().child("TOKENS"))
                     .child(div().flex_1().child("TITLE")),
             )
             .children(rows)
@@ -1043,6 +1136,72 @@ impl TerminalPanel {
             })
             .into_any_element()
     }
+}
+
+/// Keeps a tab's agent clock: starts it when an agent runs there (a
+/// launcher tab, or one typed into the shell), stops it when the agent is
+/// gone, and moves it between working, needs you and idle.
+fn track_agent(
+    tab: &mut Tab,
+    signals: &[AgentSignal],
+    check_typed: bool,
+    now: Instant,
+    cx: &mut Context<TerminalPanel>,
+) {
+    let view = tab.view.read(cx);
+    let session = view.session();
+    if session.exit().is_some() {
+        tab.clock = None;
+        return;
+    }
+    if !tab.is_agent && check_typed {
+        let typed = session.foreground_agent().map(|(p, _)| p);
+        if typed != tab.typed {
+            tab.typed = typed;
+            tab.said = None;
+            tab.clock = typed.map(|_| AgentClock::new(now));
+        }
+    }
+    let Some(clock) = tab.clock.as_mut() else {
+        return;
+    };
+    for signal in signals {
+        let phase = match signal {
+            AgentSignal::Working => Phase::Working,
+            AgentSignal::NeedsYou(_) => Phase::NeedsYou,
+            AgentSignal::Finished(_) => Phase::Idle,
+        };
+        tab.said = Some((phase, now));
+    }
+    let hooked = session.agent_session_id().is_some();
+    let last_output = session.last_output();
+    let drawing = last_output.is_some_and(|t| now.saturating_duration_since(t) < DRAWING);
+    let phase = agent_phase(hooked, tab.said, last_output, drawing);
+    clock.set_phase(phase, now);
+    // Hooks speak at every prompt and tool step: progress.
+    if hooked && !signals.is_empty() {
+        clock.progressed(now);
+    }
+}
+
+/// What a terminal agent is doing: what its hooks said when it has them
+/// (Claude Code), else a question it asked until it draws again, else
+/// whether it draws (a TUI redraws its spinner while it works).
+fn agent_phase(
+    hooked: bool,
+    said: Option<(Phase, Instant)>,
+    last_output: Option<Instant>,
+    drawing: bool,
+) -> Phase {
+    if hooked {
+        return said.map(|(p, _)| p).unwrap_or(Phase::Idle);
+    }
+    if let Some((Phase::NeedsYou, at)) = said
+        && last_output.is_none_or(|o| o <= at + Duration::from_secs(1))
+    {
+        return Phase::NeedsYou;
+    }
+    if drawing { Phase::Working } else { Phase::Idle }
 }
 
 impl Focusable for TerminalPanel {
@@ -1277,5 +1436,37 @@ mod tests {
             "fuji-other"
         );
         assert_eq!(worktree_label(&[], Path::new("/tmp/x")), "x");
+    }
+
+    #[test]
+    fn agent_phases() {
+        let t0 = Instant::now();
+        let s = |n| t0 + Duration::from_secs(n);
+        // Claude Code with hooks: what they said, whatever it draws.
+        assert_eq!(agent_phase(true, None, Some(s(9)), true), Phase::Idle);
+        assert_eq!(
+            agent_phase(true, Some((Phase::Working, s(1))), None, false),
+            Phase::Working
+        );
+        assert_eq!(
+            agent_phase(true, Some((Phase::NeedsYou, s(1))), Some(s(9)), true),
+            Phase::NeedsYou
+        );
+        // Without hooks: drawing is working.
+        assert_eq!(agent_phase(false, None, Some(s(9)), true), Phase::Working);
+        assert_eq!(agent_phase(false, None, Some(s(9)), false), Phase::Idle);
+        // A question (Codex) holds until it draws again.
+        assert_eq!(
+            agent_phase(false, Some((Phase::NeedsYou, s(5))), Some(s(5)), true),
+            Phase::NeedsYou
+        );
+        assert_eq!(
+            agent_phase(false, Some((Phase::NeedsYou, s(5))), Some(s(9)), true),
+            Phase::Working
+        );
+        assert_eq!(
+            agent_phase(false, Some((Phase::Idle, s(5))), Some(s(9)), false),
+            Phase::Idle
+        );
     }
 }

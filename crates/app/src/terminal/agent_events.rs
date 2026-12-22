@@ -39,6 +39,30 @@ pub fn parse_session_line(line: &str) -> Option<String> {
     ok.then(|| id.to_string())
 }
 
+/// The agent's session log in a `transcript <path>` line (Claude Code's
+/// `transcript_path`, recorded by the hook script, JSON escapes and all).
+pub fn parse_transcript_line(line: &str) -> Option<PathBuf> {
+    let raw = line
+        .trim_end_matches(['\n', '\r'])
+        .strip_prefix("transcript ")?;
+    let mut path = String::new();
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('\\') => path.push('\\'),
+                Some('/') => path.push('/'),
+                // Other escapes don't occur in a path fuji can use.
+                _ => return None,
+            }
+        } else {
+            path.push(c);
+        }
+    }
+    let path = PathBuf::from(path);
+    (path.is_absolute() && path.extension().is_some_and(|e| e == "jsonl")).then_some(path)
+}
+
 /// A line of the events file.
 pub fn parse_event_line(line: &str) -> Option<AgentSignal> {
     match line.trim() {
@@ -231,16 +255,20 @@ pub fn with_agent_hooks(command: &str, claude_settings: &Path) -> (String, Optio
 }
 
 /// The script the hooks run: appends the conversation id Claude Code
-/// passes on stdin (`session <id>`, so the tab can be resumed later) and
-/// its first argument to `$FUJI_AGENT_EVENTS`, and does nothing when that
-/// is unset.
+/// passes on stdin (`session <id>`, so the tab can be resumed later), its
+/// session log (`transcript <path>`, for the tokens it used) and its first
+/// argument to `$FUJI_AGENT_EVENTS`, and does nothing when that is unset.
 const EVENT_SCRIPT: &str = "#!/bin/sh\n\
 # fuji: tells a fuji terminal tab what its agent is doing.\n\
 # Does nothing outside fuji (FUJI_AGENT_EVENTS is unset there).\n\
 [ -n \"$FUJI_AGENT_EVENTS\" ] || exit 0\n\
 sid=''\n\
-[ -t 0 ] || sid=$(head -c 65536 | tr -d '\\n' | sed -n 's/.*\"session_id\"[[:space:]]*:[[:space:]]*\"\\([0-9A-Za-z_-]*\\)\".*/\\1/p')\n\
+input=''\n\
+[ -t 0 ] || input=$(head -c 65536 | tr -d '\\n')\n\
+sid=$(printf '%s' \"$input\" | sed -n 's/.*\"session_id\"[[:space:]]*:[[:space:]]*\"\\([0-9A-Za-z_-]*\\)\".*/\\1/p')\n\
+log=$(printf '%s' \"$input\" | sed -n 's/.*\"transcript_path\"[[:space:]]*:[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p')\n\
 [ -n \"$sid\" ] && printf 'session %s\\n' \"$sid\" >> \"$FUJI_AGENT_EVENTS\"\n\
+[ -n \"$log\" ] && printf 'transcript %s\\n' \"$log\" >> \"$FUJI_AGENT_EVENTS\"\n\
 printf '%s\\n' \"$1\" >> \"$FUJI_AGENT_EVENTS\"\n";
 
 /// Claude Code settings with fuji's hooks (merged with the user's own
@@ -258,6 +286,9 @@ pub fn claude_settings_json(script: &Path) -> String {
     let v = serde_json::json!({
         "hooks": {
             "UserPromptSubmit": hook("working"),
+            // Each tool step: working again after an answered question,
+            // and progress while a turn runs.
+            "PreToolUse": hook("working"),
             "Notification": hook("needs"),
             "Stop": hook("finished"),
         }
@@ -303,6 +334,8 @@ pub struct EventsFile {
     offset: u64,
     /// The agent's conversation id, as last reported.
     pub session: Option<String>,
+    /// Its session log, as last reported.
+    pub transcript: Option<PathBuf>,
 }
 
 impl EventsFile {
@@ -311,6 +344,7 @@ impl EventsFile {
             path,
             offset: 0,
             session: None,
+            transcript: None,
         }
     }
 
@@ -333,6 +367,8 @@ impl EventsFile {
         for line in text[..complete].lines() {
             if let Some(id) = parse_session_line(line) {
                 self.session = Some(id);
+            } else if let Some(path) = parse_transcript_line(line) {
+                self.transcript = Some(path);
             } else if let Some(signal) = parse_event_line(line) {
                 out.push(signal);
             }
@@ -360,6 +396,23 @@ mod tests {
         assert_eq!(parse_session_line("session "), None);
         assert_eq!(parse_session_line("session a;rm -rf"), None);
         assert_eq!(parse_session_line("working"), None);
+    }
+
+    #[test]
+    fn transcript_lines() {
+        assert_eq!(
+            parse_transcript_line("transcript /h/a b/x.jsonl\n"),
+            Some(PathBuf::from("/h/a b/x.jsonl"))
+        );
+        assert_eq!(parse_transcript_line("transcript x.jsonl"), None);
+        assert_eq!(parse_transcript_line("transcript /etc/passwd"), None);
+        assert_eq!(parse_transcript_line("transcript /a\\u0041.jsonl"), None);
+        if cfg!(windows) {
+            assert_eq!(
+                parse_transcript_line(r"transcript C:\\Users\\m\\s.jsonl"),
+                Some(PathBuf::from(r"C:\Users\m\s.jsonl"))
+            );
+        }
     }
 
     #[test]
@@ -405,7 +458,7 @@ mod tests {
             let mut stdin = child.stdin.take().unwrap();
             stdin
                 .write_all(
-                    b"{\"session_id\": \"5f1e-aa\",\n \"hook_event_name\":\"UserPromptSubmit\"}",
+                    b"{\"session_id\": \"5f1e-aa\",\n \"transcript_path\": \"/h/.claude/projects/-w/5f1e-aa.jsonl\",\n \"hook_event_name\":\"UserPromptSubmit\"}",
                 )
                 .unwrap();
         }
@@ -413,6 +466,10 @@ mod tests {
         let mut file = EventsFile::new(events.clone());
         assert_eq!(file.poll(), vec![AgentSignal::Working]);
         assert_eq!(file.session.as_deref(), Some("5f1e-aa"));
+        assert_eq!(
+            file.transcript.as_deref(),
+            Some(Path::new("/h/.claude/projects/-w/5f1e-aa.jsonl"))
+        );
         drop(file);
     }
 

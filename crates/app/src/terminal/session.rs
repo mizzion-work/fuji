@@ -398,6 +398,14 @@ impl TerminalSession {
         self.events.lock().as_ref().and_then(|e| e.session.clone())
     }
 
+    /// The agent's session log, when its hooks reported one (Claude Code).
+    pub fn agent_transcript(&self) -> Option<PathBuf> {
+        self.events
+            .lock()
+            .as_ref()
+            .and_then(|e| e.transcript.clone())
+    }
+
     /// True while the tab runs something besides an idle shell: an agent or
     /// command that has not exited, or a foreground job in a shell.
     pub fn has_running_program(&self) -> bool {

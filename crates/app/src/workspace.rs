@@ -2743,6 +2743,61 @@ pub fn show_repo(repo: &OpenRepo, cx: &mut App) {
     cx.activate(true);
 }
 
+/// Shows an agent of `repo`: its tab in its window, then the agent's
+/// terminal tab or chat, and brings fuji to the front.
+pub fn show_agent_in(repo: &OpenRepo, target: crate::agent_alerts::AgentTarget, cx: &mut App) {
+    let ws = repo.workspace.clone();
+    let view = repo.view.clone();
+    let path = repo.path.clone();
+    repo.window
+        .update(cx, |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                if let Some(ix) = ws.tabs.iter().position(|t| t.path == path) {
+                    ws.activate(ix, window, cx);
+                }
+            })
+            .ok();
+            view.update(cx, |rv, cx| rv.show_agent(target, window, cx));
+            window.activate_window();
+        })
+        .ok();
+    cx.activate(true);
+}
+
+/// A notification about an agent of `repo` (toast, and a system
+/// notification when fuji is in the background); clicking it shows the
+/// agent. A later one with the same `key` replaces it.
+pub fn notify_agent(
+    repo: &OpenRepo,
+    target: crate::agent_alerts::AgentTarget,
+    title: &str,
+    body: &str,
+    key: &str,
+    cx: &mut App,
+) {
+    let ws = repo.workspace.clone();
+    let view = repo.view.downgrade();
+    let path = repo.path.clone();
+    repo.window
+        .update(cx, |_, window, cx| {
+            // Runs inside this window (its toast, or its system
+            // notification): no second window update.
+            let on_click: crate::notify::OnClick = Rc::new(move |window, cx| {
+                ws.update(cx, |ws, cx| {
+                    if let Some(ix) = ws.tabs.iter().position(|t| t.path == path) {
+                        ws.activate(ix, window, cx);
+                    }
+                })
+                .ok();
+                if let Some(view) = view.upgrade() {
+                    view.update(cx, |rv, cx| rv.show_agent(target, window, cx));
+                }
+            });
+            crate::notify::notify_with(title, body, Some(key), Some(on_click), window, cx);
+        })
+        .ok();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

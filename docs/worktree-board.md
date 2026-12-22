@@ -52,6 +52,24 @@ Fuji notifies when an agent asks for something or finishes its turn and you aren
 
 **Settings ▸ Terminal ▸ Notifications** turns each kind on or off (an agent needs you, an agent finished), and **Also on your phone** sends them to paired phones over the phone link ([mobile.md](mobile.md)). On macOS, system notifications need Fuji.app (the first one asks for permission); `cargo run` falls back to `osascript`, which can't be clicked through.
 
+### Agent usage and stuck agents
+
+While agents run, the status bar shows how many and the tokens they used (`◐ 3 agents · 1.2M tok · ⚠ 1 may be stuck`). Click it for every agent of every open repository: what it does and for how long, its working time out of its running time, tokens split into new input, cache and output with the number of model requests, the model, how full its context is, the step it's on (`running Bash: cargo test`) and, in the agent chat, the cost when the agent reports one. Click an agent to go to it. The terminal's **Agents** overview has the same time and tokens per tab.
+
+Where the numbers come from:
+
+| Agent | Tokens | Working or not |
+|---|---|---|
+| Claude Code | its session log `~/.claude/projects/<folder>/<session>.jsonl` (`$CLAUDE_CONFIG_DIR`), found from Fuji's hooks or by folder | Fuji's hooks (prompt, each tool step, turn end); typed into a shell: whether it draws |
+| Codex | its rollout `~/.codex/sessions/…/rollout-…jsonl` (`$CODEX_HOME`), the newest one of its folder since it started | whether it draws (its spinner), its notifications |
+| Gemini CLI | its chat log `~/.gemini/tmp/<project>/chats/` | whether it draws |
+| Agent chat (ACP) | the agent's `usage_update` (context, cost) and the session log above for Claude Code, Codex and Gemini CLI | the turn, and permission requests |
+| Other agents | unknown: Fuji says so | whether it draws |
+
+Fuji only reads these files. A log matched by folder (an agent typed into a shell, two agents in one folder) can belong to the wrong one; the popover says how each log was matched. Cost is shown only when the agent reports it; Fuji keeps no price list.
+
+An agent **may be stuck** when it has been working for **Settings ▸ Terminal ▸ Stuck after** (default 10 minutes, or Never) with nothing new in its session log, its hooks or, in the chat, its updates. It's marked in the status bar, the popover and the Agents overview, and notifies once (**An agent may be stuck**). A long build or test run looks the same, so the step it's on is shown with it. Without a log or hooks to watch, Fuji can't tell and says so instead of guessing.
+
 **V** switches between the list and columns (one column per state). **Space** or a click opens the side panel with the agent's last report, properties, notes, commits and the activity log.
 
 ## Plan: assignees, estimates and cycles
