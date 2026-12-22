@@ -3,8 +3,8 @@
 #   brew install --cask mizzion-work/fuji/fuji   # the full name trusts this cask (Homebrew 6)
 # version and sha256 are rewritten by tools/update-packaging.sh on each release.
 cask "fuji" do
-  version "2.3.0"
-  sha256 "3f216aef652957ed79452597e75d1d3dbb97c1b6a7610bcff108f289a9157519"
+  version "2.4.0"
+  sha256 "afb1dab41f968be87786ac540296a1527a8872d51751bd3fca662f09d40a8c9e"
 
   url "https://github.com/mizzion-work/fuji/releases/download/v#{version}/Fuji-#{version}-macos-arm64.zip"
   name "Fuji"

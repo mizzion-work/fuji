@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.10.0.schema.json
 PackageIdentifier: mizzion-work.Fuji
-PackageVersion: 2.3.0
+PackageVersion: 2.4.0
 InstallerType: inno
 Scope: user
 InstallModes:
@@ -21,7 +21,7 @@ Dependencies:
     - PackageIdentifier: Git.Git
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/mizzion-work/fuji/releases/download/v2.3.0/Fuji-2.3.0-windows-x86_64-setup.exe
-    InstallerSha256: AB924A4CC6FE22056C2CD6A2FA0F453EEF3715D541EB741174C55B64C6C0D103
+    InstallerUrl: https://github.com/mizzion-work/fuji/releases/download/v2.4.0/Fuji-2.4.0-windows-x86_64-setup.exe
+    InstallerSha256: FF6DFE2F0CD381A4638E31F04415C14A0ADD3A80B90ABC4CE2E63C23C1944ACF
 ManifestType: installer
 ManifestVersion: 1.10.0
