@@ -4,8 +4,9 @@
 #   sh tools/check-widgets.sh <Fuji.app>
 # 1. The entry point is _NSExtensionMain and the Swift widget code is kept.
 # 2. Started on its own, it doesn't trap (2.3.0 trapped in ExtensionFoundation).
-# 3. Installed as /Applications/FujiCheck.app and registered, chronod asks it
-#    for its widgets and it doesn't crash (no FujiWidgets crash report).
+# 3. Installed as /Applications/FujiCheck.app and registered: no FujiWidgets
+#    crash report. (chronod only queries extensions signed by a team, so with
+#    ad-hoc signing it lists the extension but doesn't start it.)
 set -eu
 app=${1:?usage: sh tools/check-widgets.sh <Fuji.app>}
 appex="$app/Contents/PlugIns/FujiWidgets.appex"
@@ -39,7 +40,11 @@ else
   st=0
   wait "$pid" || st=$?
   echo "exited with status $st"
-  if [ "$st" -eq 133 ] || [ "$st" -eq 134 ] || [ "$st" -eq 139 ]; then
+  # A real extension bootstraps, then stops with "An XPC Service cannot be
+  # run directly" (abort, 134): fine. A trap (133) or any other crash isn't.
+  if grep -q 'cannot be run directly' /tmp/fujiwidgets-run.log; then
+    echo "bootstrapped and refused to run without a host: fine"
+  else
     echo "error: FujiWidgets crashed when started (status $st)" >&2
     fail=1
   fi

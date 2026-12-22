@@ -138,3 +138,15 @@ jobs:
           cp target/debug/fuji "$app/Contents/MacOS/fuji"
           codesign --force --sign - "$app"
           sh tools/check-widgets.sh "$app"
+          # The 2.3.0 link (no _NSExtensionMain) must fail the same check.
+          old="$RUNNER_TEMP/old/Fuji.app"
+          mkdir -p "$(dirname "$old")" && cp -R "$app" "$old"
+          xcrun --sdk macosx swiftc -target arm64-apple-macos14.0 -parse-as-library \
+            -application-extension -O -module-name FujiWidgets crates/app/macos/widgets/*.swift \
+            -o "$old/Contents/PlugIns/FujiWidgets.appex/Contents/MacOS/FujiWidgets"
+          codesign --force --sign - --entitlements target/widgets/FujiWidgets.entitlements \
+            "$old/Contents/PlugIns/FujiWidgets.appex"
+          if sh tools/check-widgets.sh "$old"; then
+            echo "the check didn't catch the 2.3.0 build" >&2
+            exit 1
+          fi
