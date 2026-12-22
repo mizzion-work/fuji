@@ -10,6 +10,7 @@
 pub mod auth;
 pub mod detect;
 pub mod http;
+pub mod issues;
 
 pub mod azure;
 pub mod bitbucket;

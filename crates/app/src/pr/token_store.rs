@@ -142,6 +142,29 @@ pub fn delete(kind: ProviderKind, host: &str) {
     imp::delete(&account(kind, host))
 }
 
+/// The account Linear's API key is kept under (the worktree board's
+/// issues).
+const LINEAR: &str = "linear:api.linear.app";
+
+/// Linear's API key: `LINEAR_API_KEY`, else the saved one. Blocking.
+pub fn linear_key() -> Option<String> {
+    std::env::var(forge::issues::LINEAR_ENV)
+        .ok()
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+        .or_else(|| imp::load(LINEAR))
+}
+
+/// Saves Linear's API key. Blocking.
+pub fn save_linear_key(key: &str) -> Result<(), String> {
+    imp::save(LINEAR, key.trim())
+}
+
+/// Forgets the saved Linear API key. Blocking.
+pub fn delete_linear_key() {
+    imp::delete(LINEAR)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

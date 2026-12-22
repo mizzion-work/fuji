@@ -277,6 +277,123 @@ pub struct ItemMeta {
     /// Answers to the agent's `blocked` questions, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answers: Vec<Answer>,
+    /// The GitHub or Linear issue this work was started from (an issue
+    /// card's Start agent); landing it can close the issue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<IssueRef>,
+}
+
+/// Where an issue lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueSource {
+    GitHub,
+    Linear,
+}
+
+impl IssueSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            IssueSource::GitHub => "GitHub",
+            IssueSource::Linear => "Linear",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            IssueSource::GitHub => "github",
+            IssueSource::Linear => "linear",
+        }
+    }
+}
+
+/// A GitHub or Linear issue on the board: a card waiting to be started
+/// ([`BoardData::issues`]), or the issue a worktree's work is for
+/// ([`ItemMeta::issue`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueRef {
+    pub source: IssueSource,
+    /// What people call it: `#12` (GitHub) or `ENG-123` (Linear).
+    pub ident: String,
+    /// What the API takes: the issue number (GitHub) or its id (Linear).
+    pub id: String,
+    /// GitHub: `owner/name` of the repository. Linear: the team's key.
+    #[serde(default)]
+    pub repo: String,
+    /// GitHub: the web host (`github.com` or an Enterprise host).
+    #[serde(default)]
+    pub host: String,
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub labels: Vec<String>,
+    /// Linear's priority, mapped (GitHub issues have none).
+    #[serde(default)]
+    pub priority: Priority,
+    /// The branch name the tracker suggests (Linear), else empty.
+    #[serde(default)]
+    pub branch: String,
+    /// When it was put on the board.
+    #[serde(default)]
+    pub added: i64,
+}
+
+impl IssueRef {
+    /// The board's key for the card: `issue:github:owner/name#12`,
+    /// `issue:linear:ENG-123`.
+    pub fn card_key(&self) -> String {
+        match self.source {
+            IssueSource::GitHub => format!("issue:github:{}{}", self.repo, self.ident),
+            IssueSource::Linear => format!("issue:linear:{}", self.ident),
+        }
+    }
+
+    /// The same issue (also across a title change).
+    pub fn same(&self, other: &IssueRef) -> bool {
+        self.source == other.source && self.repo == other.repo && self.id == other.id
+    }
+
+    /// `#12 Fix login` / `ENG-123 Fix login`.
+    pub fn display(&self) -> String {
+        format!("{} {}", self.ident, self.title)
+    }
+
+    /// The branch Start agent suggests: the tracker's, else
+    /// `issue-12-fix-login` / `eng-123-fix-login`.
+    pub fn suggested_branch(&self) -> String {
+        if !self.branch.trim().is_empty() {
+            return self.branch.trim().to_string();
+        }
+        let id = self.ident.trim_start_matches('#').to_ascii_lowercase();
+        let id = match self.source {
+            IssueSource::GitHub => format!("issue-{id}"),
+            IssueSource::Linear => id,
+        };
+        let slug = crate::board_agent::slug(&self.title, 40);
+        if slug.is_empty() {
+            id
+        } else {
+            format!("{id}-{slug}")
+        }
+    }
+
+    /// The task handed to the agent: the title, the issue's text and where
+    /// it is.
+    pub fn task(&self) -> String {
+        let mut t = format!("{}: {}", self.ident, self.title.trim());
+        let body = self.body.trim();
+        if !body.is_empty() {
+            t += "\n\n";
+            t += body;
+        }
+        if !self.url.is_empty() {
+            t += &format!("\n\n{} issue: {}", self.source.label(), self.url);
+        }
+        t
+    }
 }
 
 /// What Start agent did for a worktree: kept so the board can show the
@@ -424,6 +541,9 @@ pub struct LandedRecord {
     pub assignee: Option<String>,
     #[serde(default)]
     pub cycle: Option<u32>,
+    /// The issue the work was for (copied from the item when it lands).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<IssueRef>,
 }
 
 /// Point values an estimate can take (Fibonacci, as most teams use).
@@ -530,7 +650,13 @@ pub struct BoardData {
     /// Length of new cycles in days (None = [`DEFAULT_CYCLE_DAYS`]).
     #[serde(default)]
     pub cycle_days: Option<u32>,
+    /// GitHub / Linear issues put on the board and not started yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<IssueRef>,
 }
+
+/// At most this many issue cards are kept.
+const MAX_ISSUES: usize = 300;
 
 /// At most this many landed records are kept.
 const MAX_LANDED: usize = 100;
@@ -547,6 +673,64 @@ impl BoardData {
     pub fn next_comment_id(&mut self) -> u64 {
         self.next_id += 1;
         self.next_id
+    }
+
+    /// Puts issues on the board as cards; ones already there (as a card or
+    /// as the issue of a worktree) are only refreshed. Returns how many
+    /// were new.
+    pub fn add_issues(&mut self, issues: Vec<IssueRef>, now: i64) -> usize {
+        let mut added = 0;
+        for mut i in issues {
+            if let Some(card) = self.issues.iter_mut().find(|c| c.same(&i)) {
+                i.added = card.added;
+                *card = i;
+                continue;
+            }
+            if self
+                .items
+                .values()
+                .any(|m| m.issue.as_ref().is_some_and(|w| w.same(&i)))
+            {
+                continue;
+            }
+            i.added = now;
+            self.issues.push(i);
+            added += 1;
+        }
+        if self.issues.len() > MAX_ISSUES {
+            let drop = self.issues.len() - MAX_ISSUES;
+            self.issues.drain(..drop);
+        }
+        added
+    }
+
+    /// The issue card with this [`IssueRef::card_key`].
+    pub fn issue_card(&self, card_key: &str) -> Option<&IssueRef> {
+        self.issues.iter().find(|i| i.card_key() == card_key)
+    }
+
+    /// Takes the card off the board.
+    pub fn remove_issue(&mut self, card_key: &str) -> Option<IssueRef> {
+        let at = self.issues.iter().position(|i| i.card_key() == card_key)?;
+        Some(self.issues.remove(at))
+    }
+
+    /// An agent was started on the issue in the worktree `key`: the card
+    /// leaves the board and the worktree remembers the issue.
+    pub fn link_issue(&mut self, key: &str, issue: &IssueRef) {
+        self.issues.retain(|c| !c.same(issue));
+        let item = self.item_mut(key);
+        item.issue = Some(issue.clone());
+        // The tracker's priority and labels come along unless set already.
+        if item.priority == Priority::None {
+            item.priority = issue.priority;
+        }
+        for l in &issue.labels {
+            if !item.labels.iter().any(|x| x.eq_ignore_ascii_case(l)) {
+                item.labels.push(l.clone());
+            }
+        }
+        item.log(Actor::You, format!("Started from {}", issue.display()));
     }
 
     pub fn push_landed(&mut self, r: LandedRecord) {
@@ -717,18 +901,21 @@ pub enum Status {
     InProgress,
     /// Nothing ahead of the base.
     NoChanges,
+    /// A GitHub / Linear issue on the board with no worktree yet.
+    Todo,
     /// Landed from the board (a record; the worktree is gone).
     Landed,
 }
 
 impl Status {
-    pub const ALL: [Status; 7] = [
+    pub const ALL: [Status; 8] = [
         Status::NeedsInput,
         Status::InReview,
         Status::Approved,
         Status::ChangesRequested,
         Status::InProgress,
         Status::NoChanges,
+        Status::Todo,
         Status::Landed,
     ];
 
@@ -740,6 +927,7 @@ impl Status {
             Status::ChangesRequested => "Changes requested",
             Status::InProgress => "In progress",
             Status::NoChanges => "No changes",
+            Status::Todo => "Issues",
             Status::Landed => "Landed",
         }
     }
@@ -753,6 +941,7 @@ impl Status {
             Status::ChangesRequested => "↺",
             Status::InProgress => "◐",
             Status::NoChanges => "○",
+            Status::Todo => "◇",
             Status::Landed => "⬤",
         }
     }
@@ -765,6 +954,7 @@ impl Status {
             Status::ChangesRequested => "changes_requested",
             Status::InProgress => "in_progress",
             Status::NoChanges => "no_changes",
+            Status::Todo => "todo",
             Status::Landed => "landed",
         }
     }
@@ -887,6 +1077,9 @@ pub fn record_landed(common_dir: &Path, record: LandedRecord, gone: bool) -> Res
             record.estimate = m.estimate;
             record.assignee = m.assignee.clone();
             record.cycle = m.cycle;
+            if record.issue.is_none() {
+                record.issue = m.issue.clone();
+            }
         }
         let base = record.base.clone();
         d.push_landed(record);
@@ -964,6 +1157,94 @@ mod tests {
             operation: None,
             upstream: None,
         }
+    }
+
+    fn issue(source: IssueSource, ident: &str, id: &str) -> IssueRef {
+        IssueRef {
+            source,
+            ident: ident.into(),
+            id: id.into(),
+            repo: if source == IssueSource::GitHub {
+                "acme/app".into()
+            } else {
+                "ENG".into()
+            },
+            host: "github.com".into(),
+            title: "Fix the login loop".into(),
+            body: "It loops.".into(),
+            url: "https://example.com/i".into(),
+            labels: vec!["bug".into()],
+            priority: Priority::High,
+            branch: String::new(),
+            added: 0,
+        }
+    }
+
+    #[test]
+    fn issue_cards_start_and_land() {
+        let gh = issue(IssueSource::GitHub, "#12", "12");
+        let lin = issue(IssueSource::Linear, "ENG-4", "uuid-4");
+        assert_eq!(gh.suggested_branch(), "issue-12-fix-the-login-loop");
+        assert_eq!(lin.suggested_branch(), "eng-4-fix-the-login-loop");
+        assert!(
+            gh.task()
+                .starts_with("#12: Fix the login loop\n\nIt loops.")
+        );
+        assert!(gh.task().ends_with("GitHub issue: https://example.com/i"));
+
+        let mut d = BoardData::default();
+        assert_eq!(d.add_issues(vec![gh.clone(), lin.clone()], 50), 2);
+        // Added again (a new title): refreshed, not doubled; keeps its time.
+        let mut renamed = gh.clone();
+        renamed.title = "Fix login".into();
+        assert_eq!(d.add_issues(vec![renamed], 99), 0);
+        assert_eq!(d.issues.len(), 2);
+        assert_eq!(d.issues[0].title, "Fix login");
+        assert_eq!(d.issues[0].added, 50);
+        assert!(d.issue_card("issue:github:acme/app#12").is_some());
+
+        d.link_issue("issue-12-fix", &gh);
+        assert_eq!(d.issues.len(), 1, "the card left the board");
+        let item = d.item("issue-12-fix").unwrap();
+        assert_eq!(item.issue.as_ref().unwrap().id, "12");
+        assert_eq!(item.priority, Priority::High);
+        assert_eq!(item.labels, ["bug"]);
+        // Already worked on: adding it again puts no card back.
+        assert_eq!(d.add_issues(vec![gh.clone()], 100), 0);
+        assert_eq!(d.remove_issue("issue:linear:ENG-4").unwrap().id, "uuid-4");
+        assert!(d.issues.is_empty());
+
+        // Old files have no issues; empty lists aren't written.
+        let old: BoardData = serde_json::from_str("{}").unwrap();
+        assert!(old.issues.is_empty());
+        assert!(!serde_json::to_string(&old).unwrap().contains("issues"));
+    }
+
+    #[test]
+    fn landing_keeps_the_issue() {
+        let dir = std::env::temp_dir().join(format!("fuji-issue-land-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let gh = issue(IssueSource::GitHub, "#12", "12");
+        update(&dir, |d| d.link_issue("b", &gh)).unwrap();
+        let record = LandedRecord {
+            branch: "b".into(),
+            base: "main".into(),
+            method: "rebase".into(),
+            tip: "t".into(),
+            at: 1,
+            title: String::new(),
+            commits: 1,
+            estimate: None,
+            assignee: None,
+            cycle: None,
+            issue: None,
+        };
+        record_landed(&dir, record, true).unwrap();
+        let d = load(&dir).unwrap();
+        assert_eq!(d.landed[0].issue.as_ref().unwrap().ident, "#12");
+        assert!(d.item("b").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

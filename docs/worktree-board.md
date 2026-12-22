@@ -28,6 +28,23 @@ The new rows show up **In progress** before the first commit, assigned to the ag
 
 The preview at the bottom of the dialog shows the folder and the exact command line before you start.
 
+## Issues from GitHub and Linear
+
+**Issues** (the button at the top of the board, or **Worktrees: Add GitHub / Linear Issues…** in the command palette) puts open issues on the board as cards, in their own **Issues** group:
+
+- **GitHub**: open issues of the repository's GitHub remote (github.com or Enterprise), with the same sign-in as the Pull Requests pane. Pull requests are left out. The search box takes GitHub search words (`label:bug`, `milestone:v2`).
+- **Linear**: paste a personal API key (Linear ▸ Settings ▸ Security & access ▸ Personal API keys) once; it's kept in the system's secret store like forge tokens, and `LINEAR_API_KEY` in the environment works too. Issues that are done or cancelled are left out; `ENG-123` in the search box finds that issue, other words match titles.
+
+**Assigned to me** (on by default) lists only your issues. Click issues to pick them, then **Add to board**. An issue already on the board, as a card or as the work of a worktree, can't be added twice.
+
+A card shows the issue's title, labels and (Linear) priority. Its panel shows the description and three buttons:
+
+- **Start agent** (**Enter**) opens Start agent with the issue as the task (title, description and link) and the branch Linear suggests, or `issue-12-…` for GitHub. Change anything before **Start**. Once the agent starts, the card leaves the board and the worktree remembers the issue (its row's panel links to it), with the issue's priority and labels.
+- **Open on GitHub / Linear** (**O**).
+- **Remove card** (**D**) takes the card off the board; the issue stays open.
+
+When that worktree lands, the land dialog has **Close #12 on GitHub after landing** (or the Linear issue), ticked. The issue is closed as completed (GitHub) or moved to the team's first Done state (Linear) right after the land succeeds; the base still changes locally only, so push it yourself. A failed close says why and leaves the issue open. Untick it to keep the issue open. yama shows neither issue cards nor this step yet: landing from yama records the issue but doesn't close it.
+
 ## What a row shows
 
 Rows are grouped by state, most urgent first:
@@ -150,7 +167,7 @@ The line above the list shows the running cycle and its progress. Agents started
 
 ## Where the data lives
 
-Git facts (branches, diffs, conflicts) are read from git each time. Everything else (status, priority, labels, estimates, assignees, cycles, notes, comments, approvals, activity, landed records) is in `.git/fuji/board.json` in the main repo, shared by every worktree. Start agent keeps each agent's MCP config in `.git/fuji/agents/`. It isn't committed or pushed. The board reloads when the file changes, so agents' reports show up within a few seconds. Writes take a lock, so several agents and people can change it at the same time.
+Git facts (branches, diffs, conflicts) are read from git each time. Everything else (status, priority, labels, estimates, assignees, cycles, notes, comments, approvals, activity, landed records, issue cards) is in `.git/fuji/board.json` in the main repo, shared by every worktree. Start agent keeps each agent's MCP config in `.git/fuji/agents/`. It isn't committed or pushed. The board reloads when the file changes, so agents' reports show up within a few seconds. Writes take a lock, so several agents and people can change it at the same time.
 
 That file belongs to one clone: people on other machines see their own board, not yours. Assignees and cycles are shared by everyone and every agent working in the same clone.
 

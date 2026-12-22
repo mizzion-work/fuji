@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use git_core::board_agent::{self, Launcher, Mcp, Plan, Profile, Request, ShellKind, Started};
+use git_core::board_store::IssueRef;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
@@ -384,7 +385,12 @@ impl Render for StartDialog {
 /// The dialog's Start action, shared by the button and Enter.
 type Submit = Rc<dyn Fn(&mut Window, &mut App)>;
 
-pub(super) fn open(setup: Setup, window: &mut Window, cx: &mut Context<WorktreeBoard>) {
+pub(super) fn open(
+    setup: Setup,
+    issue: Option<IssueRef>,
+    window: &mut Window,
+    cx: &mut Context<WorktreeBoard>,
+) {
     let cfg = profiles::terminal_config(cx);
     let profiles: Vec<Profile> = cfg
         .profiles
@@ -411,9 +417,18 @@ pub(super) fn open(setup: Setup, window: &mut Window, cx: &mut Context<WorktreeB
             TextareaState::new(window, cx)
                 .auto_grow(3, 10)
                 .placeholder("Fix the login redirect loop. Add a test.")
+                .default_value(issue.as_ref().map(IssueRef::task).unwrap_or_default())
         }),
-        branch: cx
-            .new(|cx| InputState::new(window, cx).placeholder("agent/… from the task when empty")),
+        branch: cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("agent/… from the task when empty")
+                .default_value(
+                    issue
+                        .as_ref()
+                        .map(IssueRef::suggested_branch)
+                        .unwrap_or_default(),
+                )
+        }),
         base: cx.new(|cx| InputState::new(window, cx).default_value(base_default)),
         custom: cx.new(|cx| {
             InputState::new(window, cx)
@@ -424,6 +439,10 @@ pub(super) fn open(setup: Setup, window: &mut Window, cx: &mut Context<WorktreeB
     });
     let pane = cx.entity().downgrade();
     let done = Rc::new(Cell::new(false));
+    let title: SharedString = match &issue {
+        Some(i) => format!("Start Agent on {}", i.ident).into(),
+        None => "Start Agent".into(),
+    };
     let submit: Submit = {
         let state = state.clone();
         Rc::new(move |window: &mut Window, cx: &mut App| {
@@ -446,7 +465,8 @@ pub(super) fn open(setup: Setup, window: &mut Window, cx: &mut Context<WorktreeB
                 c.board_launcher = Some(req.launcher);
                 c.custom_launcher = req.custom.clone();
             });
-            pane.update(cx, |this, cx| this.start_agents(req, window, cx))
+            let issue = issue.clone();
+            pane.update(cx, |this, cx| this.start_agents(req, issue, window, cx))
                 .ok();
         })
     };
@@ -456,7 +476,7 @@ pub(super) fn open(setup: Setup, window: &mut Window, cx: &mut Context<WorktreeB
         let ok = submit.clone();
         let ok_key = submit.clone();
         dialog
-            .title("Start Agent")
+            .title(title.clone())
             .w(px(620.))
             .child(state.clone())
             .on_ok(move |_, window, cx| {
@@ -499,6 +519,17 @@ pub fn summary(started: &[Started]) -> (Vec<String>, Vec<String>) {
 
 impl WorktreeBoard {
     pub(crate) fn open_start_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_start_agent_for(None, window, cx);
+    }
+
+    /// The Start Agent dialog, filled in from an issue card when `issue` is
+    /// given (its text is the task, its branch the branch).
+    pub(crate) fn open_start_agent_for(
+        &mut self,
+        issue: Option<IssueRef>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let rv = self.repo_view.read(cx);
         let repo = rv.repo().workdir.clone();
         let main_workdir = rv
@@ -515,12 +546,18 @@ impl WorktreeBoard {
             base: self.base_name(),
             me: self.me.clone(),
         };
-        open(setup, window, cx);
+        open(setup, issue, window, cx);
     }
 
     /// Runs Start agent off the UI thread, opens terminal tabs for the
     /// built-in terminal, then shows the new rows.
-    fn start_agents(&mut self, req: Request, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_agents(
+        &mut self,
+        req: Request,
+        issue: Option<IssueRef>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let launcher = req.launcher;
         let label = if req.count == 1 {
             "Start agent".to_string()
@@ -579,6 +616,25 @@ impl WorktreeBoard {
                     }
                     if let Some(first) = started.first() {
                         this.selected = Some(first.key.clone());
+                    }
+                    // Started from an issue card: the card leaves the board
+                    // and each worktree remembers its issue.
+                    if let Some(issue) = issue {
+                        let keys: Vec<String> = started
+                            .iter()
+                            .filter(|s| s.outcome.is_ok())
+                            .map(|s| s.key.clone())
+                            .collect();
+                        if !keys.is_empty() {
+                            this.mutate(
+                                move |d| {
+                                    for k in &keys {
+                                        d.link_issue(k, &issue);
+                                    }
+                                },
+                                cx,
+                            );
+                        }
                     }
                 }
                 this.reload(cx);

@@ -45,7 +45,7 @@ pub fn status_color(s: Status, cx: &App) -> Hsla {
         Status::InReview => theme::accent(cx),
         Status::ChangesRequested => theme::removed(cx),
         Status::InProgress => theme::renamed(cx),
-        Status::NoChanges => theme::neutral(cx),
+        Status::NoChanges | Status::Todo => theme::neutral(cx),
         Status::Landed => theme::conflict(cx),
     }
 }
@@ -505,6 +505,17 @@ impl WorktreeBoard {
                             ),
                     )
                     .child(
+                        Button::new("bv-add-issues")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::CircleDot)
+                            .label("Issues")
+                            .tooltip("Put GitHub or Linear issues on the board, then start agents on them")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.open_add_issues(window, cx)),
+                            ),
+                    )
+                    .child(
                         Button::new("bv-cleanup")
                             .xsmall()
                             .ghost()
@@ -688,7 +699,21 @@ impl WorktreeBoard {
 
     fn render_hints(&self, cx: &App) -> AnyElement {
         let t = cx.theme();
-        let pairs: &[(&str, &str)] = if self.review {
+        let on_issue = !self.review
+            && self
+                .selected
+                .as_deref()
+                .is_some_and(|k| self.data.issue_card(k).is_some());
+        let pairs: &[(&str, &str)] = if on_issue {
+            &[
+                ("j k", "move"),
+                ("↩", "start agent"),
+                ("Space", "details"),
+                ("o", "open"),
+                ("d", "remove card"),
+                ("/", "filter"),
+            ]
+        } else if self.review {
             &[
                 ("Esc", "back"),
                 ("a", "approve"),
@@ -759,8 +784,9 @@ impl WorktreeBoard {
                 "No worktrees besides this one",
                 Some(
                     "Each coding agent works in its own git worktree; they show up here. \
-                     Press N (Start agent) to give a task to one or more agents, or create a \
-                     worktree with `git worktree add ../name -b name`."
+                     Press N (Start agent) to give a task to one or more agents, put GitHub \
+                     or Linear issues here with Issues, or create a worktree with \
+                     `git worktree add ../name -b name`."
                         .into(),
                 ),
                 cx,
@@ -910,7 +936,7 @@ impl WorktreeBoard {
                     } else {
                         muted.opacity(0.6)
                     })
-                    .child(if row.landed.is_some() {
+                    .child(if row.landed.is_some() || row.status == Status::Todo {
                         " "
                     } else if marked {
                         "■"
@@ -942,9 +968,13 @@ impl WorktreeBoard {
             .children(row.labels.iter().take(2).map(|l| label_chip(l, cx)))
             .child(
                 mono(
-                    row.landed
-                        .as_ref()
-                        .map_or_else(|| row.key.clone(), |l| l.branch.clone()),
+                    match (&row.landed, &row.issue) {
+                        (Some(l), _) => l.branch.clone(),
+                        (None, Some(i)) if row.status == Status::Todo => {
+                            i.source.label().to_string()
+                        }
+                        _ => row.key.clone(),
+                    },
                     cx,
                 )
                 .flex_shrink(1.)
@@ -1164,7 +1194,20 @@ impl WorktreeBoard {
                     .items_center()
                     .text_xs()
                     .text_color(t.muted_foreground)
-                    .child(mono(row.key.clone(), cx).flex_1().min_w_0().truncate())
+                    .child(
+                        mono(
+                            match &row.issue {
+                                Some(i) if row.status == Status::Todo => {
+                                    i.source.label().to_string()
+                                }
+                                _ => row.key.clone(),
+                            },
+                            cx,
+                        )
+                        .flex_1()
+                        .min_w_0()
+                        .truncate(),
+                    )
                     .children(self.agent_chip(row, cx))
                     .child(estimate_box(row.estimate, cx))
                     .child(priority_icon(row.priority, cx))
@@ -1221,6 +1264,11 @@ impl WorktreeBoard {
     // ------------------------------------------------------------ panel
 
     fn render_panel(&self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
+        if row.status == Status::Todo
+            && let Some(issue) = &row.issue
+        {
+            return self.render_issue_panel(issue, cx);
+        }
         let t = cx.theme().clone();
         let muted = t.muted_foreground;
         let meta = self.data.item(&row.key);
@@ -1745,6 +1793,9 @@ impl WorktreeBoard {
             if let Some(c) = l.cycle.and_then(|id| self.data.cycle(id)) {
                 props.push(prop("Cycle", div().child(c.name.clone()).into_any_element()));
             }
+        }
+        if let Some(i) = &row.issue {
+            props.push(prop("Issue", super::issues::issue_link(i, cx)));
         }
         body = body.child(v_flex().gap_0p5().children(props));
 
@@ -2304,6 +2355,10 @@ pub(super) struct LandDialog {
     pub method: Rc<Cell<LandMethod>>,
     pub cleanup: Rc<Cell<bool>>,
     pub done: Rc<Cell<bool>>,
+    /// Issues the work is for ("#12 on GitHub").
+    pub issues: Vec<String>,
+    /// Close them after landing.
+    pub close_issues: Rc<Cell<bool>>,
     #[allow(clippy::type_complexity)]
     pub on_ok: Rc<dyn Fn(LandMethod, bool, &mut Window, &mut App)>,
 }
@@ -2320,6 +2375,8 @@ pub(super) fn land_dialog(window: &mut Window, cx: &mut App, d: LandDialog) {
         method,
         cleanup,
         done,
+        issues,
+        close_issues,
         on_ok,
     } = d;
     window.open_dialog(cx, move |dialog, _window, cx| {
@@ -2397,6 +2454,18 @@ pub(super) fn land_dialog(window: &mut Window, cx: &mut App, d: LandDialog) {
                                 window.refresh();
                             }),
                     )
+                    .when(!issues.is_empty(), |d| {
+                        let cell = close_issues.clone();
+                        d.child(
+                            Checkbox::new("land-close-issues")
+                                .label(format!("Close {} after landing", issues.join(", ")))
+                                .checked(close_issues.get())
+                                .on_click(move |v: &bool, window, _| {
+                                    cell.set(*v);
+                                    window.refresh();
+                                }),
+                        )
+                    })
                     .child(
                         div()
                             .text_xs()

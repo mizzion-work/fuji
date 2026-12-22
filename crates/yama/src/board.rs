@@ -1185,6 +1185,7 @@ impl App {
                         estimate: None,
                         assignee: None,
                         cycle: None,
+                        issue: None,
                     };
                     let _ = board_store::record_landed(&common, record, gone);
                     Ok(OpOk::msg(format!(
@@ -1376,7 +1377,7 @@ pub fn status_style(s: Status) -> ratatui::style::Style {
         Status::InReview => theme::accent(),
         Status::ChangesRequested => theme::removed(),
         Status::InProgress => theme::text(),
-        Status::NoChanges | Status::Landed => theme::dim(),
+        Status::NoChanges | Status::Todo | Status::Landed => theme::dim(),
     }
 }
 

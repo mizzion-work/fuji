@@ -132,7 +132,7 @@ pub fn state(s: Status) -> State {
         Status::Approved => State::Approved,
         Status::ChangesRequested => State::ChangesRequested,
         Status::InProgress => State::InProgress,
-        Status::NoChanges | Status::Landed => State::NoChanges,
+        Status::NoChanges | Status::Todo | Status::Landed => State::NoChanges,
     }
 }
 

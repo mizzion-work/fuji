@@ -6,8 +6,8 @@ use std::collections::HashMap;
 
 use crate::board::BoardEntry;
 use crate::board_store::{
-    self, AgentState, BoardData, Cycle, ItemMeta, LandedRecord, Priority, SavedView, Status,
-    Verdict,
+    self, AgentState, BoardData, Cycle, IssueRef, ItemMeta, LandedRecord, Priority, SavedView,
+    Status, Verdict,
 };
 
 /// Which rows the board shows.
@@ -47,6 +47,9 @@ pub struct Row {
     /// Unix seconds of the last thing that happened (commit, report, land).
     pub updated: i64,
     pub summary: String,
+    /// An issue card (no worktree yet), or the issue a worktree's work is
+    /// for.
+    pub issue: Option<IssueRef>,
 }
 
 impl Row {
@@ -84,6 +87,7 @@ pub fn rows(entries: &[BoardEntry], data: &BoardData) -> Vec<Row> {
                     .and_then(|m| m.agent.as_ref())
                     .map(|a| a.summary.clone())
                     .unwrap_or_default(),
+                issue: meta.and_then(|m| m.issue.clone()),
                 key,
                 entry: Some(e.clone()),
                 landed: None,
@@ -111,9 +115,37 @@ pub fn rows(entries: &[BoardEntry], data: &BoardData) -> Vec<Row> {
             agent: String::new(),
             updated: r.at,
             summary: String::new(),
+            issue: r.issue.clone(),
         });
     }
     out
+}
+
+/// One row per issue card (GitHub / Linear issues not started yet), in
+/// the Issues group. Kept apart from [`rows`]: only the GUI board shows
+/// them so far.
+pub fn issue_rows(data: &BoardData) -> Vec<Row> {
+    data.issues
+        .iter()
+        .map(|i| Row {
+            key: i.card_key(),
+            entry: None,
+            landed: None,
+            status: Status::Todo,
+            title: i.display(),
+            unread: false,
+            priority: i.priority,
+            labels: i.labels.clone(),
+            open_comments: 0,
+            estimate: None,
+            assignee: None,
+            cycle: None,
+            agent: String::new(),
+            updated: i.added,
+            summary: i.body.chars().take(400).collect(),
+            issue: Some(i.clone()),
+        })
+        .collect()
 }
 
 /// The agent's title, else the task it was started with, else the last
@@ -346,13 +378,14 @@ pub fn matches(row: &Row, f: &Filter) -> bool {
 }
 
 /// Group order on the board: what needs the person first.
-pub const GROUPS: [Status; 7] = [
+pub const GROUPS: [Status; 8] = [
     Status::NeedsInput,
     Status::Approved,
     Status::InReview,
     Status::ChangesRequested,
     Status::InProgress,
     Status::NoChanges,
+    Status::Todo,
     Status::Landed,
 ];
 
@@ -773,6 +806,7 @@ mod tests {
             estimate: Some(2),
             assignee: Some("mee".into()),
             cycle: Some(cyc),
+            issue: None,
         });
         let rows = rows(&entries, &d);
         let ctx = Ctx::new(&d, "mee", 100);
@@ -851,5 +885,41 @@ mod tests {
         );
         assert_eq!(g[0].1.len(), 1);
         assert_eq!(rows[g[0].1[0]].key, "b");
+    }
+
+    #[test]
+    fn issue_cards_are_rows_in_the_issues_group() {
+        use crate::board_store::{IssueRef, IssueSource};
+        let mut d = BoardData::default();
+        d.add_issues(
+            vec![IssueRef {
+                source: IssueSource::Linear,
+                ident: "ENG-7".into(),
+                id: "u7".into(),
+                repo: "ENG".into(),
+                host: "linear.app".into(),
+                title: "Export CSV".into(),
+                body: String::new(),
+                url: String::new(),
+                labels: vec!["feature".into()],
+                priority: Priority::Urgent,
+                branch: String::new(),
+                added: 0,
+            }],
+            5,
+        );
+        let rows = issue_rows(&d);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key, "issue:linear:ENG-7");
+        assert_eq!(rows[0].title, "ENG-7 Export CSV");
+        assert_eq!(rows[0].status, Status::Todo);
+        let ctx = Ctx::new(&d, "mee", 10);
+        let all = filter_for(ViewSel::All, "", &[], &ctx);
+        assert_eq!(group(&rows, &all), vec![(Status::Todo, vec![0])]);
+        assert_eq!(
+            group(&rows, &filter_for(ViewSel::All, "csv", &[], &ctx)).len(),
+            1
+        );
+        assert!(group(&rows, &filter_for(ViewSel::Ready, "", &[], &ctx)).is_empty());
     }
 }

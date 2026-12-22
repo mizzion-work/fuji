@@ -21,6 +21,7 @@
 
 mod agent_work;
 mod cleanup;
+mod issues;
 pub mod logic;
 mod start;
 mod view;
@@ -79,6 +80,7 @@ gpui_kit::actions!(
         StartAgentFromBoard,
         CompareWorktrees,
         SendReviewToAgent,
+        AddBoardIssues,
     ]
 );
 
@@ -99,6 +101,9 @@ pub fn commands() -> Vec<CommandEntry> {
     vec![
         e("Worktrees: Start Agent…", || {
             Box::new(StartAgentFromBoard)
+        }),
+        e("Worktrees: Add GitHub / Linear Issues…", || {
+            Box::new(AddBoardIssues)
         }),
         e("Worktrees: Refresh", || Box::new(RefreshBoard)),
         e("Worktrees: Approve", || Box::new(ApproveWorktree)),
@@ -163,6 +168,7 @@ pub fn bind_actions(el: Div, pane: &Entity<WorktreeBoard>) -> Div {
         })
     }
     let el = on::<StartAgentFromBoard>(el, pane, |p, w, cx| p.open_start_agent(w, cx));
+    let el = on::<AddBoardIssues>(el, pane, |p, w, cx| p.open_add_issues(w, cx));
     let el = on::<RefreshBoard>(el, pane, |p, _, cx| p.reload(cx));
     let el = on::<ApproveWorktree>(el, pane, |p, _, cx| p.set_verdict(Verdict::Approved, cx));
     let el = on::<RequestWorktreeChanges>(el, pane, |p, _, cx| {
@@ -232,6 +238,8 @@ struct LandItem {
     title: String,
     commits: usize,
     cleanup: bool,
+    /// The issue the work is for; closed after landing when asked.
+    issue: Option<board_store::IssueRef>,
 }
 
 /// What landing one worktree came to.
@@ -240,6 +248,7 @@ enum Landed {
         key: String,
         tip: String,
         removed: Option<String>,
+        issue: Option<Box<board_store::IssueRef>>,
     },
     Conflicts {
         key: String,
@@ -436,7 +445,9 @@ impl WorktreeBoard {
     }
 
     pub(crate) fn rows(&self) -> Vec<Row> {
-        logic::rows(&self.entries, &self.data)
+        let mut rows = logic::rows(&self.entries, &self.data);
+        rows.extend(logic::issue_rows(&self.data));
+        rows
     }
 
     fn search_text(&self, cx: &App) -> String {
@@ -588,6 +599,7 @@ impl WorktreeBoard {
         if let Some(sel) = &self.selected
             && !live.contains(sel)
             && !sel.starts_with("landed:")
+            && self.data.issue_card(sel).is_none()
         {
             self.selected = None;
             self.review = false;
@@ -817,7 +829,7 @@ impl WorktreeBoard {
     }
 
     pub(crate) fn toggle_mark(&mut self, key: String, cx: &mut Context<Self>) {
-        if key.starts_with("landed:") {
+        if key.starts_with("landed:") || key.starts_with("issue:") {
             return;
         }
         if !self.marked.remove(&key) {
@@ -847,6 +859,33 @@ impl WorktreeBoard {
         let k = &ev.keystroke;
         if k.modifiers.platform || k.modifiers.control || k.modifiers.alt {
             return;
+        }
+        // An issue card: Enter starts an agent on it, D takes it off the
+        // board, O opens it in the browser.
+        if let Some(card) = self
+            .selected
+            .as_deref()
+            .and_then(|k| self.data.issue_card(k))
+            .cloned()
+        {
+            match k.key.as_str() {
+                "enter" => {
+                    self.open_start_agent_for(Some(card), window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "d" => {
+                    self.remove_issue_card(&card.card_key(), cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "o" => {
+                    cx.open_url(&card.url);
+                    cx.stop_propagation();
+                    return;
+                }
+                _ => {}
+            }
         }
         match k.key.as_str() {
             "j" | "down" => self.step(true, cx),
@@ -1704,6 +1743,7 @@ impl WorktreeBoard {
                 title: r.title.clone(),
                 commits: e.ahead(),
                 cleanup: !current,
+                issue: self.data.item(&r.key).and_then(|m| m.issue.clone()),
             });
         }
         if items.is_empty() {
@@ -1712,6 +1752,13 @@ impl WorktreeBoard {
         }
         let method = Rc::new(Cell::new(LandMethod::Rebase));
         let cleanup = Rc::new(Cell::new(true));
+        let issues: Vec<String> = items
+            .iter()
+            .filter_map(|i| i.issue.as_ref())
+            .map(|i| format!("{} on {}", i.ident, i.source.label()))
+            .collect();
+        let close_issues = Rc::new(Cell::new(true));
+        let close = close_issues.clone();
         let done = Rc::new(Cell::new(false));
         let pane = cx.entity().downgrade();
         let title: SharedString = if items.len() == 1 {
@@ -1731,8 +1778,15 @@ impl WorktreeBoard {
                 method,
                 cleanup,
                 done,
+                issues,
+                close_issues,
                 on_ok: Rc::new(move |m, clean, window, cx| {
-                    let items = items.clone();
+                    let mut items = items.clone();
+                    if !close.get() {
+                        for i in &mut items {
+                            i.issue = None;
+                        }
+                    }
                     pane.update(cx, |this, cx| this.land(items, m, clean, window, cx))
                         .ok();
                 }),
@@ -1781,9 +1835,16 @@ impl WorktreeBoard {
 
     fn report_landed(&mut self, base: &str, results: Vec<Landed>, cx: &mut Context<Self>) {
         let mut done = Vec::new();
+        let mut close = Vec::new();
         for r in results {
             match r {
-                Landed::Done { key, tip, removed } => {
+                Landed::Done {
+                    key,
+                    tip,
+                    removed,
+                    issue,
+                } => {
+                    close.extend(issue.map(|i| *i));
                     let short: String = tip.chars().take(8).collect();
                     let mut s = format!("{key} → {base} ({short})");
                     if let Some(e) = removed {
@@ -1801,6 +1862,9 @@ impl WorktreeBoard {
         }
         if !done.is_empty() {
             self.notify_info(format!("Landed {}.", done.join(", ")), cx);
+        }
+        if !close.is_empty() {
+            self.close_issues(close, cx);
         }
     }
 
@@ -1976,12 +2040,14 @@ fn land_all(
                     estimate: None,
                     assignee: None,
                     cycle: None,
+                    issue: None,
                 };
                 board_store::record_landed(common, record, gone).ok();
                 out.push(Landed::Done {
                     key: it.key,
                     tip: tip_s,
                     removed,
+                    issue: it.issue.map(Box::new),
                 });
             }
             Ok(LandOutcome::Conflicts { paths, .. }) => {

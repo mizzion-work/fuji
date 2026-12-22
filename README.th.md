@@ -60,7 +60,7 @@
 | | |
 |---|---|
 | **Worktree board** | ทุก worktree พร้อมสถานะ, diff เทียบ main, CI และ activity ล่าสุด comment รายบรรทัด approve หรือขอให้แก้ ส่ง review ให้ agent ได้ตรง ๆ เทียบ branch ของ agent สองตัว แล้ว land ด้วย rebase, merge หรือ squash (ถ้า conflict แก้ใน Fuji หรือส่งกลับให้ agent) มี assignee, estimate และ cycle สำหรับ agent และคนหลายคนพร้อมกัน |
-| **Start agent** | พิมพ์ task เลือก agent และจำนวน fuji สร้าง branch กับ worktree ให้ตัวละชุด แล้วรันใน terminal ของมันเอง, herdr, tmux หรือคำสั่งของคุณ |
+| **Start agent** | พิมพ์ task เลือก agent และจำนวน fuji สร้าง branch กับ worktree ให้ตัวละชุด แล้วรันใน terminal ของมันเอง, herdr, tmux หรือคำสั่งของคุณ หรือดึง issue จาก GitHub หรือ Linear มาเป็นการ์ดบน board แล้วสั่ง agent เริ่มจาก issue นั้น พอ land งานแล้ว issue ปิดให้เอง |
 | **Live diff** | terminal ของ agent อยู่ด้านหนึ่ง สิ่งที่มันแก้เทียบกับ HEAD อยู่อีกด้าน อัปเดตทุกครั้งที่ save และมี **Follow** ตามไปที่จุดที่แก้ล่าสุด เลือกบรรทัดแล้ว comment ได้ agent ได้รับใน terminal หรือ chat ของมัน และกด **Land…** จากตรงนั้นได้เลย |
 | **Agent chat** | คุยกับ Claude Code, Codex, Gemini CLI, OpenCode, goose, Cursor, GitHub Copilot และ agent อื่นอีก 29 ตัวผ่าน [Agent Client Protocol](https://agentclientprotocol.com): ขอ permission, แสดง plan และ tool call ของ agent และกดไฟล์ที่มันแก้เพื่อเปิดใน diff |
 | **MCP server** | `fuji mcp` ให้ agent รายงานสถานะ ถามคำถาม และอ่าน review comment ของคุณ รันผ่าน stdio ไม่เปิด port และ merge, rebase หรือลบอะไรไม่ได้ |
