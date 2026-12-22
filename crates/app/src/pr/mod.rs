@@ -1978,6 +1978,9 @@ impl PullRequestsPane {
             .when_some(checks, |el, state| {
                 let (glyph, _) = logic::checks_badge(state);
                 let color = checks_color(state, cx);
+                // A failure opens the branch's runs in the CI view.
+                let failing = state == ChecksState::Failure && !detail.pr.head_ref.is_empty();
+                let head_ref = detail.pr.head_ref.clone();
                 el.child(
                     h_flex()
                         .id("pr-checks-chip")
@@ -1993,12 +1996,23 @@ impl PullRequestsPane {
                         .cursor_pointer()
                         .child(div().text_color(color).child(glyph))
                         .child(format!("Checks: {}", logic::checks_summary(&detail.checks)))
-                        .tooltip(|window, cx| {
-                            Tooltip::new("Show the checks in Conversation").build(window, cx)
+                        .tooltip(move |window, cx| {
+                            Tooltip::new(if failing {
+                                "Show the failed runs in CI"
+                            } else {
+                                "Show the checks in Conversation"
+                            })
+                            .build(window, cx)
                         })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.tab = Tab::Conversation;
-                            cx.notify();
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if failing {
+                                let branch = head_ref.clone();
+                                this.repo_view
+                                    .update(cx, |rv, cx| rv.show_ci(Some(branch), cx));
+                            } else {
+                                this.tab = Tab::Conversation;
+                                cx.notify();
+                            }
                         })),
                 )
             })

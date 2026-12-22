@@ -1021,9 +1021,20 @@ impl WorktreeBoard {
                         .text_color(ci_color(ci, cx))
                         .child(ci.glyph())
                         .id(SharedString::from(format!("bci-{key3}")))
+                        .cursor_pointer()
                         .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(ci.label()).build(window, cx)
-                        }),
+                            gpui_kit::component::tooltip::Tooltip::new(format!(
+                                "{}: show the runs",
+                                ci.label()
+                            ))
+                            .build(window, cx)
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let branch = key3.clone();
+                            this.repo_view
+                                .update(cx, |rv, cx| rv.show_ci(Some(branch), cx));
+                        })),
                 )
             })
             .when_some(e, |d, e| {
@@ -1757,9 +1768,17 @@ impl WorktreeBoard {
                     None => div().text_color(muted).child("unknown").into_any_element(),
                 },
             ));
+            let ci_branch = row.key.clone();
             props.push(prop(
                 "CI",
                 div()
+                    .id("board-panel-ci")
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let branch = ci_branch.clone();
+                        this.repo_view
+                            .update(cx, |rv, cx| rv.show_ci(Some(branch), cx));
+                    }))
                     .text_color(ci_color(ci, cx))
                     .child(if ci == Ci::Unknown {
                         "–".to_string()

@@ -79,6 +79,7 @@ review the diff line by line and land it, from the desktop, the terminal or your
 | **Conflicts and rebase** | Take ours, theirs or both per conflict and see the result before you mark it resolved. Reorder, squash, fixup and reword commits by dragging. |
 | **Undo and redo** | Commit, checkout, merge or delete by mistake? `⌘Z` puts it back. |
 | **Pull requests** | List, review, comment, merge and check out pull requests on GitHub, GitLab, Bitbucket Cloud and Azure DevOps. Tick review threads and send them to a coding agent on the PR branch, one already running or a new one in its own worktree. |
+| **CI** | GitHub Actions runs per branch and worktree, with the failed step's log cut down to the part that failed. **Send to Agent…** hands it to the agent on that branch. |
 | **Containers** | Docker or Podman containers, images and volumes per worktree, repository or group, with logs and a shell in fuji's terminal. |
 | **More** | Blame and file history, file browser and editor, built-in terminal, Git LFS, signed-commit badges (GPG, SSH, X.509), tab groups, background fetch, command palette, `git difftool` and `git mergetool`. |
 
@@ -366,6 +367,14 @@ tab's group, or everything. It uses the `docker` CLI, so it works with Docker De
 Desktop, or `podman`. A container belongs to a worktree when Compose started it there, it is a Dev Container of it, or
 it mounts a folder inside it; anything else can be linked by hand. Removing always asks first. Details:
 [docs/containers.md](docs/containers.md).
+
+### CI
+
+**CI** (`⌘⌥6`) lists GitHub Actions runs for the branches in your worktrees and other recently run branches. Pick a
+run to see its jobs and steps; a failed job opens on its failed step's log, cut to the command, the errors and the
+end. **Send to Agent…** hands that part to an agent running in the branch's worktree (terminal or chat) or starts a new
+one there. It uses the token you signed in with under Pull Requests, which needs read access to Actions. The worktree
+board's CI marks and a pull request's failing Checks chip open it too.
 
 ### Fuji on your phone
 

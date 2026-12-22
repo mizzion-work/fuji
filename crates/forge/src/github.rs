@@ -493,6 +493,136 @@ struct GhCombinedStatus {
 }
 
 #[derive(Debug, Deserialize)]
+struct GhRun {
+    id: u64,
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    display_title: Option<String>,
+    #[serde(default)]
+    head_branch: Option<String>,
+    #[serde(default)]
+    head_sha: String,
+    #[serde(default)]
+    event: String,
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    run_attempt: Option<u32>,
+    #[serde(default)]
+    run_number: u64,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+    #[serde(default)]
+    html_url: String,
+}
+
+impl GhRun {
+    fn to_run(self) -> CiRun {
+        CiRun {
+            id: self.id,
+            state: check_run_state(
+                self.status.as_deref().unwrap_or("completed"),
+                self.conclusion.as_deref(),
+            ),
+            workflow: self.name.unwrap_or_default(),
+            title: self.display_title.unwrap_or_default(),
+            branch: self.head_branch.unwrap_or_default(),
+            head_sha: self.head_sha,
+            event: self.event,
+            attempt: self.run_attempt.unwrap_or(1),
+            number: self.run_number,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            web_url: self.html_url,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GhRuns {
+    #[serde(default)]
+    workflow_runs: Vec<GhRun>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhStep {
+    name: String,
+    status: String,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    number: u32,
+    #[serde(default)]
+    started_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    completed_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GhJob {
+    id: u64,
+    name: String,
+    status: String,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    started_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    completed_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    html_url: Option<String>,
+    #[serde(default)]
+    steps: Vec<GhStep>,
+}
+
+impl GhJob {
+    fn to_job(self) -> CiJob {
+        CiJob {
+            id: self.id,
+            state: check_run_state(&self.status, self.conclusion.as_deref()),
+            name: self.name,
+            started_at: self.started_at,
+            completed_at: self.completed_at,
+            web_url: self.html_url,
+            steps: self
+                .steps
+                .into_iter()
+                .map(|s| CiStep {
+                    state: check_run_state(&s.status, s.conclusion.as_deref()),
+                    number: s.number,
+                    name: s.name,
+                    started_at: s.started_at,
+                    completed_at: s.completed_at,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct GhJobs {
+    #[serde(default)]
+    jobs: Vec<GhJob>,
+}
+
+/// Percent-encodes a query value (branch names may hold `/`, `#`, `+`, ...).
+fn query_value(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+#[derive(Debug, Deserialize)]
 struct GhReview {
     #[serde(default)]
     user: Option<GhUser>,
@@ -898,6 +1028,38 @@ impl Forge for GitHub {
         self.checks(sha)
     }
 
+    fn ci_runs(&self, branch: Option<&str>, limit: usize) -> Result<Vec<CiRun>> {
+        let per_page = limit.clamp(1, 100);
+        let mut q = format!("/actions/runs?per_page={per_page}");
+        if let Some(b) = branch {
+            q.push_str(&format!("&branch={}", query_value(b)));
+        }
+        let r: GhRuns = self.client.get(&self.path(&q))?;
+        Ok(r.workflow_runs
+            .into_iter()
+            .take(limit)
+            .map(GhRun::to_run)
+            .collect())
+    }
+
+    fn ci_jobs(&self, run_id: u64) -> Result<Vec<CiJob>> {
+        let r: GhJobs = self.client.get(&self.path(&format!(
+            "/actions/runs/{run_id}/jobs?filter=latest&per_page=100"
+        )))?;
+        Ok(r.jobs.into_iter().map(GhJob::to_job).collect())
+    }
+
+    /// GitHub answers with a redirect to a short-lived download URL; the
+    /// client follows it without the token.
+    fn ci_job_log(&self, job_id: u64) -> Result<String> {
+        let r = self.client.send(
+            Method::Get,
+            &self.path(&format!("/actions/jobs/{job_id}/logs")),
+            None,
+        )?;
+        Ok(String::from_utf8_lossy(&r.body).into_owned())
+    }
+
     fn fetch_spec(&self, pr: &PullRequest) -> FetchSpec {
         let local_ref = format!("refs/fuji/pr/{}", pr.number);
         FetchSpec {
@@ -1003,6 +1165,87 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn ci_runs_jobs_and_logs() {
+        let srv = mock::start(vec![
+            route(
+                "GET",
+                "/repos/octo/app/actions/runs?per_page=20&branch=feat%2Fa%2Bb",
+                200,
+                json!({ "total_count": 1, "workflow_runs": [{
+                    "id": 42, "name": "CI", "display_title": "Fix login",
+                    "head_branch": "feat/a+b", "head_sha": "abc", "event": "push",
+                    "status": "completed", "conclusion": "failure",
+                    "run_attempt": 2, "run_number": 17,
+                    "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:05:00Z",
+                    "html_url": "https://github.com/octo/app/actions/runs/42"
+                }, {
+                    "id": 41, "name": "CI", "head_branch": "feat/a+b", "head_sha": "abd",
+                    "event": "push", "status": "in_progress", "conclusion": null,
+                    "run_number": 16,
+                    "created_at": "2026-12-01T09:00:00Z", "updated_at": "2026-12-01T09:00:00Z",
+                    "html_url": ""
+                }] }),
+            ),
+            route(
+                "GET",
+                "/repos/octo/app/actions/runs/42/jobs?filter=latest",
+                200,
+                json!({ "jobs": [{
+                    "id": 7, "name": "test", "status": "completed", "conclusion": "failure",
+                    "started_at": "2026-12-01T10:00:00Z", "completed_at": "2026-12-01T10:04:00Z",
+                    "html_url": "https://github.com/octo/app/actions/runs/42/job/7",
+                    "steps": [
+                        { "name": "Set up job", "status": "completed", "conclusion": "success", "number": 1,
+                          "started_at": "2026-12-01T10:00:00Z", "completed_at": "2026-12-01T10:00:02Z" },
+                        { "name": "Run cargo test", "status": "completed", "conclusion": "failure", "number": 2,
+                          "started_at": "2026-12-01T10:00:02Z", "completed_at": "2026-12-01T10:04:00Z" }
+                    ]
+                }] }),
+            ),
+            (
+                "GET",
+                "/repos/octo/app/actions/jobs/7/logs".into(),
+                302,
+                String::new(),
+                vec![("Location".into(), "{base}/blob/job-7.txt?sig=x".into())],
+            ),
+            (
+                "GET",
+                "/blob/job-7.txt".into(),
+                200,
+                "2026-12-01T10:00:03.0000000Z ##[error]boom\n".into(),
+                vec![],
+            ),
+        ]);
+        let g = gh(&srv.base);
+        let runs = g.ci_runs(Some("feat/a+b"), 20).unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[0].id, 42);
+        assert_eq!(runs[0].state, ChecksState::Failure);
+        assert_eq!(runs[0].attempt, 2);
+        assert_eq!(runs[0].number, 17);
+        assert_eq!(runs[0].title, "Fix login");
+        assert_eq!(runs[1].state, ChecksState::Pending);
+        assert_eq!(runs[1].attempt, 1);
+
+        let jobs = g.ci_jobs(42).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].failed_step().unwrap().name, "Run cargo test");
+        assert_eq!(jobs[0].steps[0].state, ChecksState::Success);
+
+        let log = g.ci_job_log(7).unwrap();
+        assert_eq!(log, "2026-12-01T10:00:03.0000000Z ##[error]boom\n");
+        let seen = seen(&srv);
+        let blob = seen.iter().find(|s| s.url.starts_with("/blob/")).unwrap();
+        assert_eq!(blob.auth, None, "the token must not follow the redirect");
+    }
+
+    #[test]
+    fn query_values_are_encoded() {
+        assert_eq!(query_value("a/b c#1"), "a%2Fb%20c%231");
     }
 
     fn graphql_enrich_route(numbers: &[u64]) -> Route {

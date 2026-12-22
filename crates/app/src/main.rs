@@ -24,6 +24,7 @@ mod board;
 mod branch_ops;
 mod changes_pane;
 mod chrome;
+mod ci;
 mod cli;
 mod clone;
 mod commit_ai;

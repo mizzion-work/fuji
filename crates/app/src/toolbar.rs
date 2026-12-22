@@ -420,6 +420,7 @@ fn mode_switch(
                 CenterMode::PullRequests => (IconName::GitPullRequest, "Pull Requests"),
                 CenterMode::Worktrees => (IconName::Layers, "Worktrees"),
                 CenterMode::Containers => (IconName::Container, "Containers"),
+                CenterMode::Ci => (IconName::Workflow, "CI"),
             };
             let action: Box<dyn Action> = match mode {
                 CenterMode::Graph => Box::new(ShowGraph),
@@ -427,6 +428,7 @@ fn mode_switch(
                 CenterMode::PullRequests => Box::new(ShowPullRequests),
                 CenterMode::Worktrees => Box::new(ShowWorktrees),
                 CenterMode::Containers => Box::new(ShowContainers),
+                CenterMode::Ci => Box::new(ShowCi),
             };
             let tip_action = action.boxed_clone();
             let focus = focus.clone();

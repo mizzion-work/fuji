@@ -106,6 +106,8 @@ gpui_kit::assets::icon_assets!(
         Unlink,
         // Review comments for agents
         Send,
+        // CI runs
+        Workflow,
     ]
 );
 

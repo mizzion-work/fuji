@@ -176,6 +176,59 @@ pub struct Check {
     pub description: Option<String>,
 }
 
+/// One CI pipeline run (a GitHub Actions workflow run).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiRun {
+    pub id: u64,
+    /// Workflow name, e.g. `CI`.
+    pub workflow: String,
+    /// What the run is about: usually the head commit's subject or the PR
+    /// title.
+    pub title: String,
+    /// Branch the run is for (empty for tag pushes and the like).
+    pub branch: String,
+    pub head_sha: String,
+    /// What started it: `push`, `pull_request`, `workflow_dispatch`, ...
+    pub event: String,
+    pub state: ChecksState,
+    /// 1 for the first attempt, higher after re-runs.
+    pub attempt: u32,
+    /// Run number within the workflow (`#123` on the web).
+    pub number: u64,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+    pub web_url: String,
+}
+
+/// One job of a [`CiRun`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiJob {
+    pub id: u64,
+    pub name: String,
+    pub state: ChecksState,
+    pub started_at: Option<DateTime<Utc>>,
+    pub completed_at: Option<DateTime<Utc>>,
+    pub web_url: Option<String>,
+    pub steps: Vec<CiStep>,
+}
+
+/// One step of a [`CiJob`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CiStep {
+    pub number: u32,
+    pub name: String,
+    pub state: ChecksState,
+    pub started_at: Option<DateTime<Utc>>,
+    pub completed_at: Option<DateTime<Utc>>,
+}
+
+impl CiJob {
+    /// The first step that failed, if any.
+    pub fn failed_step(&self) -> Option<&CiStep> {
+        self.steps.iter().find(|s| s.state == ChecksState::Failure)
+    }
+}
+
 /// A reviewer's latest verdict.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReviewVerdict {
@@ -360,6 +413,22 @@ pub trait Forge: Send + Sync {
     fn commit_checks(&self, sha: &str) -> Result<Vec<Check>> {
         let _ = sha;
         Err(Error::Unsupported("CI checks of a commit"))
+    }
+    /// Recent CI runs, newest first: of `branch`, or of every branch when
+    /// `None`. `Unsupported` by default (GitHub Actions only for now).
+    fn ci_runs(&self, branch: Option<&str>, limit: usize) -> Result<Vec<CiRun>> {
+        let _ = (branch, limit);
+        Err(Error::Unsupported("CI runs"))
+    }
+    /// The jobs of run `run_id` (its latest attempt), with their steps.
+    fn ci_jobs(&self, run_id: u64) -> Result<Vec<CiJob>> {
+        let _ = run_id;
+        Err(Error::Unsupported("CI jobs"))
+    }
+    /// The whole log of job `job_id` as plain text.
+    fn ci_job_log(&self, job_id: u64) -> Result<String> {
+        let _ = job_id;
+        Err(Error::Unsupported("CI logs"))
     }
 }
 

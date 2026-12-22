@@ -116,7 +116,20 @@ pub fn prepare_worktree(
         git_ops::fetch_pr(repo, net, spec, base_remote, &pr.base_ref, pr.number)?;
         return git_ops::add_worktree(repo, path, &spec.local_ref, pr.number);
     }
-    let name = pr.head_ref.clone();
+    prepare_branch_worktree(repo, net, base_remote, &pr.head_ref, path)
+}
+
+/// Fetches `name` from `base_remote` and adds a worktree for it at `path`:
+/// on the local branch when there is one (fast-forwarded when it can be),
+/// else on a new one tracking the remote branch. Blocking.
+pub fn prepare_branch_worktree(
+    repo: &Repo,
+    net: &NetOptions,
+    base_remote: &str,
+    name: &str,
+    path: &Path,
+) -> anyhow::Result<PathBuf> {
+    let name = name.to_string();
     let tracking = format!("refs/remotes/{base_remote}/{name}");
     git_ops::fetch_refspecs(
         repo,
@@ -147,11 +160,71 @@ pub fn prepare_worktree(
     Ok(wt.path)
 }
 
+/// Starts `command` as an agent in the worktree at `path` (on `branch`)
+/// with `text` as its first prompt, gives it Fuji's MCP server when it is
+/// a known agent, and records it on the worktree board under `task`.
+/// Blocking: run it in a git op. With [`Launcher::Terminal`] nothing is
+/// launched here; open the returned command line in a terminal tab
+/// (`crate::terminal::open_agent_tab`). Returns the agent's name, its
+/// command line and what the launcher said.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn launch_agent(
+    repo: &Repo,
+    path: &Path,
+    branch: &str,
+    command: &str,
+    text: String,
+    task: &str,
+    profile_name: String,
+    launcher: Launcher,
+    custom: &str,
+    shell: ShellKind,
+) -> (String, String, Result<String, String>) {
+    let agent = board_agent::plans(path, branch, 1, command)
+        .into_iter()
+        .next()
+        .map(|p| p.agent)
+        .unwrap_or_else(|| "agent".into());
+    let mcp = board_agent::mcp_program()
+        .filter(|_| board_agent::agent_kind(command).is_some())
+        .and_then(|fuji| {
+            let dir = board_agent::agents_dir(&repo.common_dir);
+            let config = dir.join(format!("{agent}.mcp.json"));
+            std::fs::create_dir_all(&dir)
+                .and_then(|_| std::fs::write(&config, board_agent::mcp_json(&fuji, &agent)))
+                .ok()
+                .map(|_| Mcp { fuji, config })
+        });
+    let line = board_agent::agent_command(command, &text, &agent, mcp.as_ref(), shell);
+    let me = repo
+        .config_get("user.name")
+        .ok()
+        .flatten()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| "You".into());
+    let started = StartedAgent {
+        agent: agent.clone(),
+        profile: profile_name,
+        launcher: launcher.label().to_string(),
+        task: board_agent::task_title(task),
+        prompt: text,
+        by: me,
+        at: git_core::board_store::now(),
+    };
+    // The board is a nicety: a failure there doesn't stop the agent.
+    let _ = board_agent::record_started(&repo.common_dir, branch, started);
+    let outcome = match launcher {
+        Launcher::Terminal => Ok(String::new()),
+        l => board_agent::launch(l, custom, path, branch, &agent, &line),
+    };
+    (agent, line, outcome)
+}
+
 // ---------------------------------------------------------------- dialog
 
-/// Where the comments go.
+/// Where the message goes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Target {
+pub(crate) enum Target {
     /// A terminal tab (by id) where an agent runs.
     Terminal(u64),
     /// The repository tab's agent chat (running in the PR worktree, or not
@@ -162,14 +235,19 @@ enum Target {
 }
 
 /// An agent profile that takes a first prompt.
-struct NewProfile {
-    name: String,
-    command: String,
+pub(crate) struct NewProfile {
+    pub name: String,
+    pub command: String,
 }
 
-struct SendDialog {
-    pr: PullRequest,
-    /// The PR's worktree, when there is one.
+/// The Send to Agent dialog's body: where to send (agents running in the
+/// worktree, the agent chat, or a new agent from a profile) and the
+/// editable message. Shared by pull request review comments and failed CI
+/// (`crate::ci`).
+pub(crate) struct SendDialog {
+    /// The branch a new agent works on.
+    branch: String,
+    /// The branch's worktree, when there is one.
     worktree: Option<PathBuf>,
     terminals: Vec<(u64, String)>,
     /// `Some(agent name, running)` when the chat can take the message.
@@ -181,7 +259,141 @@ struct SendDialog {
     error: Option<String>,
 }
 
+/// What the dialog's Send picked.
+pub(crate) struct SendChoice {
+    pub target: Target,
+    pub text: String,
+    pub worktree: Option<PathBuf>,
+    /// The profile's name and command, for [`Target::New`].
+    pub profile: Option<(String, String)>,
+    pub launcher: Launcher,
+}
+
+/// The places a message can go, gathered by [`SendTargets::gather`].
+pub(crate) struct SendTargets {
+    worktree: Option<PathBuf>,
+    terminals: Vec<(u64, String)>,
+    chat: Option<(String, bool)>,
+    profiles: Vec<NewProfile>,
+    launcher: Launcher,
+}
+
+impl SendTargets {
+    /// Agents running in `worktree` inside Fuji, the agent chat, and
+    /// profiles that take a first prompt.
+    pub(crate) fn gather(rv: &RepoView, worktree: Option<PathBuf>, cx: &App) -> Self {
+        let terminals = worktree
+            .as_deref()
+            .map(|w| running_terminals(rv, w, cx))
+            .unwrap_or_default();
+        let chat = {
+            let c = rv.agent_chat().read(cx);
+            match &worktree {
+                Some(w) if c.workdir() == w && !c.is_idle() => {
+                    Some((c.agent_name().to_string(), true))
+                }
+                Some(_) if c.is_idle() => Some((c.agent_name().to_string(), false)),
+                _ => None,
+            }
+        };
+        let cfg = profiles::terminal_config(cx);
+        let new_profiles: Vec<NewProfile> =
+            cfg.profiles
+                .iter()
+                .filter_map(|p| {
+                    let command = p.command()?;
+                    (board_agent::agent_kind(&command).is_some() || command.contains("{prompt}"))
+                        .then(|| NewProfile {
+                            name: p.name.clone(),
+                            command,
+                        })
+                })
+                .collect();
+        let launcher = cfg
+            .board_launcher
+            .filter(|l| l.available())
+            .unwrap_or(Launcher::Terminal);
+        SendTargets {
+            worktree,
+            terminals,
+            chat,
+            profiles: new_profiles,
+            launcher,
+        }
+    }
+}
+
 impl SendDialog {
+    /// The dialog for a message about `branch`; the first running agent is
+    /// picked.
+    pub(crate) fn new(
+        targets: SendTargets,
+        branch: String,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let SendTargets {
+            worktree,
+            terminals,
+            chat,
+            profiles,
+            launcher,
+        } = targets;
+        let target = terminals
+            .first()
+            .map(|(id, _)| Target::Terminal(*id))
+            .or_else(|| chat.as_ref().filter(|c| c.1).map(|_| Target::Chat))
+            .or_else(|| (!profiles.is_empty()).then_some(Target::New(0)))
+            .or_else(|| chat.as_ref().map(|_| Target::Chat));
+        SendDialog {
+            branch,
+            worktree,
+            terminals,
+            chat,
+            profiles,
+            launcher,
+            target,
+            prompt: cx.new(|cx| {
+                let mut s = TextareaState::new(window, cx).auto_grow(8, 16);
+                s.set_value(text, window, cx);
+                s
+            }),
+            error: None,
+        }
+    }
+
+    /// The pick and the message, or why Send can't go yet (shown in the
+    /// dialog).
+    pub(crate) fn choice(&mut self, cx: &mut Context<Self>) -> Option<SendChoice> {
+        let text = self.prompt.read(cx).value().trim().to_string();
+        let fail = |this: &mut Self, msg: &str, cx: &mut Context<Self>| {
+            this.error = Some(msg.to_string());
+            cx.notify();
+            None
+        };
+        let Some(target) = self.target.clone() else {
+            return fail(self, "Pick where to send it.", cx);
+        };
+        if text.is_empty() {
+            return fail(self, "The message is empty.", cx);
+        }
+        let profile = match target {
+            Target::New(i) => self
+                .profiles
+                .get(i)
+                .map(|p| (p.name.clone(), p.command.clone())),
+            _ => None,
+        };
+        Some(SendChoice {
+            target,
+            text,
+            worktree: self.worktree.clone(),
+            profile,
+            launcher: self.launcher,
+        })
+    }
+
     fn row(
         &self,
         id: String,
@@ -248,7 +460,7 @@ impl Render for SendDialog {
             Some(p) => format!("In {}", p.display()),
             None => format!(
                 "In a new worktree on {}, next to this repository",
-                agent_branch(&self.pr)
+                self.branch
             ),
         };
         let launcher = self.launcher.label();
@@ -268,9 +480,9 @@ impl Render for SendDialog {
                 Target::Chat,
                 format!("Agent chat: {name}"),
                 Some(if running {
-                    "Running in the PR's worktree".into()
+                    "Running in this worktree".into()
                 } else {
-                    "Starts in the PR's worktree".into()
+                    "Starts in this worktree".into()
                 }),
                 cx,
             ));
@@ -290,7 +502,7 @@ impl Render for SendDialog {
             .child(section("Send to"))
             .when(rows.is_empty(), |d| {
                 d.child(div().text_sm().text_color(t.muted_foreground).child(
-                    "No agent runs in this pull request's worktree, and no agent profile \
+                    "No agent runs in this branch's worktree, and no agent profile \
                          takes a prompt (Claude Code or Codex, or a command with {prompt}). Add \
                          one in Settings ▸ Terminal.",
                 ))
@@ -345,59 +557,10 @@ impl PullRequestsPane {
         let text = review_prompt(&pr, &threads);
         let rv = self.repo_view.read(cx);
         let worktree = pr_worktree(&rv.model().worktrees, &pr).map(|w| w.path.clone());
-        let terminals = worktree
-            .as_deref()
-            .map(|w| running_terminals(rv, w, cx))
-            .unwrap_or_default();
-        let chat = {
-            let c = rv.agent_chat().read(cx);
-            match &worktree {
-                Some(w) if c.workdir() == w && !c.is_idle() => {
-                    Some((c.agent_name().to_string(), true))
-                }
-                Some(_) if c.is_idle() => Some((c.agent_name().to_string(), false)),
-                _ => None,
-            }
-        };
-        let cfg = profiles::terminal_config(cx);
-        let new_profiles: Vec<NewProfile> =
-            cfg.profiles
-                .iter()
-                .filter_map(|p| {
-                    let command = p.command()?;
-                    (board_agent::agent_kind(&command).is_some() || command.contains("{prompt}"))
-                        .then(|| NewProfile {
-                            name: p.name.clone(),
-                            command,
-                        })
-                })
-                .collect();
-        let launcher = cfg
-            .board_launcher
-            .filter(|l| l.available())
-            .unwrap_or(Launcher::Terminal);
-        let target = terminals
-            .first()
-            .map(|(id, _)| Target::Terminal(*id))
-            .or_else(|| chat.as_ref().filter(|c| c.1).map(|_| Target::Chat))
-            .or_else(|| (!new_profiles.is_empty()).then_some(Target::New(0)))
-            .or_else(|| chat.as_ref().map(|_| Target::Chat));
+        let targets = SendTargets::gather(rv, worktree, cx);
+        let branch = agent_branch(&pr);
         let count = threads.len();
-        let state = cx.new(|cx| SendDialog {
-            pr,
-            worktree,
-            terminals,
-            chat,
-            profiles: new_profiles,
-            launcher,
-            target,
-            prompt: cx.new(|cx| {
-                let mut s = TextareaState::new(window, cx).auto_grow(8, 16);
-                s.set_value(text, window, cx);
-                s
-            }),
-            error: None,
-        });
+        let state = cx.new(|cx| SendDialog::new(targets, branch, text, window, cx));
         let pane = cx.entity().downgrade();
         let done = Rc::new(Cell::new(false));
         let submit = {
@@ -406,40 +569,15 @@ impl PullRequestsPane {
                 if done.get() {
                     return;
                 }
-                let (target, text) = {
-                    let s = state.read(cx);
-                    (
-                        s.target.clone(),
-                        s.prompt.read(cx).value().trim().to_string(),
-                    )
+                let Some(c) = state.update(cx, |s, cx| s.choice(cx)) else {
+                    return;
                 };
-                let fail = |msg: &str, cx: &mut App| {
-                    state.update(cx, |s, cx| {
-                        s.error = Some(msg.to_string());
-                        cx.notify();
-                    })
-                };
-                let Some(target) = target else {
-                    return fail("Pick where to send it.", cx);
-                };
-                if text.is_empty() {
-                    return fail("The message is empty.", cx);
-                }
                 done.set(true);
                 window.close_dialog(cx);
-                let (worktree, profile, launcher) = {
-                    let s = state.read(cx);
-                    let profile = match target {
-                        Target::New(i) => s
-                            .profiles
-                            .get(i)
-                            .map(|p| (p.name.clone(), p.command.clone())),
-                        _ => None,
-                    };
-                    (s.worktree.clone(), profile, s.launcher)
-                };
                 pane.update(cx, |this, cx| {
-                    this.send_to_agent(target, text, worktree, profile, launcher, window, cx)
+                    this.send_to_agent(
+                        c.target, c.text, c.worktree, c.profile, c.launcher, window, cx,
+                    )
                 })
                 .ok();
             })
@@ -612,47 +750,19 @@ impl PullRequestsPane {
                         }
                     };
                     let branch = agent_branch(&pr);
-                    let agent = board_agent::plans(&path, &branch, 1, &command)
-                        .into_iter()
-                        .next()
-                        .map(|p| p.agent)
-                        .unwrap_or_else(|| "agent".into());
-                    let mcp = board_agent::mcp_program()
-                        .filter(|_| board_agent::agent_kind(&command).is_some())
-                        .and_then(|fuji| {
-                            let dir = board_agent::agents_dir(&ctx.repo.common_dir);
-                            let config = dir.join(format!("{agent}.mcp.json"));
-                            std::fs::create_dir_all(&dir)
-                                .and_then(|_| {
-                                    std::fs::write(&config, board_agent::mcp_json(&fuji, &agent))
-                                })
-                                .ok()
-                                .map(|_| Mcp { fuji, config })
-                        });
-                    let line =
-                        board_agent::agent_command(&command, &text, &agent, mcp.as_ref(), shell);
-                    let me = ctx
-                        .repo
-                        .config_get("user.name")
-                        .ok()
-                        .flatten()
-                        .filter(|n| !n.trim().is_empty())
-                        .unwrap_or_else(|| "You".into());
-                    let started = StartedAgent {
-                        agent: agent.clone(),
-                        profile: profile_name,
-                        launcher: launcher.label().to_string(),
-                        task: board_agent::task_title(&format!("Review comments on PR #{number}")),
-                        prompt: text,
-                        by: me,
-                        at: git_core::board_store::now(),
-                    };
-                    // The board is a nicety: a failure there doesn't stop the agent.
-                    let _ = board_agent::record_started(&ctx.repo.common_dir, &branch, started);
-                    let outcome = match launcher {
-                        Launcher::Terminal => Ok(String::new()),
-                        l => board_agent::launch(l, &custom, &path, &branch, &agent, &line),
-                    };
+                    let task = format!("Review comments on PR #{number}");
+                    let (agent, line, outcome) = launch_agent(
+                        &ctx.repo,
+                        &path,
+                        &branch,
+                        &command,
+                        text,
+                        &task,
+                        profile_name,
+                        launcher,
+                        &custom,
+                        shell,
+                    );
                     Ok((path, agent, line, outcome))
                 },
                 move |rv,

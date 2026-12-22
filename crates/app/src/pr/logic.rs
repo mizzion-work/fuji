@@ -232,8 +232,8 @@ pub fn token_help(repo: &RemoteRepo) -> String {
             };
             format!(
                 "Create a GitHub personal access token at {url}: a fine-grained token for \
-                 {}/{} with Pull requests and Contents (read & write) plus Commit statuses \
-                 and Checks (read), or a classic token with the \u{201c}repo\u{201d} scope.",
+                 {}/{} with Pull requests and Contents (read & write) plus Commit statuses, \
+                 Checks and Actions (read), or a classic token with the \u{201c}repo\u{201d} scope.",
                 repo.owner, repo.name
             )
         }

@@ -81,15 +81,18 @@ pub enum CenterMode {
     Worktrees,
     /// Containers, images and volumes of the repository (`crate::containers`).
     Containers,
+    /// GitHub Actions runs per branch and worktree (`crate::ci`).
+    Ci,
 }
 
 impl CenterMode {
-    pub const ALL: [CenterMode; 5] = [
+    pub const ALL: [CenterMode; 6] = [
         CenterMode::Graph,
         CenterMode::Files,
         CenterMode::PullRequests,
         CenterMode::Worktrees,
         CenterMode::Containers,
+        CenterMode::Ci,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -98,12 +101,16 @@ impl CenterMode {
             CenterMode::PullRequests => "Pull Requests",
             CenterMode::Worktrees => "Worktrees",
             CenterMode::Containers => "Containers",
+            CenterMode::Ci => "CI",
         }
     }
 
     /// Full-width modes hide the commit details panel while shown.
     pub fn hides_details(self) -> bool {
-        matches!(self, CenterMode::Worktrees | CenterMode::Containers)
+        matches!(
+            self,
+            CenterMode::Worktrees | CenterMode::Containers | CenterMode::Ci
+        )
     }
 }
 
@@ -210,6 +217,7 @@ pub struct RepoView {
     prs: Entity<PullRequestsPane>,
     board: Entity<crate::board::WorktreeBoard>,
     containers: Entity<crate::containers::ContainersPane>,
+    ci: Entity<crate::ci::CiPane>,
     /// Whether the details panel was shown before the Worktrees mode hid
     /// it (the board has its own side panel); restored on leaving.
     detail_before_board: Option<bool>,
@@ -356,6 +364,7 @@ impl RepoView {
         let containers = cx.new(|cx| {
             crate::containers::ContainersPane::new(this.clone(), repo.workdir.clone(), window, cx)
         });
+        let ci = cx.new(|cx| crate::ci::CiPane::new(this.clone(), window, cx));
         let terminal = cx.new(|cx| TerminalPanel::new(this.clone(), window, cx));
         let live_diff = cx.new(|cx| crate::live_diff::LiveDiffPane::new(this.clone(), window, cx));
         let preview = cx.new(|cx| crate::preview::PreviewPane::new(this.clone(), cx));
@@ -487,6 +496,7 @@ impl RepoView {
             prs,
             board,
             containers,
+            ci,
             detail_before_board: None,
             terminal,
             agent_split: false,
@@ -535,6 +545,15 @@ impl RepoView {
     #[allow(dead_code)] // shared API for the M5 panes
     pub fn center_mode(&self) -> CenterMode {
         self.center
+    }
+
+    /// Shows the CI view, on `branch` when given (else on what it showed
+    /// last, or the current branch).
+    pub fn show_ci(&mut self, branch: Option<String>, cx: &mut Context<Self>) {
+        self.set_center_mode(CenterMode::Ci, cx);
+        // Deferred: the pane reads this view, which is being updated now.
+        let ci = self.ci.clone();
+        cx.defer(move |cx| ci.update(cx, |ci, cx| ci.open_branch(branch, cx)));
     }
 
     /// Switches the centre pane (Graph / Files / Pull Requests).
@@ -1746,6 +1765,7 @@ impl RepoView {
             CenterMode::PullRequests => self.prs.clone().into_any_element(),
             CenterMode::Worktrees => self.board.clone().into_any_element(),
             CenterMode::Containers => self.containers.clone().into_any_element(),
+            CenterMode::Ci => self.ci.clone().into_any_element(),
         };
         // Switching Graph / Files / Pull requests (or closing an expanded
         // diff) fades the view in and lifts it a few pixels into place.
@@ -1869,6 +1889,7 @@ impl RepoView {
                 CenterMode::PullRequests => (self.prs.focus_handle(cx), "Pull requests"),
                 CenterMode::Worktrees => (self.board.focus_handle(cx), "Worktrees"),
                 CenterMode::Containers => (self.containers.focus_handle(cx), "Containers"),
+                CenterMode::Ci => (self.ci.focus_handle(cx), "CI"),
             }
         };
         out.push((Pane::Center, center.0, center.1));
@@ -2280,6 +2301,7 @@ impl Render for RepoView {
             .on_action(cx.listener(|this, _: &ShowWorktrees, _, cx| {
                 this.set_center_mode(CenterMode::Worktrees, cx)
             }))
+            .on_action(cx.listener(|this, _: &ShowCi, _, cx| this.show_ci(None, cx)))
             .on_action(cx.listener(|this, _: &ShowContainers, _, cx| {
                 this.set_center_mode(CenterMode::Containers, cx)
             }))

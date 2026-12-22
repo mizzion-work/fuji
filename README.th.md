@@ -79,6 +79,7 @@
 | **Conflict และ rebase** | เลือก ours, theirs หรือทั้งคู่ทีละ conflict และเห็นผลก่อน mark resolved เรียงลำดับ, squash, fixup และ reword commit ด้วยการลาก |
 | **Undo และ redo** | commit, checkout, merge หรือลบพลาด? `⌘Z` เอาคืนได้ |
 | **Pull request** | ดูรายการ, review, comment, merge และ check out pull request บน GitHub, GitLab, Bitbucket Cloud และ Azure DevOps ติ๊ก review thread แล้วส่งให้ coding agent บน branch ของ PR ได้ ทั้งตัวที่รันอยู่หรือตัวใหม่ใน worktree ของมันเอง |
+| **CI** | run ของ GitHub Actions แยกตาม branch และ worktree พร้อม log ของ step ที่ fail ตัดเหลือเฉพาะส่วนที่พัง **Send to Agent…** ส่งให้ agent บน branch นั้น |
 | **Containers** | container, image และ volume ของ Docker หรือ Podman แยกตาม worktree, repository หรือ group พร้อม log และ shell ใน terminal ของ fuji |
 | **อื่น ๆ** | blame และ file history, file browser และ editor, terminal ในตัว, Git LFS, badge ของ signed commit (GPG, SSH, X.509), tab group, background fetch, command palette, `git difftool` และ `git mergetool` |
 
@@ -362,6 +363,14 @@ claude mcp add fuji -- fuji mcp
 หรือทั้งหมด ใช้คำสั่ง `docker` จึงใช้ได้กับ Docker Desktop, OrbStack, Colima และ Rancher Desktop หรือ `podman`
 container จะนับเป็นของ worktree เมื่อ Compose สั่งรันจากในนั้น เป็น Dev Container ของมัน หรือ mount folder ในนั้น
 ส่วนตัวอื่น link เองได้ การลบถามยืนยันทุกครั้ง รายละเอียด: [docs/containers.md](docs/containers.md)
+
+### CI
+
+**CI** (`⌘⌥6`) แสดง run ของ GitHub Actions ของ branch ใน worktree ของคุณและ branch อื่นที่เพิ่งรัน เลือก run
+เพื่อดู job และ step ถ้า job fail จะเปิดที่ log ของ step ที่ fail โดยตัดเหลือคำสั่ง, error และตอนท้าย
+**Send to Agent…** ส่งส่วนนั้นให้ agent ที่รันอยู่ใน worktree ของ branch นั้น (terminal หรือ chat) หรือเริ่มตัวใหม่ในนั้น
+ใช้ token ที่ sign in ไว้ใน Pull Requests ซึ่งต้องอ่าน Actions ได้ เครื่องหมาย CI บน worktree board และ Checks chip
+ของ pull request ที่ fail ก็เปิดหน้านี้ได้
 
 ### Fuji บนมือถือ
 
