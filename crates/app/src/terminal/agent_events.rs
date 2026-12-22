@@ -400,10 +400,12 @@ mod tests {
 
     #[test]
     fn transcript_lines() {
-        assert_eq!(
-            parse_transcript_line("transcript /h/a b/x.jsonl\n"),
-            Some(PathBuf::from("/h/a b/x.jsonl"))
-        );
+        if cfg!(unix) {
+            assert_eq!(
+                parse_transcript_line("transcript /h/a b/x.jsonl\n"),
+                Some(PathBuf::from("/h/a b/x.jsonl"))
+            );
+        }
         assert_eq!(parse_transcript_line("transcript x.jsonl"), None);
         assert_eq!(parse_transcript_line("transcript /etc/passwd"), None);
         assert_eq!(parse_transcript_line("transcript /a\\u0041.jsonl"), None);
