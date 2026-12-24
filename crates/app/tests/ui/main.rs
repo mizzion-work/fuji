@@ -72,12 +72,15 @@ fn undo_and_redo_a_commit() {
     f.click("id:stage-all");
     commit(&mut f, "Add a");
     until("the commit", || head() == "Add a");
-    f.wait_gone(&id("s:f:a.txt"));
+    // Each time the window has to have read what git did: the keys act on that.
+    let on_top = |row: &serde_json::Value| row["label"].as_str().unwrap().starts_with("Add a,");
+    f.wait_until("id:graph-row-0", on_top);
     // A narrow toolbar leaves these two to the keyboard and the menu.
     let wide = f.shows("id:tb-undo");
     f.click("id:graph-row-0");
     if wide { f.click("id:tb-undo") } else { drop(f.run("key secondary-z")) }
     until("the undo", || head() == "Add booking");
+    f.wait_until("id:graph-row-0", |e| !on_top(e));
     f.click("id:graph-row-0");
     if wide { f.click("id:tb-redo") } else { drop(f.run("key secondary-shift-z")) }
     until("the redo", || head() == "Add a");
