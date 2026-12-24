@@ -5,18 +5,18 @@ Origin: Fuji
 Label: Fuji
 Suite: stable
 Codename: stable
-Version: 2.4.0
-Date: Tue, 22 Dec 2026 08:07:41 UTC
+Version: 2.5.0
+Date: Thu, 24 Dec 2026 14:28:42 UTC
 Architectures: amd64
 Components: main
 Description: Fuji, a Git client (https://gitfuji.dev)
 SHA256:
- e9cd67a3368deb6a42530341073955d10402558bd1097ed72b429508e0edca84 780 main/binary-amd64/Packages
- fb24e81479429bd2978b738a2c4f804a7621dd91cf5c90b28e83ab32496fe5a5 531 main/binary-amd64/Packages.gz
+ fc04fd3ff88e999dd240392577259df0b2f15f17496130a3687986e94809c740 780 main/binary-amd64/Packages
+ ac40aa0b900df931c7df098a6fc42d538f2a625b80c04e9431ccd8bcf90b5cc3 534 main/binary-amd64/Packages.gz
 -----BEGIN PGP SIGNATURE-----
 
-iHUEARYKAB0WIQRcCgFD3EtsxYQPbTuKvG0A+ROrAQUCayovzQAKCRCKvG0A+ROr
-AUctAPwO59xnRepFlMrQC0Ze82EUw6eofJP9dJNef2lzTGzrjQEAhwczLMJDlS5g
-1QSQCcja63zvUfaoJUlVDr1OGxHdZww=
-=hY+W
+iHUEARYKAB0WIQRcCgFD3EtsxYQPbTuKvG0A+ROrAQUCay0sGgAKCRCKvG0A+ROr
+Aa2LAP9Eq1oC8ucAdJ3/msi0qOUWGYZXApbYrJzNZGzoIf0i4QEA/vyjk7/nP3SA
+jqOmf/c1rHCm+yjmChJuZftLRYK50g8=
+=twa5
 -----END PGP SIGNATURE-----
