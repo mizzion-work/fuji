@@ -531,7 +531,10 @@ mod tests {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         assert!(listening(port));
-        drop(l);
-        assert!(!listening(port));
+        // A port in use that doesn't listen: a client's own. Not the port of a
+        // dropped listener, which a child another test is spawning can hold
+        // open for a moment (40c2d09).
+        let client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        assert!(!listening(client.local_addr().unwrap().port()));
     }
 }

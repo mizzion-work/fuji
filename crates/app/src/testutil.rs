@@ -40,6 +40,10 @@ impl TestRepo {
             ("core.autocrlf", "false"),
             ("init.defaultBranch", "main"),
             ("pull.rebase", "false"),
+            // The developer's own git config must not change a result: their
+            // global ignores and `i/`, `w/` diff prefixes.
+            ("core.excludesFile", "/dev/null"),
+            ("diff.mnemonicPrefix", "false"),
         ] {
             Git::new(&path).args(["config", k, v]).run().unwrap();
         }
