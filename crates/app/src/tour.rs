@@ -26,6 +26,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, KeyBinding, MouseButton, ParentElement as _, Pixels,
     SharedString, Styled as _, WeakEntity, Window, WindowId, canvas, div, fill, hsla, point, px,
     quad, size,
+    TestSupportExt as _,
 };
 
 use crate::actions::{InstallCommand, OpenSettings};
@@ -727,7 +728,8 @@ pub fn render(tour: &Tour, window: &mut Window, cx: &mut Context<Workspace>) -> 
                         .label(next_label)
                         .on_click(cx.listener(|ws, _, w, cx| next(ws, w, cx))),
                 ),
-        );
+        )
+        .test_support();
 
     let focus = tour.focus.clone();
     div()

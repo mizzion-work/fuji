@@ -25,7 +25,7 @@ pub const FUJI_DARK: &str = "Fuji Dark";
 
 /// `<config>/fuji/themes`.
 pub fn themes_dir() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("fuji").join("themes"))
+    git_core::board_agent::config_dir().map(|d| d.join("fuji").join("themes"))
 }
 
 /// A theme file that didn't load.

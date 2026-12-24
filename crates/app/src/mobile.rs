@@ -249,7 +249,7 @@ fn start(cx: &mut App) {
         v.host = HostState::Starting;
         v.computer = computer.clone();
     });
-    let Some(dir) = dirs::config_dir().map(|d| d.join("fuji")) else {
+    let Some(dir) = git_core::board_agent::config_dir().map(|d| d.join("fuji")) else {
         set_view(cx, |v| {
             v.host = HostState::Failed("Fuji has no settings folder.".into())
         });

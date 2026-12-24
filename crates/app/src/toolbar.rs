@@ -31,6 +31,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     Action, App, ClickEvent, Context, FocusHandle, Focusable as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, div, px,
+    TestSupportExt as _,
 };
 
 use crate::actions::*;
@@ -446,6 +447,7 @@ fn mode_switch(
                     }
                     window.dispatch_action(action.boxed_clone(), cx);
                 })
+                .test_support()
         },
     ))
 }

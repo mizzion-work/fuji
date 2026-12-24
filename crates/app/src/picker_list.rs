@@ -19,6 +19,7 @@ use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Window, div, px,
+    TestSupportExt as _,
 };
 
 use crate::icons::IconName;
@@ -338,6 +339,9 @@ impl Render for PickerList {
             children.push(
                 h_flex()
                     .id(("picker-row", ix))
+                    .role(gpui_kit::Role::ListItem)
+                    .aria_label(it.label.clone())
+                    .aria_selected(selected)
                     .relative()
                     .h(px(ROW_H))
                     .flex_none()
@@ -409,6 +413,7 @@ impl Render for PickerList {
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         this.pick(row, window, cx)
                     }))
+                    .test_support()
                     .into_any_element(),
             );
         }

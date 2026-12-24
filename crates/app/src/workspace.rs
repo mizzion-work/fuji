@@ -36,6 +36,7 @@ use gpui_kit::{
     Focusable, Global, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
     ParentElement as _, PathPromptOptions, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, WeakEntity, Window, div, px,
+    TestSupportExt as _,
 };
 
 use crate::actions::*;
@@ -1872,7 +1873,13 @@ impl Workspace {
         let islands = crate::pane_style::islands(cx);
         let square = crate::pixel::square(cx);
         let radius = crate::pane_style::RADIUS;
-        fade.apply(h_flex().id(("repo-tab", ix)))
+        fade.apply(
+            h_flex()
+                .id(("repo-tab", ix))
+                .role(gpui_kit::Role::Tab)
+                .aria_label(label.clone())
+                .aria_selected(active),
+        )
             .group(group_name.clone())
             .relative()
             .h_full()
@@ -1992,6 +1999,7 @@ impl Workspace {
                     .update(cx, |this, cx| this.move_tab(d.ix, ix, cx))
                     .ok();
             })
+            .test_support()
             .context_menu(move |menu, window, cx| {
                 tab_menu(ix, menu_group, &menu_groups, &menu_weak, menu, window, cx)
             })
@@ -2072,6 +2080,7 @@ impl Workspace {
                     this.close_welcome(window, cx);
                 }),
             )
+            .test_support()
             .into_any_element()
     }
 
@@ -2258,6 +2267,8 @@ impl Workspace {
                             let p = path.clone();
                             h_flex()
                                 .id(("recent", i))
+                                .role(gpui_kit::Role::Button)
+                                .aria_label(name.clone())
                                 .px_2()
                                 .py_1()
                                 .gap_2()
@@ -2282,6 +2293,7 @@ impl Workspace {
                                     })
                                     .ok();
                                 })
+                                .test_support()
                         })),
                 )
             })

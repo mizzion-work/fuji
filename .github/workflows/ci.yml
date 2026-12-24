@@ -1,7 +1,8 @@
-# Builds Fuji and runs the tests on Linux and Windows on every push to main
-# and on pull requests. The macOS job builds the app (with the Swift shim
-# that reloads widgets), the widget extension, and runs the system stats
-# and widget tests; the release workflow builds the signed app.
+# Builds Fuji and runs the whole Rust test suite on Linux, Windows and macOS
+# on every push to main and on pull requests. The macOS job also builds the
+# widget extension; the release workflow builds the signed app. The UI jobs
+# open Fuji's real window on each OS and press its controls
+# (crates/app/tests/ui). The phone job tests mobile/.
 name: CI
 
 on:
@@ -79,6 +80,128 @@ jobs:
       - name: Test
         run: cargo test --workspace --locked --no-fail-fast
 
+  ui:
+    name: UI (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-22.04
+          - name: Windows
+            os: windows-latest
+          - name: macOS
+            os: macos-15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      FUJI_UI_SHOTS: ${{ github.workspace }}/ui-shots
+    steps:
+      - uses: actions/checkout@v4
+
+      # As in the test job, plus a display and a software Vulkan to draw with.
+      - name: Build dependencies and a display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libssl-dev libfontconfig1-dev libfreetype6-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libxcb-xkb-dev \
+            libwayland-dev libvulkan-dev libdbus-1-dev libzstd-dev \
+            xvfb xauth mesa-vulkan-drivers fonts-dejavu-core
+
+      - name: Rust toolchain
+        run: |
+          rustup update stable
+          rustup default stable
+          rustc --version
+
+      - name: Metal toolchain
+        if: runner.os == 'macOS'
+        run: |
+          xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+          xcrun -sdk macosx metal --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Build
+        run: cargo test -p fuji --features ui-tests --test ui --locked --no-run
+
+      # Two at a time: every test runs a Fuji of its own.
+      - name: Press the controls
+        shell: bash
+        run: |
+          run=""
+          if [ "$RUNNER_OS" = Linux ]; then
+            export WGPU_BACKEND=vulkan
+            run="xvfb-run -a -s '-screen 0 1600x1000x24'"
+          fi
+          eval "$run cargo test -p fuji --features ui-tests --test ui --locked -- --test-threads=2"
+
+      - name: Keep pictures of failed tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-shots-${{ matrix.name }}
+          path: ui-shots
+          if-no-files-found: ignore
+
+  phone:
+    name: Phone app
+    # Native Shell needs glibc 2.39.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      NSH_VERSION: v0.10.0
+      NSH_SHA256: e3cf02629ba3efc781f76a60a29b7a85d89c5fba700dc868f346136f987e7f01
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Push relay tests
+        working-directory: mobile/push-relay
+        run: node --test
+
+      - name: Build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev libgtk-4-dev clang
+
+      - name: Rust toolchain
+        run: |
+          rustup update stable
+          rustup default stable
+          rustc --version
+
+      # Pinned, and checked, to the version mobile/README.md names.
+      - name: Native Shell
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/nsh.tar.gz" \
+            "https://github.com/longbridge/nsh/releases/download/$NSH_VERSION/nsh-linux-x86_64.tar.gz"
+          echo "$NSH_SHA256  $RUNNER_TEMP/nsh.tar.gz" | sha256sum -c
+          tar -xzf "$RUNNER_TEMP/nsh.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/nsh/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/nsh/bin/nsh" --version
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: mobile/ext/fuji-link
+          cache-on-failure: true
+
+      # Pairs with a real Fuji host and talks to it on the local network.
+      - name: fuji-link tests
+        working-directory: mobile/ext/fuji-link
+        run: cargo test --locked
+
+      - name: Screen tests
+        working-directory: mobile
+        run: nsh test
+
   macos:
     name: macOS
     runs-on: macos-15
@@ -110,11 +233,8 @@ jobs:
       - name: Build
         run: cargo build -p fuji -p yama --locked
 
-      - name: System stats on this Mac
-        run: cargo test -p sysmon --locked -- --nocapture
-
-      - name: Widget data and stats tests
-        run: cargo test -p fuji --locked -- "widgets::" "sysstats::"
+      - name: Test
+        run: cargo test --workspace --locked --no-fail-fast
 
       # A made-up team: checks the Swift compiles, the bundle and the
       # entitlements are well formed, and ad-hoc signing takes them.

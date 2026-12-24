@@ -31,6 +31,7 @@ use gpui_kit::{
     FontWeight, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
     ParentElement as _, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, UniformListScrollHandle, Window, div, px, uniform_list,
+    TestSupportExt as _,
 };
 
 use crate::actions::{Confirm, NewInSection, SelectNext, SelectPrevious};
@@ -623,6 +624,7 @@ impl Sidebar {
                     }
                 }),
             )
+            .test_support()
             .context_menu(move |menu, _, cx| ops::context_menu(&repo, &menu_row, menu, cx))
             .into_any_element()
     }

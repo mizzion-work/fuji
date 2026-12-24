@@ -49,6 +49,14 @@ libc = "0.2"
 # Compile Metal shaders at runtime instead of with `xcrun metal` at build time.
 # Use this if you only have the Command Line Tools and not the Metal toolchain.
 runtime_shaders = ["dep:gpui_platform", "gpui_platform/runtime_shaders"]
+# The UI tests (tests/ui): a debug Fuji that takes clicks and keys for its
+# real windows on stdin when GPUI_KIT_DRIVER=stdin. Never in a release.
+ui-tests = ["gpui-kit/driver"]
+
+[[test]]
+name = "ui"
+path = "tests/ui/main.rs"
+required-features = ["ui-tests"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Secret Service (GNOME Keyring, KWallet); libdbus is built in (vendored).

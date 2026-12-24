@@ -175,7 +175,9 @@ pub fn mcp_program() -> Option<PathBuf> {
     std::env::current_exe().ok()
 }
 
-/// The per-user config folder (what the app's `dirs::config_dir` gives).
+/// The per-user config folder, for the app and `fuji mcp` alike. Read from the
+/// environment on every OS (Windows' own API ignores it), so a test can give
+/// Fuji a folder of its own.
 pub fn config_dir() -> Option<PathBuf> {
     let env = |k: &str| {
         std::env::var_os(k)

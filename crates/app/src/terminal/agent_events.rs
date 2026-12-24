@@ -315,7 +315,7 @@ pub fn ensure_hook_files(dir: &Path) -> std::io::Result<PathBuf> {
 
 /// `<config dir>/fuji/agent-hooks`.
 pub fn hooks_dir() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("fuji").join("agent-hooks"))
+    git_core::board_agent::config_dir().map(|d| d.join("fuji").join("agent-hooks"))
 }
 
 /// A fresh events file for one tab, under the temp folder.

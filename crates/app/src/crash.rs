@@ -34,7 +34,7 @@ const NOTICE_CHARS: usize = 12_000;
 /// `<config>/fuji/logs`: `~/Library/Application Support/fuji/logs` on
 /// macOS, `~/.config/fuji/logs` on Linux, `%APPDATA%\fuji\logs` on Windows.
 pub fn logs_dir() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("fuji").join("logs"))
+    git_core::board_agent::config_dir().map(|d| d.join("fuji").join("logs"))
 }
 
 fn error_log_path(dir: &Path) -> PathBuf {

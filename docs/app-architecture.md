@@ -88,7 +88,7 @@ text (A/M/D/R/U, +/−, ↑/↓). Each helper has light and dark variants.
 
 ## Persistence
 
-`<config dir>/fuji/state.json` (`dirs::config_dir()`): open tabs, active tab,
+`<config dir>/fuji/state.json` (`git_core::board_agent::config_dir()`): open tabs, active tab,
 recent repositories, window geometry, sidebar width/collapsed, detail width,
 theme (system/light/dark). Saved 500 ms after a change and on quit.
 
@@ -97,6 +97,16 @@ theme (system/light/dark). Saved 500 ms after a change and on quit.
 `CARGO_TARGET_DIR=... cargo test --workspace`. On Linux the test binary links
 GPUI's X11 backend, which needs `libxkbcommon` and `libxkbcommon-x11`
 development libraries.
+
+`crates/app/tests/ui` tests the real window:
+`cargo test -p fuji --features ui-tests --test ui` (under `xvfb-run` on
+Linux). Each test starts Fuji on its own home folder and repository, sends
+clicks and keys through gpui-kit's driver (stdin, debug builds with the
+`ui-tests` feature only) and checks git, `state.json` or what is on screen.
+gpui-component controls are found by id or label as they are; an element we
+draw ourselves needs an `.id()` and `.test_support()`, which does nothing in
+a normal build. `FUJI_UI_SHOTS=<folder>` keeps a picture of a failed test's
+window (macOS and Linux).
 
 ## Feature modules
 

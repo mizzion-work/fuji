@@ -36,7 +36,7 @@ const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `<config dir>/fuji/instance.sock`.
 pub fn default_socket_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("fuji").join("instance.sock"))
+    git_core::board_agent::config_dir().map(|d| d.join("fuji").join("instance.sock"))
 }
 
 /// Result of [`send`].

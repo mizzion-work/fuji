@@ -214,7 +214,7 @@ pub fn default_commit_agents() -> Vec<AgentProfile> {
 
 /// `<config dir>/fuji/terminal.json`.
 pub fn config_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("fuji").join("terminal.json"))
+    git_core::board_agent::config_dir().map(|d| d.join("fuji").join("terminal.json"))
 }
 
 impl TerminalConfig {

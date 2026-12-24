@@ -54,6 +54,7 @@ use gpui_kit::{
     Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render,
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     UniformListScrollHandle, Window, div, px, uniform_list,
+    TestSupportExt as _,
 };
 
 use crate::diff_view::{DiffSource, DiffView};
@@ -2440,6 +2441,7 @@ impl CommitDetails {
                             });
                         }
                     }))
+                    .test_support()
                     .context_menu(move |menu, _, _| match &target {
                         Some(t) => file_menu(menu, &repo, t),
                         None => menu,

@@ -135,7 +135,7 @@ impl Memory for Store {
 
 /// `<config dir>/fuji/containers.json`.
 pub fn default_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("fuji").join("containers.json"))
+    git_core::board_agent::config_dir().map(|d| d.join("fuji").join("containers.json"))
 }
 
 static LOCK: Mutex<()> = Mutex::new(());

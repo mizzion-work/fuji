@@ -312,6 +312,7 @@ because Ctrl+letter belongs to the shell.
 cargo test -p git-core
 cargo test -p yama
 cargo test -p fuji
+cargo test -p fuji --features ui-tests --test ui   # opens real windows and presses the controls
 ```
 
 Cutting a release for all three platforms is described in [docs/releasing.md](docs/releasing.md). The app icon's

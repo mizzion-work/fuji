@@ -163,7 +163,7 @@ impl Default for AppState {
 impl AppState {
     /// `<config dir>/fuji/state.json`, if the platform has a config dir.
     pub fn default_path() -> Option<PathBuf> {
-        dirs::config_dir().map(|d| d.join("fuji").join("state.json"))
+        git_core::board_agent::config_dir().map(|d| d.join("fuji").join("state.json"))
     }
 
     /// Reads the state; any error (missing file, bad JSON) gives defaults.

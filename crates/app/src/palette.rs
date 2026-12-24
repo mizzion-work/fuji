@@ -25,6 +25,7 @@ use gpui_kit::{
     App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, px,
+    TestSupportExt as _,
 };
 
 use crate::actions::{CommandEntry, all_commands};
@@ -46,10 +47,21 @@ pub fn fuzzy_score(query: &str, text: &str) -> Option<i64> {
         return Some(0);
     }
     let t: Vec<char> = text.to_lowercase().chars().collect();
+    // From every place it can start: "worktrees" in "Show Worktrees" is the
+    // word, not the `w` of "Show" and the rest.
+    let best = (0..t.len())
+        .filter(|&start| t[start] == q[0])
+        .filter_map(|start| score_from(start, &q, &t))
+        .max()?;
+    Some(best * 100 - t.len() as i64)
+}
+
+/// Score of `q` in `t` taking the first match of each letter from `start` on.
+fn score_from(start: usize, q: &[char], t: &[char]) -> Option<i64> {
     let mut score = 0i64;
     let mut qi = 0;
     let mut prev: Option<usize> = None;
-    for (ti, &c) in t.iter().enumerate() {
+    for (ti, &c) in t.iter().enumerate().skip(start) {
         if qi < q.len() && c == q[qi] {
             score += 1;
             if prev == Some(ti.wrapping_sub(1)) {
@@ -62,7 +74,7 @@ pub fn fuzzy_score(query: &str, text: &str) -> Option<i64> {
             qi += 1;
         }
     }
-    (qi == q.len()).then(|| score * 100 - t.len() as i64)
+    (qi == q.len()).then_some(score)
 }
 
 /// Indices into `entries` matching `query`, best first. An empty query keeps
@@ -198,6 +210,9 @@ impl Render for PalettePane {
                     let selected = row == self.selected;
                     h_flex()
                         .id(("palette-row", ix))
+                        .role(gpui_kit::Role::ListItem)
+                        .aria_label(entry.name)
+                        .aria_selected(selected)
                         .relative()
                         .h(px(32.))
                         .px_3()
@@ -246,6 +261,7 @@ impl Render for PalettePane {
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.run(ix, window, cx)
                         }))
+                        .test_support()
                 });
         let empty = self.matches.is_empty();
         let count = self.matches.len();
@@ -349,6 +365,8 @@ mod tests {
             "category prefix matches"
         );
         assert!(names("zzz").is_empty());
+        // A letter of an earlier word doesn't break up the word typed.
+        assert_eq!(names("worktrees")[0], "Show Worktrees");
     }
 
     #[test]

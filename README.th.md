@@ -312,6 +312,7 @@ shortcut ใช้ Ctrl แทน ⌘ ส่วน shortcut ใน terminal ใ�
 cargo test -p git-core
 cargo test -p yama
 cargo test -p fuji
+cargo test -p fuji --features ui-tests --test ui   # เปิดหน้าต่างจริงแล้วกดปุ่มต่าง ๆ
 ```
 
 วิธีออก release ทั้ง 3 OS อยู่ใน [docs/releasing.md](docs/releasing.md) ไฟล์ icon ต้นฉบับคือ `crates/app/assets/icon/fuji.svg`

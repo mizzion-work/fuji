@@ -63,6 +63,7 @@ use gpui_kit::{
     MouseDownEvent, ParentElement as _, Render, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
     WeakEntity, Window, div, px, uniform_list,
+    TestSupportExt as _,
 };
 
 use crate::actions::{Confirm, SelectNext, SelectPrevious};
@@ -1578,6 +1579,7 @@ impl ChangesPane {
             cx.listener(move |this, _: &MouseDownEvent, _, cx| this.right_click(s, row_ix, cx)),
         )
         .on_drag(drag, |d, _, _, cx| cx.new(|_| d.clone()))
+        .test_support()
         .context_menu(move |menu, _, cx| match pane.upgrade() {
             Some(p) => p.read(cx).context_menu(pane.clone(), s, row_ix, menu),
             None => menu,

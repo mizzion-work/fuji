@@ -69,6 +69,7 @@ use gpui_kit::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Render, ScrollStrategy,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     UniformListScrollHandle, WeakEntity, Window, canvas, div, px, uniform_list,
+    TestSupportExt as _,
 };
 
 use crate::actions::{SelectNext, SelectPrevious};
@@ -1094,7 +1095,7 @@ impl GraphPane {
         selected: bool,
         look: Option<RowLook>,
         cx: &Context<Self>,
-    ) -> gpui_kit::Stateful<gpui_kit::Div> {
+    ) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
         let theme = cx.theme();
         let hover = theme.list_hover;
         let base = h_flex()
@@ -1139,6 +1140,7 @@ impl GraphPane {
                 };
                 this.click_row(row, mode, cx);
             }))
+            .test_support()
     }
 
     /// Ends a column resize and remembers the widths.

@@ -26,6 +26,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement as _,
     IntoElement, ParentElement as _, PathPromptOptions, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div, px,
+    TestSupportExt as _,
 };
 
 use crate::icons::IconName;
@@ -1648,6 +1649,9 @@ impl Render for SettingsView {
                 let selected = s == current;
                 h_flex()
                     .id(SharedString::from(format!("settings-{}", s.label())))
+                    .role(gpui_kit::Role::Tab)
+                    .aria_label(s.label())
+                    .aria_selected(selected)
                     .h(px(30.))
                     .px_2()
                     .gap_2()
@@ -1678,6 +1682,7 @@ impl Render for SettingsView {
                         this.section = s;
                         cx.notify();
                     }))
+                    .test_support()
             }));
 
         let rows = match current {
@@ -1707,7 +1712,8 @@ impl Render for SettingsView {
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child(current.label()),
             )
-            .child(v_flex().pb_4().children(rows));
+            .child(v_flex().pb_4().children(rows))
+            .test_support();
 
         h_flex()
             .h(px(height))
@@ -1877,6 +1883,7 @@ pub(crate) fn switch_row(
             .justify_end()
             .child(
                 Switch::new(id)
+                    .accessibility_label(title)
                     .checked(on)
                     .on_click(move |checked, _, cx| set(*checked, cx)),
             )
