@@ -122,6 +122,9 @@ fn show(target: Option<FocusHandle>, window: &mut Window, cx: &mut App) {
             .p_0()
             .margin_top(px(96.))
             .close_button(false)
+            // Enter runs the command, which closes this dialog itself. The
+            // default would then close the dialog the command opened.
+            .on_ok(|_, _, _| false)
             .child(pane.clone())
     });
 }

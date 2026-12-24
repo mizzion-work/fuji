@@ -810,7 +810,7 @@ impl DiffView {
                         .xsmall()
                         .ghost()
                         .icon(IconName::ExternalLink)
-                        .tooltip(format!("Open in {editor} at line {line}   ⇧E"))
+                        .tooltip(crate::ui::keys(&format!("Open in {editor} at line {line}   ⇧E")))
                         .on_click(
                             cx.listener(|this, _, window, cx| this.edit_outside(window, cx)),
                         ),

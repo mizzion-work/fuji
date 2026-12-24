@@ -113,24 +113,38 @@ impl Sandbox {
     }
 
     /// Starts Fuji on `state` (its `state.json`).
-    pub fn launch(&self, mut state: Value) -> Fuji {
+    pub fn launch(&self, state: Value) -> Fuji {
+        self.save(state);
+        self.start()
+    }
+
+    /// Writes `state` as what the last run left.
+    pub fn save(&self, mut state: Value) {
         // Nothing here may leave the machine or touch its menu bar.
         state["ui"]["general"]["check_for_updates"] = false.into();
         state["ui"]["general"]["menu_bar_icon"] = false.into();
         std::fs::create_dir_all(self.state_path().parent().unwrap()).unwrap();
         std::fs::write(self.state_path(), state.to_string()).unwrap();
-        self.start()
     }
 
     /// Starts Fuji as the last run left it.
     pub fn start(&self) -> Fuji {
+        self.start_with(false)
+    }
+
+    /// [`Self::start`] with the system's Reduce Motion on or off (CI's
+    /// machines differ), which changes how dialogs close.
+    pub fn start_with(&self, reduce_motion: bool) -> Fuji {
         let log = self.dir.path().join("fuji.log");
+        // A smaller screen (CI's macOS and Windows) makes it smaller.
+        let size = std::env::var("FUJI_UI_SIZE").unwrap_or("1440x900".into());
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_fuji"));
         let mut child = self
             .isolate(&mut cmd)
             .current_dir(self.dir.path())
             .env("GPUI_KIT_DRIVER", "stdin")
-            .env("GPUI_KIT_DRIVER_SIZE", "1440x900")
+            .env("GPUI_KIT_DRIVER_SIZE", size)
+            .env("FUJI_REDUCE_MOTION", if reduce_motion { "1" } else { "0" })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(std::fs::File::create(&log).unwrap())
@@ -227,15 +241,24 @@ impl Fuji {
         }
     }
 
-    /// Scrolls `body` down until `selector` is in view.
+    /// Scrolls `body` down until all of `selector` is in view (a control
+    /// that only peeks out counts as visible, but its middle can't be
+    /// clicked). Does nothing when it already is.
     #[track_caller]
     pub fn scroll_to(&mut self, body: &str, selector: &str) {
-        self.wait(body);
+        let bottom = |e: &Value| {
+            let b = &e["bounds"];
+            b["y"].as_f64().unwrap() + b["height"].as_f64().unwrap()
+        };
         let start = Instant::now();
-        while !self.shows(selector) {
+        loop {
+            let end = bottom(&self.wait(body));
+            if self.all(selector).first().is_some_and(|e| bottom(e) <= end) {
+                return;
+            }
             assert!(start.elapsed() < WAIT, "{selector} never scrolled into view");
-            self.run(&format!("scroll {body} 0 -120"));
-            self.run("wait 50");
+            self.run(&format!("scroll {body} 0 -60"));
+            self.run("wait 100");
         }
     }
 
@@ -291,8 +314,7 @@ impl Fuji {
 impl Drop for Fuji {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            // What the window looked like, for CI to keep (Windows has no
-            // offscreen renderer to take it with).
+            // What the window looked like, for CI to keep.
             if let Some(dir) = std::env::var_os("FUJI_UI_SHOTS") {
                 let test = std::thread::current().name().unwrap_or("ui").replace("::", "-");
                 let shot = Path::new(&dir).join(format!("{test}.png"));

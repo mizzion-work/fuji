@@ -10,8 +10,17 @@
 
 mod fuji;
 
-use fuji::{Sandbox, id, until};
+use fuji::{Fuji, Sandbox, id, until};
 use serde_json::json;
+
+/// Types a commit's summary and presses Commit.
+fn commit(f: &mut Fuji, summary: &str) {
+    // In a short window the pane scrolls to its commit box.
+    f.scroll_to("id:changes-pane", "label:\"Commit summary\"");
+    f.fill("label:\"Commit summary\"", summary);
+    f.scroll_to("id:changes-pane", "id:commit");
+    f.click("id:commit");
+}
 
 #[test]
 fn stages_and_commits_a_file() {
@@ -27,8 +36,7 @@ fn stages_and_commits_a_file() {
     f.run("key space");
     f.wait(&id("s:f:README.md"));
     f.wait(&id("u:f:notes.txt"));
-    f.fill("label:\"Commit summary\"", "Describe the harbor");
-    f.click("id:commit");
+    commit(&mut f, "Describe the harbor");
     until("the commit", || s.git(&repo, &["log", "-1", "--format=%s"]) == "Describe the harbor");
     assert_eq!(s.git(&repo, &["status", "--porcelain"]), "?? notes.txt");
     f.wait_gone(&id("s:f:README.md"));
@@ -62,12 +70,16 @@ fn undo_and_redo_a_commit() {
 
     f.click("id:graph-row-0");
     f.click("id:stage-all");
-    f.fill("label:\"Commit summary\"", "Add a");
-    f.click("id:commit");
+    commit(&mut f, "Add a");
     until("the commit", || head() == "Add a");
-    f.click("id:tb-undo");
+    f.wait_gone(&id("s:f:a.txt"));
+    // A narrow toolbar leaves these two to the keyboard and the menu.
+    let wide = f.shows("id:tb-undo");
+    f.click("id:graph-row-0");
+    if wide { f.click("id:tb-undo") } else { drop(f.run("key secondary-z")) }
     until("the undo", || head() == "Add booking");
-    f.click("id:tb-redo");
+    f.click("id:graph-row-0");
+    if wide { f.click("id:tb-redo") } else { drop(f.run("key secondary-shift-z")) }
     until("the redo", || head() == "Add a");
 }
 
@@ -219,6 +231,24 @@ fn the_palette_runs_what_is_picked() {
     f.run("type worktrees");
     f.click("role:listitem label:\"Show Worktrees\"");
     f.wait_until("role:radiobutton label:Worktrees within=center-mode", |e| e["checked"] == true);
+}
+
+/// Without exit animations a dialog is gone at once, and Enter must not go on
+/// to close the one the command opened.
+#[test]
+fn with_reduce_motion_the_palette_still_opens_a_dialog() {
+    let s = Sandbox::new();
+    let repo = s.repo("harbor");
+    s.save(json!({ "open_repos": [repo], "tour_seen": true }));
+    let mut f = s.start_with(true);
+
+    f.click("id:tb-palette");
+    f.wait("label:Command");
+    f.run("type new branch");
+    f.run("key enter");
+    f.fill("label:Name", "topic");
+    f.run("key enter");
+    until("the branch", || s.git(&repo, &["branch", "--show-current"]) == "topic");
 }
 
 #[test]

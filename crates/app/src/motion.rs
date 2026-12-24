@@ -112,6 +112,9 @@ pub fn sync_reduce_motion(cx: &mut App) {
 
 #[cfg(target_os = "macos")]
 fn system_reduce_motion() -> bool {
+    if let Some(forced) = forced_reduce_motion() {
+        return forced;
+    }
     use objc2_app_kit::NSWorkspace;
     // Safe to read on the main thread, where GPUI calls us.
     NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
@@ -174,9 +177,8 @@ fn system_reduce_motion() -> bool {
     forced_reduce_motion().unwrap_or(false)
 }
 
-/// `FUJI_REDUCE_MOTION=1` (or `0`) overrides the system setting off macOS,
-/// for testing and screenshots.
-#[cfg(not(target_os = "macos"))]
+/// `FUJI_REDUCE_MOTION=1` (or `0`) overrides the system setting, for
+/// testing and screenshots.
 fn forced_reduce_motion() -> Option<bool> {
     std::env::var_os("FUJI_REDUCE_MOTION").map(|v| v != "0")
 }

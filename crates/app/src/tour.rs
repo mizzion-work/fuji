@@ -604,7 +604,7 @@ pub fn render(tour: &Tour, window: &mut Window, cx: &mut Context<Workspace>) -> 
             h_flex()
                 .gap_1p5()
                 .items_center()
-                .child(crate::ui::kbd(crate::ui::keys(k), cx))
+                .child(crate::ui::kbd(*k, cx))
                 .child(
                     div()
                         .text_xs()

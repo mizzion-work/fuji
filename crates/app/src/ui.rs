@@ -235,7 +235,7 @@ pub fn kbd(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
         .text_xs()
         .font_family(cx.theme().mono_font_family.clone())
         .text_color(cx.theme().muted_foreground)
-        .child(text.into())
+        .child(keys(&text.into()))
 }
 
 /// App shell: the recessed track of a segmented control. Add

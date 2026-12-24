@@ -208,7 +208,11 @@ impl WorktreeBoard {
         let [(a, Some(head_a), dirty_a), (b, Some(head_b), dirty_b)] = live.as_slice() else {
             self.notify_error(
                 "Pick two worktrees",
-                "Mark two worktrees with X (or ⌘-click), then Compare.".into(),
+                if cfg!(target_os = "macos") {
+                    "Mark two worktrees with X (or ⌘-click), then Compare.".into()
+                } else {
+                    "Mark two worktrees with X (or Ctrl-click), then Compare.".into()
+                },
                 cx,
             );
             return;

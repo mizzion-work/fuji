@@ -106,7 +106,8 @@ clicks and keys through gpui-kit's driver (stdin, debug builds with the
 gpui-component controls are found by id or label as they are; an element we
 draw ourselves needs an `.id()` and `.test_support()`, which does nothing in
 a normal build. `FUJI_UI_SHOTS=<folder>` keeps a picture of a failed test's
-window (macOS and Linux).
+window, and `FUJI_UI_SIZE=1024x640` tries a smaller one (CI's macOS and
+Windows screens are 1024 wide).
 
 ## Feature modules
 

@@ -34,7 +34,12 @@ pub fn show(
     let input = view.read(cx).input.clone();
     input.update(cx, |s, cx| s.focus(window, cx));
     window.open_dialog(cx, move |dialog, _, _| {
-        dialog.w(px(620.)).close_button(false).child(view.clone())
+        dialog
+            .w(px(620.))
+            .close_button(false)
+            // Enter opens the file and closes this, as in the palette.
+            .on_ok(|_, _, _| false)
+            .child(view.clone())
     });
 }
 

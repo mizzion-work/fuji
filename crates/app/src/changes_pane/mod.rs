@@ -2023,6 +2023,7 @@ impl Render for ChangesPane {
             .when(short, |d| d.overflow_y_scroll())
             .child(crate::ui::measure(&self.pane_size, this))
             .child(content)
+            .test_support()
     }
 }
 
