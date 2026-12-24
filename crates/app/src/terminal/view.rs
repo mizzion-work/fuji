@@ -528,6 +528,7 @@ impl Render for TerminalView {
         }
         let exit = self.session.exit();
         let muted = cx.theme().muted_foreground;
+        let on_phone = exit.is_none() && self.session.on_phone();
         div()
             .id("terminal-view")
             .key_context("Terminal")
@@ -547,6 +548,21 @@ impl Render for TerminalView {
             .on_scroll(cx.listener(Self::on_scroll))
             .on_drop(cx.listener(Self::on_file_drop))
             .child(TerminalElement { view: cx.entity() })
+            .when(on_phone, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_1()
+                        .right_2()
+                        .px_2()
+                        .py_0p5()
+                        .rounded_sm()
+                        .text_xs()
+                        .bg(cx.theme().secondary)
+                        .text_color(muted)
+                        .child("Open on your phone, at its size"),
+                )
+            })
             .when_some(exit, |d, exit| {
                 let text = if exit.success() {
                     format!("Process finished. {CLOSE_TAB} closes this tab.")

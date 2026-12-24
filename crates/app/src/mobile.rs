@@ -14,8 +14,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, BorrowAppContext as _, ClipboardItem, Global, Hsla, IntoElement,
-    ParentElement as _, SharedString, Styled as _, Task, black, div, px, white,
+    AnyElement, App, BorrowAppContext as _, ClipboardItem, Global, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Task, TestSupportExt as _, black, div, px, white,
 };
 use remote::host::{Host, HostConfig, Pairing};
 use remote::net::Network;
@@ -55,6 +56,8 @@ pub struct View {
     pub agents_working: bool,
     /// The computer is being kept awake now.
     pub awake: bool,
+    /// Phones looking at a terminal now, and shells opened from phones.
+    pub terminals: (usize, usize),
     /// The name phones see.
     pub computer: String,
 }
@@ -66,6 +69,8 @@ pub struct Mobile {
     generation: Option<u64>,
     repos: Vec<PathBuf>,
     awake: Option<Awake>,
+    /// The host was told to allow terminals.
+    terminal: bool,
     _timer: Option<Task<()>>,
 }
 
@@ -190,6 +195,7 @@ fn tick(cx: &mut App) {
             m.awake = None;
             m.repos.clear();
             m.generation = None;
+            m.terminal = false;
             m.host.take()
         }) {
             stop(host, cx);
@@ -214,6 +220,20 @@ fn tick(cx: &mut App) {
             .detach();
     }
 
+    if cx
+        .try_global::<Mobile>()
+        .is_some_and(|m| m.terminal != prefs.terminal)
+    {
+        cx.update_global::<Mobile, _>(|m, _| m.terminal = prefs.terminal);
+        host.allow_terminals(prefs.terminal.then(|| {
+            crate::terminal::phone_shell(crate::terminal::terminal_config(cx).scrollback)
+        }));
+    }
+    if prefs.terminal {
+        host.set_terminal_tabs(phone_tabs(cx));
+    }
+    let terminals = host.terminal_counts();
+
     let generation = host.generation();
     let devices = if cx
         .try_global::<Mobile>()
@@ -226,7 +246,8 @@ fn tick(cx: &mut App) {
     };
 
     let working = host.agents_working();
-    let hold = prefs.keep_awake && working;
+    // A phone in a terminal would lose it when the computer sleeps.
+    let hold = prefs.keep_awake && (working || terminals.0 > 0);
     let holding = cx.try_global::<Mobile>().is_some_and(|m| m.awake.is_some());
     if hold != holding {
         cx.update_global::<Mobile, _>(|m, _| m.awake = hold.then(Awake::start));
@@ -240,6 +261,7 @@ fn tick(cx: &mut App) {
         }
         v.agents_working = working;
         v.awake = hold;
+        v.terminals = terminals;
     });
 }
 
@@ -259,7 +281,12 @@ fn start(cx: &mut App) {
         dir,
         computer,
         fuji_version: env!("CARGO_PKG_VERSION").into(),
-        network: Network::Internet,
+        // The UI tests' phone is on this machine; nothing goes out.
+        network: if cfg!(feature = "ui-tests") && std::env::var_os("FUJI_MOBILE_LOCAL").is_some() {
+            Network::Local
+        } else {
+            Network::Internet
+        },
     };
     cx.spawn(async move |cx| {
         let res = cx
@@ -295,7 +322,25 @@ pub fn retry(cx: &mut App) {
     }
 }
 
+/// The terminal tabs of every open repository.
+fn phone_tabs(cx: &App) -> Vec<remote::terminal::Tab> {
+    crate::workspace::open_repos(cx)
+        .into_iter()
+        .flat_map(|r| {
+            let name = r
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let panel = r.view.read(cx).terminal_panel().clone();
+            panel.read(cx).phone_tabs(&name, cx)
+        })
+        .collect()
+}
+
 fn stop(host: Arc<Host>, cx: &mut App) {
+    // Now, not once nothing holds the host any more.
+    host.allow_terminals(None);
     cx.background_executor()
         .spawn(async move {
             // A pairing request may still hold a reference; it drops soon.
@@ -477,13 +522,42 @@ pub fn settings_rows(cx: &App) -> Vec<AnyElement> {
         );
     }
 
+    rows.push(settings::group("Terminal", cx));
+    rows.push(settings::switch_row(
+        "mobile-terminal",
+        "Terminal",
+        "Paired phones can open shells on this computer and use the terminals \
+         open in Fuji, agents included. Anyone holding a paired phone can then \
+         run any command here as you. Turning this off, or removing a phone, \
+         ends its terminals at once.",
+        prefs.terminal,
+        |on, cx| {
+            update_ui_prefs(cx, |p| p.mobile.terminal = on);
+            tick(cx);
+        },
+        cx,
+    ));
+    if prefs.terminal {
+        let (mark, text) = terminal_status(v.terminals);
+        rows.push(
+            h_flex()
+                .py_2p5()
+                .gap_2()
+                .text_sm()
+                .text_color(muted)
+                .child(mark)
+                .child(text)
+                .into_any_element(),
+        );
+    }
+
     rows.push(settings::group("While agents work", cx));
     rows.push(settings::switch_row(
         "mobile-awake",
         "Keep this computer awake",
-        "While an agent works or waits for an answer, the computer doesn't \
-         go to sleep, so your phone can still reach it. The screen can still \
-         turn off.",
+        "While an agent works or waits for an answer, or a phone uses a \
+         terminal, the computer doesn't go to sleep, so your phone can still \
+         reach it. The screen can still turn off.",
         prefs.keep_awake,
         |on, cx| {
             update_ui_prefs(cx, |p| p.mobile.keep_awake = on);
@@ -492,7 +566,8 @@ pub fn settings_rows(cx: &App) -> Vec<AnyElement> {
         cx,
     ));
     let (mark, text) = match (v.awake, v.agents_working) {
-        (true, _) => ("☾", "Keeping awake: agents are working"),
+        (true, true) => ("☾", "Keeping awake: agents are working"),
+        (true, false) => ("☾", "Keeping awake: a phone uses a terminal"),
         (false, true) => ("○", "Agents are working; sleep is allowed"),
         (false, false) => ("○", "No agent is working"),
     };
@@ -507,6 +582,20 @@ pub fn settings_rows(cx: &App) -> Vec<AnyElement> {
             .into_any_element(),
     );
     rows
+}
+
+/// Whether phones use terminals now, as a glyph and words.
+fn terminal_status((phones, shells): (usize, usize)) -> (&'static str, String) {
+    let shells = match shells {
+        0 => String::new(),
+        1 => " · 1 shell opened from a phone".into(),
+        n => format!(" · {n} shells opened from phones"),
+    };
+    match phones {
+        0 => ("○", format!("No phone is in a terminal now{shells}")),
+        1 => ("●", format!("A phone is in a terminal now{shells}")),
+        n => ("●", format!("Phones are in {n} terminals now{shells}")),
+    }
 }
 
 fn pairing(v: &View, cx: &App) -> AnyElement {
@@ -529,6 +618,9 @@ fn pairing(v: &View, cx: &App) -> AnyElement {
                         .items_center()
                         .child(
                             div()
+                                .id("mobile-code")
+                                .aria_label(ticket.clone())
+                                .test_support()
                                 .flex_1()
                                 .min_w_0()
                                 .text_xs()
@@ -664,5 +756,26 @@ mod tests {
     #[test]
     fn computer_has_a_name() {
         assert!(!computer_name().is_empty());
+    }
+
+    #[test]
+    fn phones_get_no_terminal_unless_it_was_turned_on() {
+        use crate::state::MobilePrefs;
+        assert!(!MobilePrefs::default().terminal);
+        // Settings saved by a Fuji from before the switch, with phone
+        // access on.
+        let p: MobilePrefs =
+            serde_json::from_str(r#"{"phone_access":true,"keep_awake":true}"#).unwrap();
+        assert!(p.phone_access && !p.terminal);
+    }
+
+    #[test]
+    fn terminal_status_says_what_phones_do() {
+        assert_eq!(terminal_status((0, 0)).1, "No phone is in a terminal now");
+        assert_eq!(
+            terminal_status((1, 1)).1,
+            "A phone is in a terminal now · 1 shell opened from a phone"
+        );
+        assert!(terminal_status((2, 3)).1.contains("3 shells"));
     }
 }

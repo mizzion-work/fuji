@@ -144,6 +144,7 @@ impl Sandbox {
             .current_dir(self.dir.path())
             .env("GPUI_KIT_DRIVER", "stdin")
             .env("GPUI_KIT_DRIVER_SIZE", size)
+            .env("FUJI_MOBILE_LOCAL", "1")
             .env("FUJI_REDUCE_MOTION", if reduce_motion { "1" } else { "0" })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

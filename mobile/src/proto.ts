@@ -24,7 +24,10 @@ export type Request =
   | { type: "resolve"; repo: string; key: string; id: number; resolved: boolean }
   | { type: "review"; repo: string; key: string; verdict: Verdict | null; head: string }
   | { type: "mark_read"; repo: string; key: string }
-  | { type: "set_push"; target: PushTarget | null };
+  | { type: "set_push"; target: PushTarget | null }
+  | { type: "terminals" }
+  | { type: "terminal_open"; repo: string | null; key: string | null; token: string; cols: number; rows: number }
+  | { type: "terminal_close"; id: number };
 
 export type Response =
   | { type: "ok" }
@@ -34,7 +37,28 @@ export type Response =
   | ({ type: "item" } & ItemDetail)
   | ({ type: "diff" } & DiffView)
   | ({ type: "event" } & Event)
-  | { type: "created"; id: number };
+  | { type: "created"; id: number }
+  | ({ type: "terminals" } & TerminalsView);
+
+/** Hello's `features`: this Fuji knows the terminal requests. */
+export const FEATURE_TERMINAL = "terminal";
+
+export interface TerminalsView {
+  /** Settings ▸ Mobile ▸ Terminal on the computer; while off, it refuses everything else. */
+  allowed: boolean;
+  terminals: TerminalInfo[];
+}
+
+export interface TerminalInfo {
+  id: number;
+  name: string;
+  place: string;
+  glyph: string;
+  label: string;
+  agent: boolean;
+  /** Opened from a phone, else one of Fuji's own tabs. */
+  phone: boolean;
+}
 
 export interface Hello {
   protocol: number;

@@ -12,12 +12,17 @@ publish = false
 
 [dependencies]
 nsh-core = "0.10.0"
+# The terminal's emulator: alacritty's in Native Shell's Terminal, the
+# version crates/app uses.
+nsh-base = { version = "0.10.0", default-features = false, features = ["term"] }
+alacritty_terminal = { version = "0.26", default-features = false }
 # The protocol, pairing code and iroh client; "client" leaves out the Mac
 # side (git, the push relay).
 remote = { path = "../../../crates/remote", default-features = false, features = ["client"] }
 # The key and address types of the `remote` client (the version it uses).
 iroh = "1.7"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Reading the pairing QR code from a camera photo: rxing (a port of ZXing)
 # first, rqrr where it fails; each reads photos the other doesn't.

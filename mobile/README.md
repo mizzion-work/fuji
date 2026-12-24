@@ -2,13 +2,16 @@
 
 A small iOS and Android companion to Fuji on your computer. It pairs with
 Fuji over [iroh](https://iroh.computer) (end-to-end encrypted, direct or
-through a relay that only sees encrypted bytes) and does four things:
+through a relay that only sees encrypted bytes) and does five things:
 
 - **Inbox**: every agent's worktree from the board, what needs you first.
 - **Answer**: reply to an agent that is blocked on a question.
 - **Review**: files and hunks of a worktree's diff, line comments, replies,
   resolve, and Approve or Request changes for the commit the phone showed.
   Landing and merging stay on the computer; the app has no merge button.
+- **Terminal**: shells on the computer and the terminals open in Fuji, once
+  **Settings ▸ Mobile ▸ Terminal** is on there
+  ([docs/mobile.md](../docs/mobile.md#terminal)).
 - **Notifications**: a local notification while the app runs, and push
   through the relay in [`push-relay/`](push-relay) when it doesn't.
 
@@ -88,6 +91,6 @@ Nothing here holds secrets. To ship it you bring:
 App.tsx            pairing screen or the navigation stack
 src/               screens (pages/), state (store.ts), Fuji's JSON (proto.ts), push
 tests/             nsh screen tests with a fake fuji-link
-ext/fuji-link/     Rust: iroh client, key and pairing store, QR decoder
+ext/fuji-link/     Rust: iroh client, terminal sessions and emulator, key and pairing store, QR decoder
 push-relay/        Cloudflare Worker that turns Fuji's pings into APNs/FCM pushes
 ```

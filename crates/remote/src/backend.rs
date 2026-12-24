@@ -94,6 +94,11 @@ pub fn find<'a>(repos: &'a [SharedRepo], id: &str) -> Result<&'a SharedRepo> {
         .ok_or_else(|| "That repository isn't open in Fuji any more.".to_string())
 }
 
+/// The folder of the worktree `key`, for a shell in it.
+pub fn worktree_dir(repo: &SharedRepo, key: &str) -> Result<PathBuf> {
+    Ok(entry(&load(repo)?, key)?.worktree.path.clone())
+}
+
 fn base_for(repo: &SharedRepo, data: &BoardData) -> Result<String> {
     match &data.base {
         Some(b) => Ok(b.clone()),

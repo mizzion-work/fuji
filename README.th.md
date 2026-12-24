@@ -66,7 +66,7 @@
 | **MCP server** | `fuji mcp` ให้ agent รายงานสถานะ ถามคำถาม และอ่าน review comment ของคุณ รันผ่าน stdio ไม่เปิด port และ merge, rebase หรือลบอะไรไม่ได้ |
 | **Agent usage** | status bar บอกจำนวน agent ที่รันอยู่และ token ที่ใช้รวม กดดู token ของแต่ละตัว (input, cache, output), เวลาที่ทำงาน, context, step ล่าสุด และค่าใช้จ่ายถ้า agent ส่งมา token อ่านจาก session log ของ agent เอง (Claude Code, Codex, Gemini CLI) หรือ ACP usage ของ chat ถ้า agent ทำงานไป 10 นาทีโดยไม่มีอะไรใหม่ใน log จะขึ้นว่า "may be stuck" และแจ้งเตือน |
 | **ปิดแล้วกลับมาทำต่อ** | fuji เตือนก่อนปิด tab, หน้าต่าง หรือแอป ขณะที่ agent ยังรันอยู่ และเสนอให้ resume session เหล่านั้นตอนเปิดครั้งถัดไป |
-| **แอปคู่หูบนมือถือ** | pair มือถือด้วย QR code เพื่อรับแจ้งเตือนเมื่อ agent ติดคำถามหรือพร้อมให้ review ตอบคำถามของมัน และ review diff ตอนไม่อยู่หน้าเครื่อง |
+| **แอปคู่หูบนมือถือ** | pair มือถือด้วย QR code เพื่อรับแจ้งเตือนเมื่อ agent ติดคำถามหรือพร้อมให้ review ตอบคำถามของมัน review diff และใช้ terminal ของเครื่องตอนไม่อยู่หน้าเครื่อง |
 | **Widget และ system stats** | widget บน desktop และ Notification Center ของ macOS บอกว่า agent ตัวไหนรอคุณ ทำเสร็จแล้ว หรือกำลังทำงาน พร้อมการ์ดบน board กดแล้วเปิด agent ตัวนั้น และมี CPU, GPU, memory, อุณหภูมิ, disk และ network ใน status bar, header ของ yama และใน widget |
 
 ### Git ประจำวัน
@@ -381,7 +381,10 @@ review, inbox รวม worktree ของทุก agent, ตอบคำถา
 
 เปิด **Settings ▸ Mobile ▸ Phone access** กด **Pair a Phone** แล้วสแกน QR code หรือวาง code fuji กับมือถือคุยกันตรง ๆ
 ผ่าน iroh เข้ารหัส end-to-end ไม่ต้องมี account ตอนนี้แอปยังเป็น preview: build เองได้จาก `mobile/`
-และยังไม่อยู่ใน app store รายละเอียดและสถานะ: [docs/mobile.md](docs/mobile.md)
+และยังไม่อยู่ใน app store
+
+**Settings ▸ Mobile ▸ Terminal** ให้มือถือที่ pair แล้วเปิด shell บนคอมพิวเตอร์ และพิมพ์ใน terminal ที่เปิดอยู่ใน fuji ได้
+ค่าเริ่มต้นคือปิด เพราะใครที่ถือมือถือเครื่องนั้นจะรันคำสั่งอะไรก็ได้ในนามของคุณ รายละเอียดและสถานะ: [docs/mobile.md](docs/mobile.md)
 
 ### git difftool และ mergetool
 

@@ -40,9 +40,13 @@ winresource = "0.1"
 
 [dev-dependencies]
 tempfile = "3"
+# The phone's side of the link, in the UI tests.
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 
-[target.'cfg(unix)'.dev-dependencies]
-# A unix socket that is bound but never listens (instance tests).
+[target.'cfg(unix)'.dependencies]
+# The terminal line's settings (terminal/session.rs), what a shell tab runs in
+# its foreground (terminal/procinfo.rs, macOS), and a unix socket that is bound
+# but never listens (instance tests).
 libc = "0.2"
 
 [features]
@@ -72,8 +76,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 keyring = { version = "3", features = ["apple-native"] }
 # Preview pane: WKWebView laid over Fuji's window (src/preview.rs).
 wry = { version = "0.58", default-features = false }
-# What a shell tab runs in its foreground (terminal/procinfo.rs).
-libc = "0.2"
 # Dock icon for the unbundled binary (src/app_icon.rs) and the menu bar item
 # (src/menubar, GPUI has no API for it). GPUI already pulls these in on macOS.
 objc2 = "0.6"

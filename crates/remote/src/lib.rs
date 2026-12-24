@@ -10,8 +10,9 @@
 //!   pings.
 //! - `client` (feature `client`): what the phone app runs.
 //!
-//! Nothing here lands, merges, deletes or runs commands: those stay on the
-//! computer.
+//! Nothing here lands, merges or deletes: those stay on the computer. Paired
+//! phones run commands only through `terminal`, and only while the person
+//! allows it in Settings ▸ Mobile (off by default; the host enforces it).
 
 pub mod proto;
 pub mod ticket;
@@ -28,6 +29,8 @@ pub mod backend;
 pub mod host;
 #[cfg(feature = "host")]
 pub mod store;
+#[cfg(feature = "host")]
+pub mod terminal;
 
 pub use ticket::Ticket;
 

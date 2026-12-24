@@ -18,6 +18,7 @@ use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinHandle;
 
 use crate::store;
+use crate::terminal::Sessions;
 
 /// How long `nextEvent` waits before it answers `"null"`.
 pub const EVENT_WAIT: Duration = Duration::from_secs(25);
@@ -33,6 +34,8 @@ const NOT_PAIRED: &str = "This phone isn't paired with a computer yet.";
 pub struct Links {
     network: Network,
     session: Mutex<Option<Arc<Session>>>,
+    /// The terminals shown now.
+    pub terminals: Sessions,
 }
 
 /// A paired computer, connected (or connecting) from this phone.
@@ -67,6 +70,7 @@ impl Links {
         Links {
             network,
             session: Mutex::new(None),
+            terminals: Sessions::default(),
         }
     }
 
@@ -103,6 +107,7 @@ impl Links {
         Ticket::decode(code).map_err(|e| e.to_string())?;
         let device = device.trim();
         let device = if device.is_empty() { "Phone" } else { device };
+        self.terminals.detach_all();
         let mut slot = self.session.lock().await;
         if let Some(old) = slot.take() {
             old.close().await;
@@ -137,6 +142,7 @@ impl Links {
             Request::Subscribe | Request::Events { .. } => {
                 return Err("Use nextEvent() for events.".into());
             }
+            Request::TerminalAttach { .. } => return Err("Use terminalAttach().".into()),
             Request::Unpair => return Err("Use forget() to unpair.".into()),
             _ => {}
         }
@@ -161,9 +167,31 @@ impl Links {
         }
     }
 
+    /// Shows terminal `id` of the computer; the handle for
+    /// [`Links::terminals`].
+    pub async fn attach_terminal(
+        &self,
+        dir: &Path,
+        id: u64,
+        cols: u16,
+        rows: u16,
+    ) -> Result<u32, String> {
+        let s = self.session(dir).await?;
+        Ok(self.terminals.attach(s.client.clone(), id, cols, rows))
+    }
+
+    /// Breaks the connection, as a phone's sleep does (tests).
+    #[doc(hidden)]
+    pub async fn drop_connection(&self) {
+        if let Some(s) = self.session.lock().await.as_ref() {
+            s.client.reset().await;
+        }
+    }
+
     /// Tells Fuji to remove this phone (when it answers in time) and
     /// deletes the pairing; whether Fuji heard it.
     pub async fn forget(&self, dir: &Path) -> Result<bool, String> {
+        self.terminals.detach_all();
         let s = self.session(dir).await.ok();
         let mut told = false;
         if let Some(s) = &s {

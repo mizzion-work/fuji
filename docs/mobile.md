@@ -14,6 +14,9 @@ computer, for the time you're away from it while agents work:
 - **Review** the diff: line comments and replies, resolve, **Approve** or
   **Request changes**. Landing and merging stay on the computer; the phone has
   no merge button.
+- **Terminal**: open a shell on the computer, or read and type into a terminal
+  already open in Fuji, such as a running agent's. Off until you turn it on:
+  see [Terminal](#terminal).
 
 State is always a glyph and a word (`? Needs input`, `◎ In review`), never
 colour alone.
@@ -47,9 +50,49 @@ Fuji shares the Worktrees boards of the repositories open in its tabs and the
 recent ones (up to 40), and only while Fuji runs.
 
 **Keep this computer awake** (on by default) stops the computer sleeping while
-an agent works or waits for an answer, so the phone can still reach it. The
+an agent works or waits for an answer, or a phone uses a terminal, so the phone
+can still reach it. The
 screen can still turn off. macOS uses `caffeinate -i`, Linux `systemd-inhibit`,
 Windows `SetThreadExecutionState`. It does nothing while phone access is off.
+
+## Terminal
+
+**Settings ▸ Mobile ▸ Terminal** lets paired phones use terminals on this
+computer. It is off by default and separate from Phone access.
+
+> **Anyone holding a paired phone can then run any command on this computer as
+> you**, not just what the rest of the app offers. Keep a screen lock on the
+> phone, and remove a phone you lose.
+
+Fuji on the computer enforces the switch: while it is off, every terminal
+request is refused, whatever the phone's app shows. Turning it off, removing the
+phone or turning Phone access off ends the phone's sessions at once.
+
+On the phone, **Terminals** in the Inbox lists what you can attach to and opens
+a new shell in the home folder; **Open a shell here** on a worktree opens one in
+that worktree.
+
+- **A terminal open in Fuji** is shared: phone and computer see the same screen,
+  and both can type. While the phone shows it, the terminal has the phone's
+  size, and its tab in Fuji says so. It gets its own size back when the phone
+  leaves. The phone can't close it.
+- **A shell opened from the phone** belongs to the phone and has no tab in Fuji.
+  It keeps running when you leave the screen, the phone sleeps or the network
+  changes, until you end it from the phone, its program exits, the switch goes
+  off, the phone is removed or Fuji quits. Up to 16 at a time.
+- **Coming back**: the phone reconnects by itself and gets the current screen
+  with up to 1,000 lines of scrollback. It checks the connection every
+  10 seconds and says when it is lost. Keys pressed after that are dropped, not
+  sent later.
+- **Keys**: a row above the keyboard with Esc, Tab, Ctrl, the arrows, Ctrl+C and
+  symbols that are hard to reach on a phone.
+
+Programs' requests to the terminal (its colours, version, the clipboard) are
+answered by Fuji on the computer and not passed on, so a program on the computer
+can't read or set the phone's clipboard.
+
+There is no SSH, no key to manage and no open port: it runs over the same
+connection as the rest of the app.
 
 ## How it connects
 
@@ -67,6 +110,12 @@ only see encrypted bytes. No account and no server of ours is involved.
 - The protocol is length-prefixed JSON on QUIC streams (`crates/remote/src/proto.rs`).
   The Mac side is `crates/remote` (`host` feature), the phone links the same
   crate with only the `client` feature.
+- Fuji says what it can do in `Hello`'s `features`. The phone shows terminals
+  only when that has `terminal`, so an older Fuji works as before, and an older
+  phone app never asks for them.
+- A terminal is one stream (`TerminalAttach`): Fuji sends the screen as it is,
+  then what the program prints; the phone sends keys and its size. A phone that
+  can't keep up gets the current screen again instead of a growing backlog.
 
 To try phone access without the app, the `remote` crate has a terminal
 stand-in that pairs and lists what the Inbox would show:
@@ -96,9 +145,17 @@ notifications.
 
 ## Status
 
-- Fuji's side: built and tested on Linux (pairing from the QR code on screen,
-  the board over iroh, answers, comments, verdicts). Not yet run on a Mac or
-  Windows.
+- Fuji's side: tested on Linux, macOS and Windows in CI, and run by hand on
+  Linux (pairing from the QR code on screen, the board over iroh, answers,
+  comments, verdicts) and on a Mac (pairing by code, terminals). Not yet run by
+  hand on Windows.
 - Phone app: `nsh test` passes, and the Android APK runs on a phone (pairing
   by pasting the code works). iOS builds need a Mac with Xcode.
+- Terminal: run between a Mac and an Android emulator: a new shell and a tab of
+  Fuji's, colours, Thai shown and typed, scrollback, the key row, the phone
+  asleep, wifi and mobile data off and on, the switch turned off and the phone
+  removed with a shell open. Not yet run on a real phone or on iOS.
+- Terminal, known limits: typing while scrolled back doesn't jump to the end,
+  and a tap while the terminal has the focus hides the keyboard (tap again to
+  bring it back). Both are Native Shell's `Terminal`.
 - Push relay: unit tests pass; not deployed.

@@ -9,8 +9,10 @@
 //! `.test_support()`; gpui-component's controls always are.
 
 mod fuji;
+mod phone;
 
 use fuji::{Fuji, Sandbox, id, until};
+use phone::Phone;
 use serde_json::json;
 
 /// Types a commit's summary and presses Commit.
@@ -207,6 +209,64 @@ fn a_terminal_opens_and_runs_a_command() {
     until("the command", || s.git(&repo, &["tag"]) == "from-terminal");
     f.click("id:terminal-hide");
     f.wait_gone("id:terminal-hide");
+}
+
+#[test]
+fn a_paired_phone_uses_terminals_only_while_the_switch_is_on() {
+    let s = Sandbox::new();
+    let repo = s.repo("harbor");
+    let mut f = s.open(&[&repo]);
+    let tags = || s.git(&repo, &["tag"]);
+
+    f.click("id:tb-terminal");
+    f.wait("id:terminal-hide");
+    f.click("id:tb-settings");
+    f.click("id:settings-Mobile");
+    let body = "id:settings-body-Mobile";
+    f.click("id:mobile-access");
+    f.scroll_to(body, "id:mobile-pair");
+    f.click("id:mobile-pair");
+    f.scroll_to(body, "id:mobile-code");
+    let code = f.wait("id:mobile-code")["label"].as_str().unwrap().to_string();
+    let phone = Phone::pair(&code);
+
+    // Phone access alone gives no terminal.
+    assert!(!phone.terminals().allowed);
+    let refused = phone.open_shell("one").unwrap_err();
+    assert!(refused.contains("Settings"), "{refused}");
+    s.wait_saved("phone access", |v| {
+        v["ui"]["mobile"]["phone_access"] == true && v["ui"]["mobile"]["terminal"] != true
+    });
+
+    f.scroll_to(body, "id:mobile-terminal");
+    f.click("id:mobile-terminal");
+    s.wait_saved("the switch", |v| v["ui"]["mobile"]["terminal"] == true);
+    until("Fuji's terminal on the phone", || phone.terminals().terminals.len() == 1);
+
+    // Fuji's own tab, then a new shell in the repository.
+    let tab = phone.terminals().terminals[0].clone();
+    assert!(!tab.phone);
+    let mut on_tab = phone.attach(tab.id);
+    phone.type_in(&mut on_tab, "git tag typed-in-the-tab\r");
+    until("the tab's command", || tags() == "typed-in-the-tab");
+    let shell = phone.open_shell("two").unwrap();
+    let mut in_shell = phone.attach(shell);
+    phone.type_in(&mut in_shell, "git tag typed-in-a-shell\r");
+    until("the shell's command", || tags() == "typed-in-a-shell\ntyped-in-the-tab");
+
+    f.click("id:mobile-terminal");
+    phone.wait_ended(&mut on_tab);
+    phone.wait_ended(&mut in_shell);
+    assert!(!phone.terminals().allowed);
+    phone.open_shell("three").unwrap_err();
+    s.wait_saved("the switch", |v| v["ui"]["mobile"]["terminal"] == false);
+
+    // On again: the phone's shell is gone, Fuji's own tab went on.
+    f.click("id:mobile-terminal");
+    until("Fuji's terminal on the phone", || !phone.terminals().terminals.is_empty());
+    let left: Vec<u64> = phone.terminals().terminals.iter().map(|t| t.id).collect();
+    assert_eq!(left, [tab.id]);
+    f.quit();
 }
 
 #[test]

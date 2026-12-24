@@ -1,6 +1,7 @@
 // Fake Fuji for the screen tests: an overview, an item, and a `fuji-link`
 // stand-in that answers requests from them and records what the app sent.
-import type { ItemDetail, ItemSummary, Overview, Request } from "../src/proto";
+import type { ItemDetail, ItemSummary, Overview, Request, TerminalInfo } from "../src/proto";
+import type { Update } from "../src/terminal";
 
 const now = Math.floor(Date.now() / 1000);
 
@@ -80,8 +81,58 @@ export function detail(key: string): ItemDetail {
   };
 }
 
+/** The computer's terminals: whether it allows them, and what the phone does with one. */
+export class FakeTerminals {
+  /** null: a Fuji from before terminals. */
+  allowed: boolean | null = true;
+  list: TerminalInfo[] = [
+    { id: 7, name: "Claude Code", place: "fuji · agent/ask", glyph: "?", label: "needs you", agent: true, phone: false },
+  ];
+  attached: { id: number; cols: number; rows: number }[] = [];
+  typed: string[] = [];
+  sizes: { cols: number; rows: number }[] = [];
+  wakes = 0;
+  detached = 0;
+  connected = true;
+  private queue: Update[][] = [];
+
+  /** What Fuji sends next. */
+  send(...updates: Update[]) {
+    this.queue.push(updates);
+  }
+
+  answer(req: Request): object {
+    if (req.type === "hello") {
+      const features = this.allowed === null ? ["agent_events"] : ["agent_events", "terminal"];
+      return { type: "hello", protocol: 1, computer: "Mee's Mac", fuji_version: "2.4.0", features };
+    }
+    if (req.type === "terminals") {
+      return { type: "terminals", allowed: this.allowed === true, terminals: this.allowed ? this.list : [] };
+    }
+    if (req.type === "terminal_open") {
+      this.list.push({ id: 9, name: "Shell", place: "fuji", glyph: "◦", label: "open", agent: false, phone: true });
+      return { type: "created", id: 9 };
+    }
+    if (req.type === "terminal_close") this.list = this.list.filter((t) => t.id !== req.id);
+    return { type: "ok" };
+  }
+
+  readonly link = {
+    "FujiLink.terminalAttach": async (id: number, cols: number, rows: number) => this.attached.push({ id, cols, rows }),
+    // The real one waits; here that would hold up the test's own steps.
+    "FujiLink.terminalNext": async () => JSON.stringify(this.queue.shift() ?? []),
+    "FujiLink.terminalInput": (_: number, data: string) => {
+      if (this.connected) this.typed.push(data);
+      return this.connected;
+    },
+    "FujiLink.terminalResize": (_: number, cols: number, rows: number) => void this.sizes.push({ cols, rows }),
+    "FujiLink.terminalWake": () => void this.wakes++,
+    "FujiLink.terminalDetach": () => void this.detached++,
+  };
+}
+
 /** A `fuji-link` stand-in, paired with `computer` (null: not paired). `sent` gets every request. */
-export function fakeLink(computer: string | null, sent: Request[] = []) {
+export function fakeLink(computer: string | null, sent: Request[] = [], terminals = new FakeTerminals()) {
   return {
     "FujiLink.status": computer,
     "FujiLink.pair": async (code: string) => {
@@ -97,11 +148,12 @@ export function fakeLink(computer: string | null, sent: Request[] = []) {
         case "item":
           return JSON.stringify({ type: "item", ...detail(req.key) });
         default:
-          return JSON.stringify({ type: "ok" });
+          return JSON.stringify(terminals.answer(req));
       }
     },
     // Nothing to say: the stream waits for good.
     "FujiLink.nextEvent": () => new Promise<string>(() => {}),
     "FujiLink.forget": async () => true,
+    ...terminals.link,
   };
 }

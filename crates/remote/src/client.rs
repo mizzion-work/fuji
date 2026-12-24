@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use iroh::endpoint::{Connection, RecvStream};
+use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::{Endpoint, EndpointAddr, SecretKey};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -12,11 +12,14 @@ use tokio::sync::Mutex;
 use crate::net::{self, Network};
 use crate::proto::{
     ALPN, Event, Hello, PAIR_ALPN, PROTOCOL, PairRequest, PairResponse, Request, Response,
+    TerminalEvent, TerminalInput,
 };
 use crate::{Error, Result, Ticket};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// Attaching reads no repository: a slow answer means a lost connection.
+const ATTACH_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// A computer this phone paired with, as the app keeps it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +230,79 @@ impl Client {
             Ok(Some(Response::Error { message })) => Err(Error::Remote(message)),
             Ok(_) | Err(_) => Err(Error::Net("Fuji closed the connection.".into())),
         }
+    }
+}
+
+/// An attached terminal, from [`Client::attach_terminal`].
+pub struct Terminal {
+    pub output: TerminalOutput,
+    pub input: TerminalKeys,
+}
+
+pub struct TerminalOutput {
+    recv: RecvStream,
+    _conn: Connection,
+}
+
+pub struct TerminalKeys {
+    send: SendStream,
+}
+
+impl TerminalOutput {
+    /// The next event; `None` when the connection ended (attach again).
+    /// Not cancel safe: a dropped call can lose part of a frame.
+    pub async fn next(&mut self) -> Option<TerminalEvent> {
+        net::read_frame(&mut self.recv).await.ok().flatten()
+    }
+}
+
+impl TerminalKeys {
+    pub async fn send(&mut self, input: &TerminalInput) -> Result<()> {
+        net::write_frame(&mut self.send, input).await
+    }
+}
+
+impl Client {
+    /// Shows terminal `id` at this size and types into it. Fuji's refusals
+    /// (gone, not allowed) are [`Error::Remote`]; [`Error::Net`] is worth
+    /// another try.
+    pub async fn attach_terminal(&self, id: u64, cols: u16, rows: u16) -> Result<Terminal> {
+        let conn = self.connection().await?;
+        let (mut send, mut recv) = conn
+            .open_bi()
+            .await
+            .map_err(|e| Error::Net(e.to_string()))?;
+        net::write_frame(&mut send, &Request::TerminalAttach { id, cols, rows }).await?;
+        match tokio::time::timeout(ATTACH_TIMEOUT, net::read_frame::<Response>(&mut recv))
+            .await
+            .map_err(|_| Error::Net("Fuji didn't answer in time.".into()))??
+        {
+            Some(Response::Ok) => Ok(Terminal {
+                output: TerminalOutput { recv, _conn: conn },
+                input: TerminalKeys { send },
+            }),
+            Some(Response::Error { message }) => Err(Error::Remote(message)),
+            _ => Err(Error::Net("Fuji closed the connection.".into())),
+        }
+    }
+
+    /// Whether the connection still works, asking Fuji and waiting `wait`
+    /// at most; a dead one is dropped, so the next request opens a new one.
+    /// QUIC alone takes much longer to notice after the phone slept.
+    pub async fn check(&self, wait: Duration) -> bool {
+        let hello = Request::Hello {
+            protocol: PROTOCOL,
+            device: String::new(),
+            app_version: String::new(),
+        };
+        let ok = matches!(
+            tokio::time::timeout(wait, self.request_once(&hello)).await,
+            Ok(Ok(_) | Err(Error::Remote(_)))
+        );
+        if !ok {
+            self.reset().await;
+        }
+        ok
     }
 }
 

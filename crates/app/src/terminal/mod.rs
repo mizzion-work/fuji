@@ -18,6 +18,7 @@
 //!   (`<config>/fuji/terminal.json`, live in a global that Settings edits).
 //! * [`agent_events`]: what an agent says about itself (Claude Code hooks,
 //!   OSC 9 notifications) for the "needs you" / "done" status and alerts.
+//! * [`mirror`]: the same terminal on a paired phone (`crate::mobile`).
 //!
 //! Other panes open terminals with [`open_terminal`] (an `Entity<RepoView>`)
 //! or [`open_terminal_in`] (inside a `RepoView` update). `RepoView` forwards
@@ -28,6 +29,7 @@ mod agent_events;
 mod cells;
 mod ime;
 mod keys;
+mod mirror;
 mod panel;
 mod procinfo;
 mod profiles;
@@ -49,7 +51,7 @@ pub use profiles::{
     AgentProfile, CursorStylePref, FONT_SIZES, SCROLLBACK_CHOICES, TerminalConfigStore,
     init_terminal_config, terminal_config, update_terminal_config,
 };
-pub use session::{login_shell, shell_argv};
+pub use session::{login_shell, phone_shell, shell_argv};
 
 gpui_kit::actions!(
     terminal,

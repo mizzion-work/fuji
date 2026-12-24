@@ -3,13 +3,15 @@
 // Fuji for the whole app.
 import { Notifications, signal } from "nsh";
 import { fuji, messageOf, nextEvent, pairedComputer } from "./link";
-import type { Event, Overview } from "./proto";
+import { type Event, FEATURE_TERMINAL, type Overview } from "./proto";
 
 /** The paired computer's name; null shows the pairing screen. */
 export const computer = signal<string | null>(null);
 export const overview = signal<Overview | null>(null);
 export const loading = signal(false);
 export const loadError = signal<string | null>(null);
+/** This Fuji has terminals for phones (older ones don't; whether it allows them, the page says). */
+export const hasTerminals = signal(false);
 /** Whether the event stream reaches Fuji now. */
 export const online = signal<"connecting" | "online" | "offline">("connecting");
 /** The last problem with the event stream, shown under the inbox's title. */
@@ -39,6 +41,7 @@ export function paired(name: string) {
 export function unpaired() {
   computer.set(null);
   overview.set(null);
+  hasTerminals.set(false);
   loadError.set(null);
   stopEvents();
 }
@@ -51,6 +54,8 @@ export async function refresh() {
     overview.set(o);
     loadError.set(null);
     if (o.computer && o.computer !== computer()) computer.set(o.computer);
+    // Each time: the computer's Fuji may have been updated.
+    hasTerminals.set((await fuji.hello()).features?.includes(FEATURE_TERMINAL) ?? false);
   } catch (e) {
     loadError.set(messageOf(e));
   } finally {

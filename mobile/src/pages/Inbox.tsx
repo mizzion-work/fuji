@@ -3,7 +3,7 @@ import { Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { type Entry, ago, inbox, plural } from "../model";
 import { nav } from "../nav";
-import { computer, loadError, loading, online, overview, refresh, streamError } from "../store";
+import { computer, hasTerminals, loadError, loading, online, overview, refresh, streamError } from "../store";
 import { Btn, Muted, Problem, Page, Section, StateBadge, UnreadMark } from "../ui";
 
 function Row(props: { entry: Entry; showRepo: boolean }) {
@@ -64,6 +64,9 @@ export function Inbox() {
           <View class="gap-2 px-4">
             <Muted>{status()}</Muted>
             <Problem message={loadError()} />
+            <If when={hasTerminals()}>
+              <Btn label="Terminals" onPress={() => nav.push({ name: "terminals" })} />
+            </If>
           </View>
 
           <If when={!overview() && loading()}>

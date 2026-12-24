@@ -7,6 +7,10 @@
 //! about new output through the `wake` callback, coalesced: it fires once
 //! until the UI calls [`TerminalSession::take_dirty`].
 //!
+//! Paired phones can show the session too ([`mirror`](super::mirror),
+//! through [`remote::terminal::Shell`]). While one does, the terminal has
+//! the phone's size; the tab gets its own size back when the phone leaves.
+//!
 //! Dropping the session hangs up the child (SIGHUP to the shell and to the
 //! foreground job), then kills what is still alive after a grace period.
 
@@ -27,11 +31,14 @@ use alacritty_terminal::term::{Config, TermMode};
 use alacritty_terminal::vte::ansi::{CursorStyle, NamedColor, Processor, Rgb};
 use parking_lot::Mutex;
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
+use remote::proto::TerminalEvent;
+use remote::terminal::{Feed, Opener, Shell, Size};
 
 use super::agent_events::{AgentSignal, EventsFile, OscScanner, classify_note};
 use super::cells::Palette;
 use super::keys;
-use super::status::ExitInfo;
+use super::mirror::{Mirror, OutputFilter, snapshot};
+use super::status::{ExitInfo, TabStatus};
 
 /// What to run and where.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,12 +161,27 @@ struct Shared {
     palette: Mutex<Palette>,
     /// Terminal notifications (OSC 9 / 777) not yet taken by the UI.
     notes: Mutex<Vec<String>>,
+    /// Phones showing this terminal; the last one's size counts. Locked
+    /// after the terminal.
+    mirrors: Mutex<Vec<Mirror>>,
 }
 
 impl Shared {
     fn send(&self, bytes: Vec<u8>) {
         if let Some(tx) = self.tx.lock().as_ref() {
             let _ = tx.send(bytes);
+        }
+    }
+
+    /// Called with the terminal locked, after it took `text`.
+    fn show_on_mirrors(&self, term: &SessionTerm, text: &str) {
+        for m in self.mirrors.lock().iter_mut() {
+            if m.lacks_main_screen && !term.mode().contains(TermMode::ALT_SCREEN) {
+                m.lacks_main_screen = false;
+                m.feed.screen(snapshot(term));
+            } else {
+                m.feed.output(text);
+            }
         }
     }
 
@@ -214,6 +236,11 @@ pub struct TerminalSession {
     pid: Option<u32>,
     events: Mutex<Option<EventsFile>>,
     spec: SessionSpec,
+    /// Its id for phones.
+    id: u64,
+    /// The size its tab has room for (`None`: never drawn). Held while the
+    /// size changes, so the tab and a phone don't cross.
+    tab_size: Mutex<Option<WindowSize>>,
 }
 
 fn term_config(scrollback: usize, cursor: CursorStyle) -> Config {
@@ -221,6 +248,23 @@ fn term_config(scrollback: usize, cursor: CursorStyle) -> Config {
         scrolling_history: scrollback,
         default_cursor_style: cursor,
         ..Config::default()
+    }
+}
+
+/// Tells the terminal line that its input is UTF-8, so Backspace in a program
+/// that reads whole lines (`cat`, `read`) takes back a character, not one byte
+/// of it. Without it the line edits as before.
+#[cfg(unix)]
+fn erase_whole_characters(fd: std::os::fd::RawFd) {
+    let mut settings = std::mem::MaybeUninit::<libc::termios>::uninit();
+    // SAFETY: `fd` is the open PTY's, and `settings` is read only after
+    // tcgetattr filled it in.
+    unsafe {
+        if libc::tcgetattr(fd, settings.as_mut_ptr()) == 0 {
+            let mut settings = settings.assume_init();
+            settings.c_iflag |= libc::IUTF8;
+            libc::tcsetattr(fd, libc::TCSANOW, &settings);
+        }
     }
 }
 
@@ -241,6 +285,10 @@ impl TerminalSession {
             pixel_width: 0,
             pixel_height: 0,
         })?;
+        #[cfg(unix)]
+        if let Some(fd) = pty.master.as_raw_fd() {
+            erase_whole_characters(fd);
+        }
 
         let mut cmd = CommandBuilder::from_argv(spec.argv.iter().map(Into::into).collect());
         cmd.cwd(&spec.cwd);
@@ -281,6 +329,7 @@ impl TerminalSession {
             }),
             palette: Mutex::new(palette),
             notes: Mutex::new(Vec::new()),
+            mirrors: Mutex::new(Vec::new()),
         });
         let config = term_config(spec.scrollback, spec.cursor);
         let term = Arc::new(Mutex::new(Term::new(
@@ -315,6 +364,10 @@ impl TerminalSession {
                 .spawn(move || {
                     let mut parser: Processor = Processor::new();
                     let mut scanner = OscScanner::default();
+                    let mut filter = OutputFilter::default();
+                    // Output the parser keeps back until a synchronized
+                    // update ends; phones get it when the grid does.
+                    let mut unapplied: Vec<u8> = Vec::new();
                     let mut buf = vec![0u8; 64 * 1024];
                     loop {
                         match reader.read(&mut buf) {
@@ -324,7 +377,16 @@ impl TerminalSession {
                                 if !notes.is_empty() {
                                     shared.notes.lock().extend(notes);
                                 }
-                                parser.advance(&mut *term.lock(), &buf[..n]);
+                                {
+                                    let mut term = term.lock();
+                                    parser.advance(&mut *term, &buf[..n]);
+                                    unapplied.extend_from_slice(&buf[..n]);
+                                    if parser.sync_timeout().sync_timeout().is_none() {
+                                        let text = filter.feed(&unapplied);
+                                        unapplied.clear();
+                                        shared.show_on_mirrors(&term, &text);
+                                    }
+                                }
                                 *shared.last_output.lock() = Some(Instant::now());
                                 shared.mark_dirty();
                             }
@@ -351,7 +413,13 @@ impl TerminalSession {
                             signal: None,
                         },
                     };
+                    let label = TabStatus::Exited(info.clone()).word();
                     *shared.exit.lock() = Some(info);
+                    for m in shared.mirrors.lock().iter() {
+                        m.feed.end(TerminalEvent::Exited {
+                            label: label.clone(),
+                        });
+                    }
                     shared.dirty.store(false, Ordering::Release);
                     shared.mark_dirty();
                 })?;
@@ -366,6 +434,8 @@ impl TerminalSession {
             pid,
             events: Mutex::new(events),
             spec,
+            id: remote::terminal::next_id(),
+            tab_size: Mutex::new(None),
         }))
     }
 
@@ -512,8 +582,42 @@ impl TerminalSession {
         self.term.lock().scroll_display(scroll);
     }
 
-    /// Resizes PTY and grid. Returns whether the size changed.
+    /// Fits PTY and grid to the tab, unless a phone shows the terminal: then
+    /// once the phone leaves. Returns whether the size changed.
     pub fn resize(&self, cols: u16, rows: u16, cell_width: u16, cell_height: u16) -> bool {
+        let mut tab = self.tab_size.lock();
+        *tab = Some(WindowSize {
+            num_lines: rows,
+            num_cols: cols,
+            cell_width,
+            cell_height,
+        });
+        // Not in one expression: the lock would be held while the terminal is
+        // taken, and the reader takes them the other way round.
+        let on_phone = self.on_phone();
+        !on_phone && self.set_size(cols, rows, cell_width, cell_height)
+    }
+
+    /// Gives the terminal the size of the phone that came or resized last,
+    /// or its tab's when no phone shows it.
+    fn fit(&self, tab: &Option<WindowSize>) {
+        let phone = self.shared.mirrors.lock().last().map(|m| m.size);
+        let cell = tab.map_or((8, 16), |t| (t.cell_width, t.cell_height));
+        let size = phone
+            .map(|s| (s.cols, s.rows))
+            .or(tab.map(|t| (t.num_cols, t.num_lines)));
+        if let Some((cols, rows)) = size {
+            self.set_size(cols, rows, cell.0, cell.1);
+        }
+        self.shared.mark_dirty();
+    }
+
+    /// A phone shows this terminal, at the phone's size.
+    pub fn on_phone(&self) -> bool {
+        !self.shared.mirrors.lock().is_empty()
+    }
+
+    fn set_size(&self, cols: u16, rows: u16, cell_width: u16, cell_height: u16) -> bool {
         let cols = cols.max(2);
         let rows = rows.max(1);
         {
@@ -668,8 +772,87 @@ impl TerminalSession {
     }
 }
 
+impl Shell for TerminalSession {
+    fn id(&self) -> u64 {
+        self.id
+    }
+
+    fn attach(&self, feed: Arc<Feed>, size: Size) {
+        let tab = self.tab_size.lock();
+        self.shared.mirrors.lock().push(Mirror {
+            feed: feed.clone(),
+            size,
+            lacks_main_screen: false,
+        });
+        // First the size, so the screen is sent as the phone will draw it.
+        // What the program prints meanwhile is in the screen too.
+        self.fit(&tab);
+        self.refresh(feed.id());
+        // It may have ended before the mirror was there to be told.
+        if let Some(label) = self.ended() {
+            feed.end(TerminalEvent::Exited { label });
+        }
+    }
+
+    fn resize(&self, feed: u64, size: Size) {
+        let tab = self.tab_size.lock();
+        {
+            let mut mirrors = self.shared.mirrors.lock();
+            let Some(at) = mirrors.iter().position(|m| m.feed.id() == feed) else {
+                return;
+            };
+            let mut m = mirrors.remove(at);
+            m.size = size;
+            mirrors.push(m);
+        }
+        self.fit(&tab);
+    }
+
+    fn refresh(&self, feed: u64) {
+        let term = self.term.lock();
+        let mut mirrors = self.shared.mirrors.lock();
+        if let Some(m) = mirrors.iter_mut().find(|m| m.feed.id() == feed) {
+            m.lacks_main_screen = term.mode().contains(TermMode::ALT_SCREEN);
+            m.feed.screen(snapshot(&term));
+        }
+    }
+
+    fn detach(&self, feed: u64) {
+        let tab = self.tab_size.lock();
+        self.shared.mirrors.lock().retain(|m| m.feed.id() != feed);
+        self.fit(&tab);
+    }
+
+    fn input(&self, data: String) {
+        self.input(data.into_bytes());
+    }
+
+    fn ended(&self) -> Option<String> {
+        self.exit().map(|e| TabStatus::Exited(e).word())
+    }
+}
+
+/// Starts login shells for phones. They belong to phone access
+/// (`crate::mobile`), not to a tab.
+pub fn phone_shell(scrollback: usize) -> Opener {
+    Arc::new(move |cwd, size| {
+        let mut spec = SessionSpec::shell(cwd, None);
+        spec.cols = size.cols;
+        spec.rows = size.rows;
+        spec.scrollback = scrollback;
+        let session = TerminalSession::spawn(spec, Palette::dark(), Arc::new(|| {}))
+            .map_err(|e| format!("Couldn't start a shell: {e:#}"))?;
+        Ok(session)
+    })
+}
+
 impl Drop for TerminalSession {
     fn drop(&mut self) {
+        for m in self.shared.mirrors.lock().drain(..) {
+            m.feed.end(TerminalEvent::Ended {
+                message: "This terminal was closed.".into(),
+            });
+        }
         if self.exit().is_none() {
             self.hang_up();
         } else {
@@ -885,6 +1068,26 @@ mod tests {
         assert!(!s.exit().unwrap().success());
     }
 
+    #[test]
+    fn backspace_takes_back_a_whole_thai_letter() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = TerminalSession::spawn(
+            spec(
+                &[
+                    "/bin/sh",
+                    "-c",
+                    "read x; printf 'got:%s|\\n' \"$x\"; read y",
+                ],
+                dir.path(),
+            ),
+            Palette::dark(),
+            noop(),
+        )
+        .unwrap();
+        s.input("ไทยย\x7f\r".as_bytes().to_vec());
+        wait_for(&s, "echo", |s| s.screen_text().contains("got:ไทย|"));
+    }
+
     /// Thai typed through the input handler (committed text) reaches the
     /// child intact, and the echo keeps its combining marks on their base
     /// cells in the grid.
@@ -944,6 +1147,152 @@ mod tests {
         wait_for(&s, "stty size", |s| s.screen_text().contains("30 100"));
         let cols = s.with_term(|t| t.grid().columns());
         assert_eq!(cols, 100);
+    }
+
+    /// What a phone's emulator shows after everything on the feed.
+    struct Phone {
+        feed: Arc<Feed>,
+        text: String,
+        exited: Option<String>,
+    }
+
+    impl Phone {
+        fn attach(s: &TerminalSession, cols: u16, rows: u16) -> Phone {
+            let feed = Feed::new();
+            s.attach(feed.clone(), Size { cols, rows });
+            Phone {
+                feed,
+                text: String::new(),
+                exited: None,
+            }
+        }
+
+        /// Reads the feed until `pred` holds or 10 s pass.
+        fn read_until(&mut self, what: &str, pred: impl Fn(&Phone) -> bool) {
+            use std::future::Future as _;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            while !pred(self) {
+                assert!(Instant::now() < deadline, "no {what} in {:?}", self.text);
+                let feed = self.feed.clone();
+                let mut next = std::pin::pin!(feed.next());
+                match next.as_mut().poll(&mut cx) {
+                    std::task::Poll::Pending => std::thread::sleep(Duration::from_millis(10)),
+                    std::task::Poll::Ready(remote::terminal::Next::Behind) => {}
+                    std::task::Poll::Ready(remote::terminal::Next::Event(e)) => match e {
+                        TerminalEvent::Screen { data } => self.text = data,
+                        TerminalEvent::Output { data } => self.text.push_str(&data),
+                        TerminalEvent::Exited { label } => self.exited = Some(label),
+                        TerminalEvent::Ended { message } => self.text = message,
+                        TerminalEvent::Unknown => {}
+                    },
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_phone_sees_the_screen_types_and_sizes_it_and_the_tab_gets_it_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = TerminalSession::spawn(
+            spec(
+                &[
+                    "/bin/sh",
+                    "-c",
+                    "echo before; read x; printf '\\033[6n\\033[32mgot:%s\\033[0m ' \"$x\"; \
+                     read y; stty size; read z; stty size; exit 3",
+                ],
+                dir.path(),
+            ),
+            Palette::dark(),
+            noop(),
+        )
+        .unwrap();
+        s.resize(100, 30, 8, 16);
+        wait_for(&s, "before", |s| s.screen_text().contains("before"));
+        assert!(!s.on_phone());
+
+        let mut phone = Phone::attach(&s, 44, 18);
+        assert!(s.on_phone());
+        phone.read_until("screen", |p| p.text.contains("before"));
+        // The tab is drawn again meanwhile: the phone's size stays.
+        assert!(!s.resize(101, 30, 8, 16));
+        assert_eq!(s.size(), (44, 18));
+
+        Shell::input(&*s, "ที่นี่\r".into());
+        phone.read_until("reply", |p| p.text.contains("\x1b[32mgot:ที่นี่\x1b[0m"));
+        // The program's question is answered here, not by the phone.
+        assert!(!phone.text.contains("\x1b[6n"));
+
+        Shell::resize(&*s, phone.feed.id(), Size { cols: 60, rows: 9 });
+        s.input(b"\r".to_vec());
+        phone.read_until("phone size", |p| p.text.contains("9 60"));
+
+        s.detach(phone.feed.id());
+        assert_eq!(s.size(), (101, 30));
+        // Another phone comes back later and sees all of it.
+        let mut phone = Phone::attach(&s, 101, 30);
+        phone.read_until("everything", |p| {
+            p.text.contains("before") && p.text.contains("9 60")
+        });
+        s.input(b"\r".to_vec());
+        phone.read_until("exit", |p| p.exited.is_some());
+        assert_eq!(phone.exited.as_deref(), Some("exited 3"));
+        drop(s);
+        phone.read_until("closed", |p| p.text.contains("closed"));
+    }
+
+    #[test]
+    fn leaving_a_full_screen_program_brings_back_the_shells_screen() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = TerminalSession::spawn(
+            spec(
+                &[
+                    "/bin/sh",
+                    "-c",
+                    "echo shell-line; printf '\\033[?1049hfull'; read x; \
+                     printf '\\033[?1049l'; echo after; read y",
+                ],
+                dir.path(),
+            ),
+            Palette::dark(),
+            noop(),
+        )
+        .unwrap();
+        wait_for(&s, "full screen", |s| s.screen_text().contains("full"));
+        let mut phone = Phone::attach(&s, 80, 24);
+        phone.read_until("full screen", |p| p.text.contains("full"));
+        assert!(!phone.text.contains("shell-line"));
+        s.input(b"\r".to_vec());
+        phone.read_until("the shell's screen", |p| {
+            p.text.contains("shell-line") && p.text.contains("after")
+        });
+    }
+
+    #[test]
+    fn a_phone_shell_runs_in_the_folder_at_the_phones_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell =
+            phone_shell(100)(dir.path().to_path_buf(), Size { cols: 47, rows: 13 }).unwrap();
+        let feed = Feed::new();
+        shell.attach(feed.clone(), Size { cols: 47, rows: 13 });
+        let mut phone = Phone {
+            feed,
+            text: String::new(),
+            exited: None,
+        };
+        shell.input("stty size; pwd\r".into());
+        let name = dir
+            .path()
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        phone.read_until("size and folder", |p| {
+            p.text.contains("13 47") && p.text.contains(&name)
+        });
+        assert!(shell.ended().is_none());
     }
 
     #[test]

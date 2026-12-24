@@ -6,12 +6,14 @@ import { FujiLink } from "fuji-link";
 import type {
   DiffView,
   Event,
+  Hello,
   ItemDetail,
   Overview,
   PushTarget,
   Request,
   Response,
   Side,
+  TerminalsView,
   Verdict,
 } from "./proto";
 
@@ -54,6 +56,8 @@ async function expect<T extends Response["type"]>(req: Request, type: T): Promis
 }
 
 export const fuji = {
+  /** What this Fuji is and offers (older ones lack features). */
+  hello: (): Promise<Hello> => expect({ type: "hello", protocol: 1, device: "", app_version: "" }, "hello"),
   overview: (): Promise<Overview> => expect({ type: "overview" }, "overview"),
   item: (repo: string, key: string): Promise<ItemDetail> => expect({ type: "item", repo, key }, "item"),
   diff: (repo: string, key: string, path?: string): Promise<DiffView> =>
@@ -68,6 +72,22 @@ export const fuji = {
   review: (repo: string, key: string, verdict: Verdict | null, head: string) =>
     expect({ type: "review", repo, key, verdict, head }, "ok"),
   markRead: (repo: string, key: string) => expect({ type: "mark_read", repo, key }, "ok"),
+  terminals: (): Promise<TerminalsView> => expect({ type: "terminals" }, "terminals"),
+  /** Opens a shell in a worktree, a repository's main folder or the home folder. */
+  openTerminal: (repo?: string, key?: string) =>
+    expect(
+      {
+        type: "terminal_open",
+        repo: repo ?? null,
+        key: key ?? null,
+        // The link may send a request twice: one token, one shell.
+        token: `${Date.now()}-${Math.random()}`,
+        cols: 80,
+        rows: 24,
+      },
+      "created",
+    ),
+  closeTerminal: (id: number) => expect({ type: "terminal_close", id }, "ok"),
   setPush: (target: PushTarget | null) => expect({ type: "set_push", target }, "ok"),
 };
 

@@ -66,7 +66,7 @@ review the diff line by line and land it, from the desktop, the terminal or your
 | **MCP server** | `fuji mcp` lets agents report their status, ask questions and read your review comments. It runs over stdio, opens no port, and can't merge, rebase or delete. |
 | **Agent usage** | The status bar counts running agents and their tokens; click it for each agent's tokens (input, cache, output), working time, context, last step and cost when the agent reports it. Tokens come from each agent's own session log (Claude Code, Codex, Gemini CLI) or the chat's ACP usage. An agent that works 10 minutes with nothing new in its log is marked "may be stuck" and notifies you. |
 | **Close and resume** | fuji warns before you close a tab, a window or the app while agents still run, and offers to resume those sessions the next time you open it. |
-| **Phone companion** | Pair a phone by QR code to get notified when an agent is blocked or ready, answer its questions, and review diffs while you're away. |
+| **Phone companion** | Pair a phone by QR code to get notified when an agent is blocked or ready, answer its questions, review diffs, and use its terminal while you're away. |
 | **Widgets and system stats** | macOS desktop and Notification Center widgets show which agents need you, finished or work, and your board cards; a click opens that agent. CPU, GPU, memory, temperature, disk and network in the status bar, in yama's header and in a widget. |
 
 ### Everyday Git
@@ -385,7 +385,10 @@ tool `get_answers`), and diff review with line comments, Approve and Request cha
 
 Turn on **Settings ▸ Mobile ▸ Phone access**, click **Pair a Phone**, and scan the QR code or paste the code. fuji and
 the phone talk directly over iroh, end-to-end encrypted, with no account. The app is a preview: build it from `mobile/`;
-it isn't in the app stores yet. Details and status: [docs/mobile.md](docs/mobile.md).
+it isn't in the app stores yet.
+
+**Settings ▸ Mobile ▸ Terminal** also lets a paired phone open shells on the computer and type into the terminals open in
+fuji. It is off by default, because anyone holding the phone can then run any command as you. Details and status: [docs/mobile.md](docs/mobile.md).
 
 ### git difftool and mergetool
 

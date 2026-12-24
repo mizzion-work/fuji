@@ -4,7 +4,9 @@
 //! [`Request`] frame, Fuji answers with one [`Response`] frame and closes
 //! the stream. [`Request::Subscribe`] is the exception: Fuji keeps the
 //! stream open and writes a [`Response::Event`] frame whenever something
-//! changes.
+//! changes. So is [`Request::TerminalAttach`]: after [`Response::Ok`] Fuji
+//! writes [`TerminalEvent`] frames and the phone writes [`TerminalInput`]
+//! frames until either side closes the stream.
 //!
 //! Frames are JSON with a 4-byte big-endian length in front ([`encode`],
 //! [`decode_len`]). JSON keeps the protocol readable from TSX on the phone
@@ -171,6 +173,35 @@ pub enum Request {
         #[serde(default)]
         agents: bool,
     },
+    /// The terminals this phone can attach to. Fuji answers it, and the
+    /// other terminal requests, when [`Hello::features`] has
+    /// [`FEATURE_TERMINAL`].
+    Terminals,
+    /// Start a shell on the computer: in the worktree `key` of `repo`, in
+    /// `repo`'s main folder, or in the home folder. Answered with
+    /// [`Response::Created`].
+    TerminalOpen {
+        #[serde(default)]
+        repo: Option<String>,
+        #[serde(default)]
+        key: Option<String>,
+        /// Made up by the phone for each shell it asks for: the same request
+        /// sent twice (the answer got lost) opens one shell.
+        token: String,
+        cols: u16,
+        rows: u16,
+    },
+    /// Show terminal `id` at this size and type into it, on this stream.
+    TerminalAttach {
+        id: u64,
+        cols: u16,
+        rows: u16,
+    },
+    /// End a shell a phone opened (the terminals of Fuji's own tabs are
+    /// closed on the computer).
+    TerminalClose {
+        id: u64,
+    },
     /// Forget this phone (it unpairs itself).
     Unpair,
 }
@@ -187,10 +218,11 @@ pub enum Response {
     Item(Box<ItemDetail>),
     Diff(DiffView),
     Event(Event),
-    /// The phone's comment was saved with this id.
+    /// The phone's comment was saved, or its shell started, with this id.
     Created {
         id: u64,
     },
+    Terminals(TerminalsView),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +239,67 @@ pub struct Hello {
 /// [`Hello::features`]: Fuji answers [`Request::Events`] and sends
 /// [`Event::Agent`].
 pub const FEATURE_AGENT_EVENTS: &str = "agent_events";
+
+/// [`Hello::features`]: Fuji knows the terminal requests. Whether it allows
+/// them is [`TerminalsView::allowed`].
+pub const FEATURE_TERMINAL: &str = "terminal";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalsView {
+    /// Settings ▸ Mobile ▸ Terminal on the computer. While it's off the list
+    /// is empty and every other terminal request is refused.
+    pub allowed: bool,
+    pub terminals: Vec<TerminalInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalInfo {
+    /// Never reused, also not after Fuji restarts. Below 2^53, so it is
+    /// exact as a JavaScript number.
+    pub id: u64,
+    /// "Shell", "Claude Code".
+    pub name: String,
+    /// The repository and branch, or the folder, for people.
+    pub place: String,
+    /// Its status as Fuji shows it: a glyph and a word.
+    pub glyph: String,
+    pub label: String,
+    /// An agent runs in it.
+    pub agent: bool,
+    /// Opened from a phone (else one of Fuji's own tabs).
+    pub phone: bool,
+}
+
+/// What Fuji writes on an attached terminal's stream. The text is what a
+/// terminal emulator takes, always whole escape sequences and characters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TerminalEvent {
+    /// Everything on the terminal now, scrollback included: clear and show
+    /// this. Sent first, and again when the phone fell too far behind.
+    Screen { data: String },
+    /// New output.
+    Output { data: String },
+    /// The program ended; `label` says how ("exited 0").
+    Exited { label: String },
+    /// The terminal is gone or this phone may not use it any more. Last.
+    Ended { message: String },
+    /// From a newer Fuji.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What the phone writes on an attached terminal's stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TerminalInput {
+    /// Typed or pasted, as a terminal sends it.
+    Data { data: String },
+    Resize { cols: u16, rows: u16 },
+    /// From a newer phone.
+    #[serde(other)]
+    Unknown,
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -497,6 +590,42 @@ mod tests {
         assert!(matches!(e, Event::Agent { needs_you: false, key: None, text: None, .. }));
         let r: Request = serde_json::from_str(r#"{"type":"events","agents":true}"#).unwrap();
         assert_eq!(r, Request::Events { agents: true });
+        let t: TerminalEvent = serde_json::from_str(r#"{"kind":"later","x":1}"#).unwrap();
+        assert_eq!(t, TerminalEvent::Unknown);
+        let t: TerminalInput = serde_json::from_str(r#"{"kind":"later","x":1}"#).unwrap();
+        assert_eq!(t, TerminalInput::Unknown);
+    }
+
+    #[test]
+    fn terminal_messages_have_the_shape_the_phone_reads() {
+        let e = TerminalEvent::Output {
+            data: "\u{1b}[31mที่นี่\r\n".into(),
+        };
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["kind"], "output");
+        assert_eq!(v["data"], "\u{1b}[31mที่นี่\r\n");
+        let r: Request =
+            serde_json::from_str(r#"{"type":"terminal_open","token":"t","cols":40,"rows":20}"#)
+                .unwrap();
+        assert_eq!(
+            r,
+            Request::TerminalOpen {
+                repo: None,
+                key: None,
+                token: "t".into(),
+                cols: 40,
+                rows: 20
+            }
+        );
+        let v = serde_json::to_value(Response::Terminals(TerminalsView {
+            allowed: false,
+            terminals: vec![],
+        }))
+        .unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"type": "terminals", "allowed": false, "terminals": []})
+        );
     }
 
     #[test]

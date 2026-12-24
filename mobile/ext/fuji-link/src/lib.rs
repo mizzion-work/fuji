@@ -11,9 +11,11 @@
 //! over to it.
 
 mod bridge;
+pub mod emulator;
 pub mod link;
 pub mod qr;
 pub mod store;
+pub mod terminal;
 
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -30,6 +32,7 @@ static LINKS: LazyLock<Links> = LazyLock::new(Links::internet);
 #[native_module("fuji-link")]
 fn native(registry: &mut Registry) {
     registry.module::<FujiLink>();
+    registry.register::<emulator::TerminalEmulation>();
 }
 
 /// Pairs with Fuji on a computer and talks to it.
@@ -65,6 +68,45 @@ impl FujiLink {
     pub async fn next_event() -> Result<String, String> {
         let dir = app_dir()?;
         bridge::run(async move { LINKS.next_event(&dir, link::EVENT_WAIT).await }).await
+    }
+
+    /// Shows terminal `id` of the computer at this size, attaching again by
+    /// itself when the connection drops; the handle for the other terminal
+    /// calls.
+    pub async fn terminal_attach(id: f64, cols: u16, rows: u16) -> Result<u32, String> {
+        let dir = app_dir()?;
+        bridge::run(async move { LINKS.attach_terminal(&dir, id as u64, cols, rows).await }).await
+    }
+
+    /// Waits for the next updates of an attached terminal: a JSON array of
+    /// `terminal::Update`s, empty once it is over.
+    pub async fn terminal_next(handle: u32) -> Result<String, String> {
+        bridge::run(async move {
+            serde_json::to_string(&LINKS.terminals.next(handle).await).map_err(|e| e.to_string())
+        })
+        .await
+    }
+
+    /// Types `data` into an attached terminal, in the order of the calls;
+    /// false when there is no connection now (nothing is kept for later).
+    pub fn terminal_input(handle: u32, data: String) -> bool {
+        LINKS.terminals.input(handle, data)
+    }
+
+    /// Tells an attached terminal the phone's size in cells.
+    pub fn terminal_resize(handle: u32, cols: u16, rows: u16) {
+        LINKS.terminals.resize(handle, cols, rows);
+    }
+
+    /// The app is in front again: checks the connection now rather than
+    /// when it times out.
+    pub fn terminal_wake(handle: u32) {
+        LINKS.terminals.wake(handle);
+    }
+
+    /// Stops showing a terminal. It goes on on the computer.
+    pub fn terminal_detach(handle: u32) {
+        LINKS.terminals.detach(handle);
     }
 
     /// Forgets the computer: tells Fuji to remove this phone (when it can be

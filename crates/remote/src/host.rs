@@ -9,6 +9,8 @@
 //! A background task watches the shared repositories, tells subscribed
 //! phones what changed, and sends content-free push pings when a worktree
 //! starts needing the person.
+//!
+//! [`terminal`](crate::terminal) adds terminals, while the person allows them.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -24,10 +26,11 @@ use tokio::sync::broadcast;
 use crate::backend::{self, SharedRepo};
 use crate::net::{self, Network};
 use crate::proto::{
-    ALPN, Event, FEATURE_AGENT_EVENTS, Hello, Overview, PAIR_ALPN, PROTOCOL, PairRequest,
-    PairResponse, PushTarget, Request, Response, State,
+    ALPN, Event, FEATURE_AGENT_EVENTS, FEATURE_TERMINAL, Hello, Overview, PAIR_ALPN, PROTOCOL,
+    PairRequest, PairResponse, PushTarget, Request, Response, State, TerminalEvent, TerminalInput,
 };
 use crate::store::{self, Device, Devices};
+use crate::terminal::{Attached, Next, Opener, Size, Tab, Terminals};
 use crate::ticket;
 use crate::{Error, Result};
 
@@ -97,6 +100,7 @@ struct Inner {
     generation: AtomicU64,
     cache: Mutex<Option<Cached>>,
     pinged: Mutex<HashMap<String, Instant>>,
+    terminals: Arc<Terminals>,
 }
 
 struct Cached {
@@ -143,6 +147,7 @@ impl Host {
             generation: AtomicU64::new(0),
             cache: Mutex::new(None),
             pinged: Mutex::new(HashMap::new()),
+            terminals: Arc::default(),
         });
         let router = {
             let _g = rt.enter();
@@ -275,6 +280,24 @@ impl Host {
         })
     }
 
+    /// Lets paired phones use terminals (`Some`: how to start a shell), or
+    /// ends it: open streams close, and shells opened from phones end. Off
+    /// until called.
+    pub fn allow_terminals(&self, opener: Option<Opener>) {
+        self.inner.terminals.allow(opener);
+    }
+
+    /// Fuji's own terminal tabs, for phones to attach to. Ignored while
+    /// terminals aren't allowed.
+    pub fn set_terminal_tabs(&self, tabs: Vec<Tab>) {
+        self.inner.terminals.set_tabs(tabs);
+    }
+
+    /// Phones looking at a terminal now, and shells opened from phones.
+    pub fn terminal_counts(&self) -> (usize, usize) {
+        self.inner.terminals.counts()
+    }
+
     /// An agent is working, or waiting for an answer, in a shared repository.
     pub fn agents_working(&self) -> bool {
         self.inner.working.load(Ordering::Relaxed)
@@ -282,6 +305,7 @@ impl Host {
 
     /// Closes connections and stops the threads.
     pub fn shutdown(self) {
+        self.allow_terminals(None);
         let Host { router, rt, .. } = self;
         rt.block_on(async move {
             let _ = tokio::time::timeout(Duration::from_secs(3), router.shutdown()).await;
@@ -303,8 +327,16 @@ impl Host {
 impl Inner {
     fn change_devices(&self, f: impl FnOnce(&mut Devices)) -> Result<()> {
         let mut d = self.devices.lock().unwrap();
+        let before = d.devices.len();
         f(&mut d);
-        store::save_devices(&self.cfg.dir, &d)?;
+        let left = d.devices.len() < before;
+        let saved = store::save_devices(&self.cfg.dir, &d);
+        drop(d);
+        // Also when saving failed: this Fuji refuses the phone from now on.
+        if left {
+            self.terminals.devices_changed(|id| self.device(id).is_some());
+        }
+        saved?;
         self.generation.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
@@ -348,7 +380,10 @@ impl Inner {
                 protocol: PROTOCOL,
                 computer: self.cfg.computer.clone(),
                 fuji_version: self.cfg.fuji_version.clone(),
-                features: vec![FEATURE_AGENT_EVENTS.to_string()],
+                features: vec![
+                    FEATURE_AGENT_EVENTS.to_string(),
+                    FEATURE_TERMINAL.to_string(),
+                ],
             }),
             Request::Overview => Response::Overview(self.overview_blocking()),
             Request::Item { repo, key } => match r(&repo).and_then(|r| backend::item(&r, &key)) {
@@ -424,15 +459,78 @@ impl Inner {
                 })
                 .map_err(|e| e.to_string()),
             ),
-            Request::Subscribe | Request::Events { .. } => Response::Error {
-                message: "subscribe is handled by the connection".into(),
-            },
+            Request::Terminals => Response::Terminals(self.terminals.list()),
+            Request::TerminalOpen {
+                repo,
+                key,
+                token,
+                cols,
+                rows,
+            } => {
+                let size = Size::from_phone(cols, rows);
+                match self.open_terminal(device, &repos, repo, key, &token, size) {
+                    Ok(id) => Response::Created { id },
+                    Err(message) => Response::Error { message },
+                }
+            }
+            Request::TerminalClose { id } => done(self.terminals.close(id)),
+            Request::Subscribe | Request::Events { .. } | Request::TerminalAttach { .. } => {
+                Response::Error {
+                    message: "This request is handled by the connection.".into(),
+                }
+            }
         };
         // A change from the phone shows on other phones right away.
         if matches!(out, Response::Ok | Response::Created { .. }) {
             *self.cache.lock().unwrap() = None;
         }
         out
+    }
+
+    fn open_terminal(
+        &self,
+        device: &Device,
+        repos: &[SharedRepo],
+        repo: Option<String>,
+        key: Option<String>,
+        token: &str,
+        size: Size,
+    ) -> Result<u64, String> {
+        // Before anything is looked up: off means off.
+        if !self.terminals.allowed() {
+            return Err(crate::terminal::OFF.into());
+        }
+        let (cwd, place) = match (repo, key) {
+            (None, _) => (
+                std::env::home_dir().ok_or("Fuji found no home folder.")?,
+                "Home folder".to_string(),
+            ),
+            (Some(id), None) => {
+                let r = backend::find(repos, &id)?;
+                (r.workdir.clone(), r.name.clone())
+            }
+            (Some(id), Some(key)) => {
+                let r = backend::find(repos, &id)?;
+                (
+                    backend::worktree_dir(r, &key)?,
+                    format!("{} · {key}", r.name),
+                )
+            }
+        };
+        let paired = |id: &str| self.device(id).is_some();
+        self.terminals
+            .open(&device.id, paired, token, cwd, place, size)
+    }
+
+    /// Why this phone may not use terminals now, if it may not.
+    fn terminal_refusal(&self, device: &str) -> Option<&'static str> {
+        if self.device(device).is_none() {
+            Some(crate::terminal::NOT_PAIRED)
+        } else if !self.terminals.allowed() {
+            Some(crate::terminal::OFF)
+        } else {
+            None
+        }
     }
 }
 
@@ -499,6 +597,9 @@ async fn stream(
         conn.close(1u32.into(), b"not paired");
         return Ok(());
     };
+    if let Request::TerminalAttach { id: t, cols, rows } = req {
+        return terminal(inner, id, t, Size::from_phone(cols, rows), send, recv).await;
+    }
     let agents = match req {
         Request::Subscribe => Some(false),
         Request::Events { agents } => Some(agents),
@@ -535,6 +636,102 @@ async fn stream(
     if unpair {
         let _ = tokio::time::timeout(Duration::from_secs(2), send.stopped()).await;
         conn.close(0u32.into(), b"unpaired");
+    }
+    Ok(())
+}
+
+/// An attached terminal: its output to the phone and the phone's keys to it,
+/// until the phone closes the stream, the terminal ends, or the phone may
+/// not use terminals any more.
+async fn terminal(
+    inner: Arc<Inner>,
+    device: &str,
+    id: u64,
+    size: Size,
+    mut send: SendStream,
+    mut recv: RecvStream,
+) -> Result<()> {
+    // Watching starts before the check: a change in between isn't missed.
+    let mut changes = inner.terminals.watch();
+    let attached = match inner.terminal_refusal(device) {
+        Some(message) => Err(message.to_string()),
+        None => {
+            let terminals = inner.terminals.clone();
+            tokio::task::spawn_blocking(move || terminals.attach(id, size))
+                .await
+                .map_err(|e| Error::Other(e.to_string()))?
+        }
+    };
+    let attached = match attached {
+        Ok(a) => a,
+        Err(message) => {
+            net::write_frame(&mut send, &Response::Error { message }).await?;
+            let _ = send.finish();
+            return Ok(());
+        }
+    };
+    net::write_frame(&mut send, &Response::Ok).await?;
+    let revoked = async {
+        loop {
+            if let Some(why) = inner.terminal_refusal(device) {
+                return why;
+            }
+            if changes.changed().await.is_err() {
+                return crate::terminal::OFF;
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        why = revoked => {
+            // The phone reads why, unless it stopped reading.
+            let ended = TerminalEvent::Ended { message: why.into() };
+            let _ = tokio::time::timeout(
+                Duration::from_secs(1),
+                net::write_frame(&mut send, &ended),
+            )
+            .await;
+            let _ = send.finish();
+            Ok(())
+        }
+        r = terminal_input(&inner, device, &attached, &mut recv) => r,
+        r = terminal_output(&attached, &mut send) => {
+            let _ = send.finish();
+            r
+        }
+    }
+}
+
+async fn terminal_output(attached: &Attached, send: &mut SendStream) -> Result<()> {
+    loop {
+        match attached.feed.next().await {
+            Next::Behind => attached.refresh(),
+            Next::Event(e) => {
+                net::write_frame(send, &e).await?;
+                if matches!(e, TerminalEvent::Ended { .. }) {
+                    return Ok(());
+                }
+            }
+        }
+    }
+}
+
+async fn terminal_input(
+    inner: &Inner,
+    device: &str,
+    attached: &Attached,
+    recv: &mut RecvStream,
+) -> Result<()> {
+    while let Some(input) = net::read_frame::<TerminalInput>(recv).await? {
+        // Nothing typed after the switch went off reaches a program.
+        if inner.terminal_refusal(device).is_some() {
+            return Ok(());
+        }
+        match input {
+            TerminalInput::Data { data } => attached.input(data),
+            TerminalInput::Resize { cols, rows } => attached.resize(Size::from_phone(cols, rows)),
+            TerminalInput::Unknown => {}
+        }
     }
     Ok(())
 }

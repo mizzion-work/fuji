@@ -8,6 +8,8 @@ export type Route =
   | { name: "files"; repo: string; key: string }
   | { name: "file"; repo: string; key: string; path: string }
   | { name: "line"; repo: string; key: string; path: string; side: Side; line: number; code: string; head: string }
+  | { name: "terminals" }
+  | { name: "terminal"; id: number; title: string }
   | { name: "settings" };
 
 export const nav = createNavStack<Route>([{ name: "inbox" }]);

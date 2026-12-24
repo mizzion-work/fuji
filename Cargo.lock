@@ -2819,6 +2819,7 @@ dependencies = [
  "sha2 0.10.9",
  "sysmon",
  "tempfile",
+ "tokio",
  "updater",
  "windows-sys 0.61.2",
  "winresource",

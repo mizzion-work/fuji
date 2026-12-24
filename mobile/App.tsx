@@ -12,6 +12,7 @@ import { LinePage } from "./src/pages/Line";
 import { PairScreen } from "./src/pages/Pair";
 import { SettingsPage } from "./src/pages/Settings";
 import { loadPushSettings, setupPush } from "./src/push";
+import { TerminalPage, TerminalsPage } from "./src/pages/Terminals";
 import { computer, refresh, start } from "./src/store";
 import { loadTheme } from "./src/theme";
 
@@ -47,6 +48,10 @@ function Main() {
                 head={route.head}
               />
             );
+          case "terminals":
+            return <TerminalsPage />;
+          case "terminal":
+            return <TerminalPage id={route.id} title={route.title} />;
           case "settings":
             return <SettingsPage />;
         }

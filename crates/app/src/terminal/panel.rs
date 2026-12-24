@@ -519,6 +519,41 @@ impl TerminalPanel {
             .collect()
     }
 
+    /// The tabs that still run, for paired phones; `repo` is the
+    /// repository's name.
+    pub fn phone_tabs(&self, repo: &str, cx: &App) -> Vec<remote::terminal::Tab> {
+        self.tabs
+            .iter()
+            .filter_map(|t| {
+                let view = t.view.read(cx);
+                let session = view.session();
+                if session.exit().is_some() {
+                    return None;
+                }
+                let status = view.status();
+                let weak: std::sync::Weak<TerminalSession> = std::sync::Arc::downgrade(session);
+                Some(remote::terminal::Tab {
+                    info: remote::proto::TerminalInfo {
+                        id: remote::terminal::Shell::id(&**session),
+                        name: match t.typed {
+                            Some(p) if !t.is_agent => super::agent_label(p).to_string(),
+                            _ => t.name.clone(),
+                        },
+                        place: format!(
+                            "{repo} · {}",
+                            worktree_label(&self.worktrees, session.cwd())
+                        ),
+                        glyph: status.glyph().into(),
+                        label: status.word(),
+                        agent: t.is_agent || t.typed.is_some(),
+                        phone: false,
+                    },
+                    shell: weak,
+                })
+            })
+            .collect()
+    }
+
     /// Agents that wait for the user or finished unseen, by tab.
     pub fn attention(&self, cx: &App) -> Vec<AgentAttention> {
         self.tabs

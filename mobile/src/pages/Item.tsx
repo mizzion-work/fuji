@@ -8,7 +8,8 @@ import { loader } from "../load";
 import { ago, plural, shortOid } from "../model";
 import { nav } from "../nav";
 import type { ItemDetail, Verdict } from "../proto";
-import { refresh } from "../store";
+import { hasTerminals, refresh } from "../store";
+import { shellOpener } from "./Terminals";
 import { Btn, Card, Muted, Page, Problem, Section, StateBadge } from "../ui";
 
 function Stats(props: { d: ItemDetail }) {
@@ -132,6 +133,7 @@ function Review(props: { d: ItemDetail; onDone: () => void }) {
 
 export function ItemPage(props: { repo: string; itemKey: string }) {
   const { data, error, busy, load } = loader(props.repo, () => fuji.item(props.repo, props.itemKey));
+  const shell = shellOpener();
   const reload = () => {
     void load();
     void refresh();
@@ -201,6 +203,15 @@ export function ItemPage(props: { repo: string; itemKey: string }) {
                 </If>
 
                 <Review d={v()} onDone={reload} />
+
+                <If when={hasTerminals()}>
+                  <Btn
+                    label="Open a shell here"
+                    busy={shell.busy() !== null}
+                    onPress={() => void shell.open(props.itemKey, props.repo, props.itemKey)}
+                  />
+                  <Problem message={shell.error()} />
+                </If>
 
                 <Section title={`Comments · ${openComments().length} open`}>
                   <If when={v().comments.length === 0}>

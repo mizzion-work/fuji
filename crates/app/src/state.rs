@@ -288,6 +288,8 @@ pub struct UiPrefs {
 pub struct MobilePrefs {
     /// Run the host that paired phones connect to.
     pub phone_access: bool,
+    /// Let paired phones open shells here and use Fuji's terminals.
+    pub terminal: bool,
     /// While phone access is on and an agent works or waits for an answer,
     /// keep the computer from going to sleep.
     pub keep_awake: bool,
@@ -297,6 +299,7 @@ impl Default for MobilePrefs {
     fn default() -> Self {
         Self {
             phone_access: false,
+            terminal: false,
             keep_awake: true,
         }
     }
